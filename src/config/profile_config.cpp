@@ -225,6 +225,7 @@ PathTracerConfig parsePathTracer(const nlohmann::json& pathTracer) {
         pathTracer.at("russianRouletteStartBounce").get<int>(),
         toFloat(pathTracer.at("aoMaxDistance")),
         pathTracer.at("replicates").get<int>(),
+        toFloat(pathTracer.at("guideProbability")),
         toFloat(adaptive.at("threshold")),
         toFloat(adaptive.at("confidence")),
         adaptive.at("minSamples").get<int>(),
@@ -237,6 +238,11 @@ bool validPathTracer(const PathTracerConfig& pathTracer, const std::string& path
     // AO ray tfar. At or below zero every occlusion ray is degenerate and the AO lane reads a uniform 1.0: inert white, not an error.
     if (pathTracer.aoMaxDistance <= 0.0F) {
         std::cerr << "loadProfileConfig: " << path << " has a non-positive aoMaxDistance\n";
+        return false;
+    }
+    // At 1 the BSDF never draws: a delta lobe's odds would be 0 and the guide's fit alone would have to cover every lobe.
+    if (!(pathTracer.guideProbability >= 0.0F && pathTracer.guideProbability < 1.0F)) {
+        std::cerr << "loadProfileConfig: " << path << " has a guideProbability outside [0, 1)\n";
         return false;
     }
     // Negative or NaN would stop nothing or everything; infinity would stop every texel at its first checkpoint.

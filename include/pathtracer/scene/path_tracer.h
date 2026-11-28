@@ -18,6 +18,7 @@
 #include "pathtracer/scene/gltf_loader.h"
 #include "pathtracer/scene/light.h"
 #include "pathtracer/scene/material.h"
+#include "pathtracer/scene/path_guide.h"
 #include "pathtracer/scene/thread_pool.h"
 #include "pathtracer/scene/volume.h"
 
@@ -80,6 +81,8 @@ struct PathTraceSettings {
     int replicates = 1;
     // OIDN's albedo and normal lanes; false leaves the chain unopened, so the lanes read 0 and the paths pay nothing for them.
     bool denoiseFeatures = false;
+    // The learned light's weight: RIS's target share, one-sample MIS's draw odds (0.5, Herholz et al. 2025); 0 neither guides nor trains.
+    float guideProbability = 0.0F;
     AdaptiveSampling adaptive;
 };
 
@@ -173,11 +176,11 @@ struct PathTraceResult {
 // Whether a primary ray that misses returns environment radiance when nothing overrides it; viewer, driver and headless share it.
 inline constexpr bool kDefaultShowSky = false;
 
-// Blocking multithreaded path trace of `texels` (row-major indices); other texels of `out` are not written. Stale chunks are dropped.
+// Blocking multithreaded trace of `texels` (row-major); other texels untouched, stale chunks dropped; a guiding pass then trains guide.
 void renderPathTraced(const Camera& camera, const EmbreeAccel& accel,
                        const std::vector<ShadingTriangle>& shadingTriangles,
                        const std::vector<MeshInstance>& instances,
-                       const std::vector<int>& instanceLightIndex, const LightSet& lights, const VolumeSet& volumes,
+                       const std::vector<int>& instanceLightIndex, const LightSet& lights, const VolumeSet& volumes, PathGuide& guide,
                        int width, int height, std::span<const std::uint32_t> texels, bool showSky, const PathTraceSettings& settings,
                        std::uint32_t scrambleSeed, int sampleBase, int sampleCount,
                        const std::atomic<std::uint64_t>& generation,

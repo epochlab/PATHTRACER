@@ -5,7 +5,7 @@ Vendored here rather than resolved by a package manager, so a checkout builds wi
 **The rule:** a single-header library is copied in as that one file; a multi-file library is a git submodule.
 Copying a header is the whole dependency and a submodule for one file is pure plumbing, but copying a source
 tree means hand-tracking upstream, which a submodule pin does for free. That is why imgui, MikkTSpace (a `.c` plus its
-`.h`) and openpbr-bsdf are the entries in `.gitmodules`.
+`.h`), openpbr-bsdf and Open PGL are the entries in `.gitmodules`.
 
 | Library | Version | Upstream | Vendored as | Licence |
 |---|---|---|---|---|
@@ -15,6 +15,7 @@ tree means hand-tracking upstream, which a submodule pin does for free. That is 
 | MikkTSpace | 1.0 (`3e895b4`) | https://github.com/mmikk/MikkTSpace | submodule, `shallow = true` | zlib |
 | ltc-sheen | `9262411` | https://github.com/tizian/ltc-sheen | `ltc-sheen/ltc_table_sheen_volume.cpp`, one data file, unmodified | Apache-2.0 |
 | openpbr-bsdf | `c91aad1` | https://github.com/adobe/openpbr-bsdf | submodule, `shallow = true`; validator-only | Apache-2.0 |
+| Open PGL | v0.7.1 (`5c50cd7`) | https://github.com/OpenPathGuidingLibrary/openpgl | submodule, `shallow = true`; built static | Apache-2.0 |
 
 Versions are read from the sources themselves: `cgltf.h`'s banner comment, `json.hpp`'s
 `NLOHMANN_JSON_VERSION_*` macros, the imgui submodule's tag, and `mikktspace.h`'s `Version:` line plus the pinned commit. Update a single-header library by replacing
@@ -36,4 +37,10 @@ the volumetric SGGX sheen OpenPBR's fuzz specifies; `src/scene/fuzz.cpp` compile
 openpbr-bsdf is Adobe's OpenPBR 1.1.1 BSDF, a numerical oracle and never linked into the renderer: only
 `tools/openpbr_reference_validate.cpp` and `tools/openpbr_reference_report.cpp` include it, as a SYSTEM include path.
 
-Licence texts for the vendored libraries are in `NOTICE`; the Apache-2.0 texts are `ltc-sheen/LICENSE` and `openpbr-bsdf/LICENSE`.
+Open PGL (Academy Software Foundation; Intel until 2026) is path guiding's radiance field: parallax-aware von Mises-Fisher mixtures in a
+kd-tree (Ruppert, Herholz and Lensch 2020), the line of Vorba et al. 2014 that Manuka cites for its guiding. Not in Homebrew, so
+`CMakeLists.txt` builds it with `add_subdirectory(... EXCLUDE_FROM_ALL SYSTEM)` as a static library, NEON on Apple silicon, against
+the TBB Embree already uses; it is linked privately into `pathtracer_core`, so only `src/scene` sees its headers.
+
+Licence texts for the vendored libraries are in `NOTICE`; the Apache-2.0 texts are `ltc-sheen/LICENSE`, `openpbr-bsdf/LICENSE` and
+`openpgl/LICENSE.txt`.

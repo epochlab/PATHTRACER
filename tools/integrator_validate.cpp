@@ -304,11 +304,12 @@ glm::dvec3 expectedTransmission(std::initializer_list<std::pair<glm::vec3, doubl
         true);
 }
 
-// Runs one renderPathTraced pass over the scene's own per-instance materials.
-pathtracer::scene::PathTraceResult renderPass(const TestScene& scene, const EnvironmentMap& env, const PathTraceSettings& settings,
-                                              EmbreeAccel& accel, pathtracer::scene::ThreadPool& pool, bool showSky,
-                                              std::uint32_t scrambleSeed = 7U, const Camera& camera = makeCamera(),
-                                              int width = kImageSize, int height = kImageSize) {
+// One renderPathTraced pass over the scene's materials, at sampleBase of sampleCount (default the whole budget, so a guide trains).
+pathtracer::scene::PathTraceResult renderGuidedPass(const TestScene& scene, const EnvironmentMap& env,
+                                                    const PathTraceSettings& settings, EmbreeAccel& accel,
+                                                    pathtracer::scene::ThreadPool& pool, pathtracer::scene::PathGuide& guide, bool showSky,
+                                                    std::uint32_t scrambleSeed, const Camera& camera, int width, int height,
+                                                    int sampleBase = 0, int sampleCount = 0) {
     const std::atomic<std::uint64_t> generation{1};
     pathtracer::scene::PathTraceResult result = pathtracer::scene::makePathTraceResult(width, height, settings.replicates);
     // No test scene here authors an emitter -- every instance is ordinary geometry.
@@ -317,12 +318,21 @@ pathtracer::scene::PathTraceResult renderPass(const TestScene& scene, const Envi
     const pathtracer::scene::LightSet lights(&env, /*envRotationDegrees=*/glm::vec3(0.0F), /*envExposure=*/1.0F, noLights);
     pathtracer::debug::PassStats stats;  // required by renderPathTraced; this tool checks radiance, not throughput
     pathtracer::scene::renderPathTraced(camera, accel, scene.shadingTriangles, scene.instances,
-                                     instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, width, height,
+                                     instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide, width, height,
                                      pathtracer::scene::allTexels(width, height), showSky,
-                                     settings, scrambleSeed, /*sampleBase=*/0,
-                                     /*sampleCount=*/settings.samplesPerPass, generation,
+                                     settings, scrambleSeed, sampleBase,
+                                     sampleCount > 0 ? sampleCount : sampleBase + settings.samplesPerPass, generation,
                                      /*requestedGeneration=*/1U, pool, stats, result);
     return result;
+}
+
+// One pass with a guide of its own, so nothing it learns outlives it.
+pathtracer::scene::PathTraceResult renderPass(const TestScene& scene, const EnvironmentMap& env, const PathTraceSettings& settings,
+                                              EmbreeAccel& accel, pathtracer::scene::ThreadPool& pool, bool showSky,
+                                              std::uint32_t scrambleSeed = 7U, const Camera& camera = makeCamera(),
+                                              int width = kImageSize, int height = kImageSize) {
+    pathtracer::scene::PathGuide guide;
+    return renderGuidedPass(scene, env, settings, accel, pool, guide, showSky, scrambleSeed, camera, width, height);
 }
 
 // Welford over kReplicates estimates, the r-th scrambled from seed + r: independent scrambles make their means iid (Owen 1997b).
@@ -1747,8 +1757,9 @@ pathtracer::scene::PathTraceResult renderPassWithLights(const TestScene& scene,
     pathtracer::scene::PathTraceResult result = pathtracer::scene::makePathTraceResult(width, height, settings.replicates);
     const pathtracer::scene::LightSet lights(env, /*envRotationDegrees=*/glm::vec3(0.0F), /*envExposure=*/1.0F, quads);
     pathtracer::debug::PassStats stats;  // required by renderPathTraced; this tool checks radiance, not throughput
+    pathtracer::scene::PathGuide guide;
     pathtracer::scene::renderPathTraced(camera, accel, scene.shadingTriangles, scene.instances,
-                                     instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, width, height,
+                                     instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide, width, height,
                                      pathtracer::scene::allTexels(width, height), showSky,
                                      settings, scrambleSeed, /*sampleBase=*/0,
                                      /*sampleCount=*/settings.samplesPerPass, generation,
@@ -2397,6 +2408,194 @@ PT_CHECK(normal_mapped_furnace, Slow, Statistical) {
         PT_EXPECT(ctx, darkest > 0.0F, label + ": a texel went black, the microsurface's fringe");
     }
     std::filesystem::remove(map);
+}
+
+// Guiding changes only which directions are drawn: guided and unguided Beauty and lobe buckets agree at every vertex kind it guides.
+PT_CHECK(path_guiding_is_unbiased, Slow, Statistical) {
+    // Passes the guide trains on before any estimate, so its field has regions wherever the estimates' vertices fall.
+    constexpr int kWarmupPasses = 4;
+    constexpr float kTilt = 0.6F;
+    const std::filesystem::path map = std::filesystem::temp_directory_path() / "engine_integrator_guided_normal_map.exr";
+    const glm::vec3 texel = 0.5F * (glm::vec3(0.0F, std::sin(kTilt), std::cos(kTilt)) + 1.0F);
+    if (!pathtracer::gfx::writeExr(map.string(), {1, 1, pathtracer::gfx::kRgbChannels, {texel.x, texel.y, texel.z}},
+                                   pathtracer::gfx::ImageRole::Data)) {
+        ctx.recordFailure("writeExr", map.string(), __FILE__, __LINE__);
+        return;
+    }
+    TestScene normalMapped = withSurface(makeCornerScene(1.0F), indexMatched);
+    normalMapped.instances[0].material.geometryNormal.map = pathtracer::gfx::openTexture(
+        map.string(), pathtracer::gfx::kRgbChannels, pathtracer::gfx::ImageRole::Data, pathtracer::gfx::TextureWrap::Repeat, std::nullopt,
+        0);
+    const auto smoothCoat = [](Material& material) {
+        material.coatWeight = 1.0F;
+        material.coatRoughness = 0.0F;
+    };
+    // A rough thin wall transmits by a closed-form lobe, so guided draws cross the surface as well as reflect.
+    const auto roughSheet = [](Material& material) {
+        material.transmissionWeight = 1.0F;
+        material.geometryThinWalled = true;
+    };
+    struct GuidedCase {
+        const char* name;
+        TestScene scene;
+        bool guided;  // has closed-form techniques: false is a Smith walk alone, whose draws must be the BSDF's bit for bit
+    };
+    // Corners, so the guide has light through the wall to learn: diffuse by a walked specular, VNDF, delta over lobes, microsurface.
+    const std::array<GuidedCase, 7> cases{{
+        {"glossy dielectric corner (rough 0.35)", makeCornerScene(0.35F), true},
+        {"rough metal corner (rough 0.3)", withSurface(makeCornerScene(0.3F), metallic(1.0F)), true},
+        {"smooth coat over diffuse corner", withSurface(makeCornerScene(1.0F), smoothCoat), true},
+        {"normal-mapped diffuse corner", normalMapped, true},
+        {"diffuse corner", makeCornerScene(1.0F), true},
+        {"rough thin-walled sheet corner (rough 0.4)", withSurface(makeCornerScene(0.4F), roughSheet), true},
+        {"rough glass sphere (rough 0.4)", withSurface(makeSphereScene(0.4F), transmissive), false},
+    }};
+    const EnvironmentMap env = makeUniformEnvironment();
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    const PathTraceSettings unguided = perReplicate(makeSettings(8, 999));
+    PathTraceSettings guidedSettings = unguided;
+    guidedSettings.guideProbability = 0.5F;
+    const Camera camera = makeCamera();
+    // Per case: Beauty and the diffuse and specular buckets guided against unguided, and whether the trained guide drew at all.
+    constexpr std::array<const char*, 3> kLanes{"beauty", "diffuse", "specular"};
+    ctx.plan(4 * static_cast<int>(cases.size()));
+    const double alpha = ctx.alpha();
+    std::cout << "integrator_validate: guided - unguided centre luminance, uniform L0 = 1, guide probability 0.5\n";
+    for (const GuidedCase& testCase : cases) {
+        std::optional<EmbreeAccel> accel = EmbreeAccel::build(testCase.scene.worldTriangles);
+        if (!accel.has_value()) {
+            ctx.recordFailure("EmbreeAccel::build", testCase.name, __FILE__, __LINE__);
+            return;
+        }
+        const std::string name = testCase.name;
+        // A guided direction's bucket must be named as BSDF sampling names it (Herholz et al. 2025 eq. 24), or the split drifts.
+        const auto centre = [](const pathtracer::scene::PathTraceResult& result) {
+            const auto lum = [](const pathtracer::gfx::HdrImage& image) { return pathtracer::scene::luminance(Rgb(centreMean(image))); };
+            return glm::vec3(lum(result.beauty), lum(result.directDiffuse) + lum(result.indirectDiffuse),
+                             lum(result.directSpecular) + lum(result.indirectSpecular));
+        };
+        const std::array<tools::stats::Welford, 3> plain = replicatedChannels(ctx.subSeed(name + " unguided"), [&](std::uint32_t scramble) {
+            return centre(renderPass(testCase.scene, env, unguided, *accel, pool, true, scramble));
+        });
+        pathtracer::scene::PathGuide guide;
+        const auto guidedPass = [&](std::uint32_t scramble) {
+            return renderGuidedPass(testCase.scene, env, guidedSettings, *accel, pool, guide, true, scramble, camera, kImageSize,
+                                    kImageSize);
+        };
+        const std::uint64_t warmup = ctx.subSeed(name + " warmup");
+        for (int w = 0; w < kWarmupPasses; ++w) {
+            static_cast<void>(guidedPass(static_cast<std::uint32_t>(warmup + static_cast<std::uint64_t>(w))));
+        }
+        const auto probe = static_cast<std::uint32_t>(warmup + kWarmupPasses);
+        const bool differs =
+            guidedPass(probe).beauty.texels != renderPass(testCase.scene, env, unguided, *accel, pool, true, probe).beauty.texels;
+        PT_EXPECT(ctx, differs == testCase.guided,
+                  name + (testCase.guided ? ": the trained guide drew no direction" : ": a walk was guided"));
+        const std::array<tools::stats::Welford, 3> guided =
+            replicatedChannels(ctx.subSeed(name + " guided"), [&](std::uint32_t scramble) { return centre(guidedPass(scramble)); });
+        for (std::size_t lane = 0; lane < kLanes.size(); ++lane) {
+            const double difference = guided[lane].mean() - plain[lane].mean();
+            const tools::stats::Band band = tools::stats::differenceBand(guided[lane], plain[lane], alpha);
+            char detail[256];
+            std::snprintf(detail, sizeof(detail), "%s %s: %.5f - %.5f = %+.2e vs +/- %.2e (SE ratio %.2f)", testCase.name, kLanes[lane],
+                          guided[lane].mean(), plain[lane].mean(), difference, band.halfWidth(),
+                          guided[lane].standardError() / plain[lane].standardError());
+            std::cout << "  " << detail << '\n';
+            PT_EXPECT(ctx, band.contains(difference), detail);
+        }
+    }
+    std::filesystem::remove(map);
+}
+
+// Inside a closed Lambertian emitter every draw weighs the albedo, so corrected roulette ends guided paths at unguided depths.
+PT_CHECK(guided_roulette_matches_unguided, Slow, Statistical) {
+    constexpr int kWarmupPasses = 4;
+    constexpr float kAlbedo = 0.8F;
+    constexpr int kMaxBounces = 64;  // 0.8^64: truncation far below either band
+    // The sphere turned inside out with flat normals: no direction a draw can take crosses its face, guided or not.
+    TestScene scene = makeSphereScene(1.0F);
+    for (std::size_t t = 0; t < scene.shadingTriangles.size(); ++t) {
+        ShadingTriangle& shading = scene.shadingTriangles[t];
+        std::swap(shading.v1, shading.v2);
+        std::swap(scene.worldTriangles[t].v1, scene.worldTriangles[t].v2);
+        const glm::vec3 inward = glm::normalize(glm::cross(shading.v1.position - shading.v0.position, shading.v2.position - shading.v0.position));
+        shading.v0.normal = shading.v1.normal = shading.v2.normal = inward;
+    }
+    Material& wall = scene.instances[0].material;
+    indexMatched(wall);
+    wall.baseColor = Rgb(kAlbedo);
+    wall.emissionLuminance = 1.0F;
+    std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
+    if (!accel.has_value()) {
+        finish(ctx, false, "failed to build the Embree inside-out sphere");
+        return;
+    }
+    const EnvironmentMap env = makeUniformEnvironment();
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    const PathTraceSettings unguided = perReplicate(makeSettings(kMaxBounces, 1));
+    PathTraceSettings guidedSettings = unguided;
+    guidedSettings.guideProbability = 0.5F;
+    const Camera camera(glm::vec3(0.0F), glm::vec3(0.0F, 0.0F, 1.0F), Camera::FilmBack{36.0F, 24.0F}, kFocalLengthMm, 0.01F, 1000.0F, 2.8F,
+                        1.0F / 125.0F, 100.0F);
+    // Centre luminance and the mean depth paths end at: roulette alone sets the depth here, as every draw hits the wall.
+    const auto centre = [](const pathtracer::scene::PathTraceResult& result) {
+        return glm::vec3(pathtracer::scene::luminance(Rgb(centreMean(result.beauty))), centreMean(result.bounceHeatmap).x, 0.0F);
+    };
+    const std::array<tools::stats::Welford, 3> plain = replicatedChannels(ctx.subSeed("unguided"), [&](std::uint32_t scramble) {
+        return centre(renderPass(scene, env, unguided, *accel, pool, true, scramble, camera));
+    });
+    pathtracer::scene::PathGuide guide;
+    const auto guidedPass = [&](std::uint32_t scramble) {
+        return renderGuidedPass(scene, env, guidedSettings, *accel, pool, guide, true, scramble, camera, kImageSize, kImageSize);
+    };
+    const std::uint64_t warmup = ctx.subSeed("warmup");
+    for (int w = 0; w < kWarmupPasses; ++w) {
+        static_cast<void>(guidedPass(static_cast<std::uint32_t>(warmup + static_cast<std::uint64_t>(w))));
+    }
+    const std::array<tools::stats::Welford, 3> guided =
+        replicatedChannels(ctx.subSeed("guided"), [&](std::uint32_t scramble) { return centre(guidedPass(scramble)); });
+    ctx.plan(2);
+    const double alpha = ctx.alpha();
+    for (std::size_t lane = 0; lane < 2; ++lane) {
+        const double difference = guided[lane].mean() - plain[lane].mean();
+        const tools::stats::Band band = tools::stats::differenceBand(guided[lane], plain[lane], alpha);
+        char detail[256];
+        std::snprintf(detail, sizeof(detail), "%s: guided %.5f - unguided %.5f = %+.2e vs +/- %.2e", lane == 0 ? "radiance" : "end depth",
+                      guided[lane].mean(), plain[lane].mean(), difference, band.halfWidth());
+        std::cout << "integrator_validate: " << detail << '\n';
+        PT_EXPECT(ctx, band.contains(difference), detail);
+    }
+}
+
+// Muller et al. 2017's schedule: the field learns from the budget's first half, then the rest draws from it unchanged.
+PT_CHECK(guide_trains_on_the_first_half_of_the_budget, Slow, Exact) {
+    constexpr int kPasses = 8;
+    const TestScene scene = makeCornerScene(1.0F);
+    std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
+    if (!accel.has_value()) {
+        finish(ctx, false, "failed to build the Embree corner scene");
+        return;
+    }
+    const EnvironmentMap env = makeUniformEnvironment();
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    PathTraceSettings settings = perReplicate(makeSettings(8, 999));
+    settings.guideProbability = 0.5F;
+    const int budget = kPasses * settings.samplesPerPass;
+    pathtracer::scene::PathGuide guide;
+    // A pass rendered twice at one scramble: the same image unless the field changed between the two, that is unless the first trained.
+    const auto trainsAt = [&](int pass) {
+        const auto render = [&] {
+            return renderGuidedPass(scene, env, settings, *accel, pool, guide, true, 7U, makeCamera(), kImageSize, kImageSize,
+                                    pass * settings.samplesPerPass, budget).beauty.texels;
+        };
+        return render() != render();
+    };
+    ctx.plan(kPasses);
+    for (int pass = 0; pass < kPasses; ++pass) {
+        const bool expected = 2 * pass < kPasses;
+        PT_EXPECT(ctx, trainsAt(pass) == expected,
+                  "pass " + std::to_string(pass) + (expected ? " of the first half did not train" : " of the second half trained"));
+    }
 }
 
 // Folded vertex normals facing away from wo shade with Keller's bend: an open white plane gives the clipped cosine (1 + n' . Ng) / 2.
@@ -3635,7 +3834,8 @@ PT_CHECK(omnidirectional_film_filter_reaches_across_the_seam, Fast, Exact) {
         const std::vector<pathtracer::scene::AreaLight> noLights;
         const pathtracer::scene::LightSet lights(&env, /*envRotationDegrees=*/glm::vec3(0.0F), /*envExposure=*/1.0F, noLights);
         pathtracer::debug::PassStats stats;
-        pathtracer::scene::renderPathTraced(camera, *accel, {}, {}, {}, lights, pathtracer::scene::VolumeSet{}, kWidth, kHeight,
+        pathtracer::scene::PathGuide guide;
+        pathtracer::scene::renderPathTraced(camera, *accel, {}, {}, {}, lights, pathtracer::scene::VolumeSet{}, guide, kWidth, kHeight,
                                             pathtracer::scene::allTexels(kWidth, kHeight), /*showSky=*/true, settings, 7U,
                                             /*sampleBase=*/0, settings.samplesPerPass, generation,
                                             /*requestedGeneration=*/1U, pool, stats, result);

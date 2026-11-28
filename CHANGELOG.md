@@ -3,6 +3,41 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## clang-tidy across Xcode SDK updates
+
+- fix: clang-tidy parses with the build's SDK (`CMAKE_OSX_SYSROOT`, `xcrun` only as fallback) and that SDK's libc++. Homebrew's own
+  libc++ broke on Xcode's 27.2 SDK (`FLT_MAX`, `NAN` undeclared in tidy's parse only), failing every build; an unaccepted Xcode
+  licence also left the `xcrun` sysroot empty. Homebrew's current LLVM is needed: llvm@20's builtin headers still fail on SDK 27.2.
+
+## Path guiding
+
+Path guiding through Open PGL v0.7.1, integrated as production renderers do (Herholz et al., SIGGRAPH 2025 course; Blender Cycles),
+unbiased and deterministic, on by default at `pathTracer.guideProbability` 0.5 (0 turns it off). The ceiling-lit cornell is 1.69x as
+efficient at 256 spp; cornell (0.78-0.90x) and stump (0.86-0.93x) pay its per-vertex cost at equal time. Evidence and a cost profile
+are in `results/path_guiding_production`.
+
+- feat: **guided continuation (Vorba et al. 2014; Muller et al. 2017; Open PGL, Ruppert et al. 2020).** Open PGL learns each region's
+  incident light and the guide draws from it times the cosine (or the Henyey-Greenstein phase in a volume). Where the BSDF's
+  closed-form techniques have a closed-form density, a BSDF and a guide candidate are resampled by defensive RIS (Talbot et al. 2005;
+  course eq. 8-14): target f cos ((1 - p)/4pi + p L~), the guide's normalised radiance against its uniform match. MIS against NEE
+  weighs the candidates' density (sec. 3.3.1). Normal-mapped microsurface walks keep one-sample MIS per walk order, as their density is
+  per order only; deltas and Smith walks keep their own draws. Cornell's equal-sample relMSE went from 1.40-1.56x to 0.87-0.96x.
+- feat: **roulette correction (course eq. 17-19).** At a guided vertex throughput roulette reads BSDF sampling's weight for the drawn
+  direction, so it no longer ends the paths the guide chose; unguided it is unchanged. Ceiling-lit relMSE 0.78x -> 0.52x at 64 spp.
+- feat: **training.** Open PGL's `PathSegmentStorage` builds the samples, with MIS-weighted direct light (Ruppert et al. 2020, Cycles'
+  default), from the first half of the sample budget only (Muller et al. 2017's schedule; unbounded renders train throughout).
+  Records are kept per chunk and added in texel order, so guided passes are bit-identical across thread counts and park and resume.
+- fix: a guided direction's AOV bucket is drawn by BSDF sampling's technique odds there (course eq. 24), so lobe splits match unguided.
+- feat: Open PGL is a submodule built static against Embree's TBB, private to `pathtracer_core`; `third_party/NOTICE` and
+  `third_party/README.md` record it. With guiding off renders are bit-identical to main.
+- test: `integrator.path_guiding_is_unbiased` (Beauty and diffuse and specular buckets, guided against unguided, for glossy, metal,
+  delta over lobes, normal-mapped, diffuse and a rough thin-walled sheet; walk-only glass stays bit-identical),
+  `integrator.guided_roulette_matches_unguided`
+  (inside a closed Lambertian emitter, end depth and radiance), `integrator.guide_trains_on_the_first_half_of_the_budget`,
+  `volume.guided_white_furnace`; the driver's oracles carry one guide across passes and `render_is_invariant_to_thread_count` runs
+  four guided passes.
+- docs: the roadmap drops the Path guiding row; Russian roulette and splitting is ready.
+
 ## Guide-table inversion rejected
 
 A guide table (Chen and Asau 1974) for the wavelength and pixel-filter CDF inversions was built, measured and reverted: images

@@ -33,6 +33,8 @@ struct BsdfSample {
     // The drawn lobe's own solid-angle density at wiLocal given its discrete branch, unscaled by selection mass: how narrow it is.
     float lobePdf = 0.0F;
     bool walked = false;  // an interface walk's exit: throughput its estimate, lobePdf its MIS proxy, no closed-form density
+    // A closed-form technique's draw: those techniques' density at wiLocal, the group a guide's draw joins; 0 for a walk or a delta.
+    float closedPdf = 0.0F;
 };
 
 // The BSDF's continuous lobes at one wi, cosine-weighted, f*|cos| about each lobe's own normal (Mitsuba 3's convention), by type.
@@ -49,6 +51,16 @@ struct BsdfEval {
     const float own2 = own * own;
     return own2 / (own2 + (other * other));
 }
+
+// A continuation's MIS density at a direction from the BSDF's whole and closed-form densities there: the BSDF's alone by default.
+struct ContinuationMix {
+    float bsdfShare = 1.0F;    // weight on the whole mixture's density: 1 - the guide's odds under one-sample MIS, else 1
+    float closedShare = 0.0F;  // weight on the closed forms' density: -1/2 under RIS, which draws half their candidates from the guide
+    float guidePdf = 0.0F;     // the guide's density at the direction times its share of the draws
+    [[nodiscard]] float density(float bsdfPdf, float closedPdf = 0.0F) const {
+        return (bsdfShare * bsdfPdf) + (closedShare * closedPdf) + guidePdf;
+    }
+};
 
 // The four (roughness, anisotropy) rows of the anisotropic tables about one slab, each row's node alphas setting its azimuth axis.
 struct AnisoRows {
@@ -304,13 +316,28 @@ struct WalkVertex {
 // One facet vertex's exits toward a light and the walk's throughput reaching it; the first scattering's weight is 1.
 struct WalkOrder {
     BsdfEval exits;
+    BsdfEval closed;  // the closed-form techniques' exits alone and their density: what a guided draw estimates
     SampledSpectrum weight;
+    float diffusePdf = 0.0F;  // the part of closed.pdf from techniques a draw names diffuse, on wo's side
 };
 // evaluateBsdfSplit's value, appending each facet vertex's unweighted exits to orders: MIS weighs them after construction.
 [[nodiscard]] BsdfEval evaluateForLight(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit,
                                         Sampler& walk, std::vector<WalkOrder>& orders);
-// Veach 1997 ch. 9 at every facet vertex: each order's exits by powerHeuristic(lightPdf, its exit density); pdf zero, weights applied.
-[[nodiscard]] BsdfEval weighOrders(std::span<const WalkOrder> orders, float lightPdf);
+// Veach 1997 ch. 9 at every facet vertex: each order's exits by powerHeuristic(lightPdf, mix.density(its densities)); pdf zero.
+[[nodiscard]] BsdfEval weighOrders(std::span<const WalkOrder> orders, float lightPdf, const ContinuationMix& mix = {});
+// evaluateForLight's orders for a guided draw, which reads their closed exits and densities alone: no interface walk's 2+ orders.
+void guidedOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler& walk,
+                  std::vector<WalkOrder>& orders);
+// A one-sample MIS guided draw per facet vertex: closed exits over mix.density(their density), by powerHeuristic against lightPdf.
+[[nodiscard]] BsdfEval weighGuidedOrders(std::span<const WalkOrder> orders, const ContinuationMix& mix, float lightPdf);
+// Herholz et al. 2025 eq. 24: the odds BSDF sampling names a reflected guided direction diffuse, its techniques' densities there.
+[[nodiscard]] float diffuseOdds(std::span<const WalkOrder> orders);
+// The closed-form techniques' selection mass: where f/pdf_mix <= f/(share pdf) bounds a guided draw; deltas have no density, walks a proxy.
+[[nodiscard]] float closedFormShare(const NormalMappedBsdf& bsdf);
+// The first scattering's order toward wiLocal, closed forms only for the interface walks: a guide candidate's value and densities.
+[[nodiscard]] WalkOrder firstOrder(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal);
+// An unperturbed closure's draw from its closed-form techniques or from the rest, each group's by its renormalised masses.
+[[nodiscard]] std::optional<BsdfSample> sampleTechniqueGroup(const NormalMappedBsdf& bsdf, bool closedForm, Sampler& sampler, Sampler& walk);
 // Algorithm 2 to termination, weighted by its throughput, pdf its exit vertex's, delta as its exit leg; revisit: its first facet return.
 [[nodiscard]] std::optional<BsdfSample> sampleBsdf(const NormalMappedBsdf& bsdf, Sampler& sampler, Sampler& walk,
                                                    std::optional<WalkVertex>& revisit);

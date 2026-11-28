@@ -154,6 +154,8 @@ private:
     pathtracer::scene::PathTraceResult pathTraced_;
     // Ascending texels the next pass traces, every one at a render's first pass, as the driver's list.
     std::vector<std::uint32_t> activeTexels_;
+    // Reset per render, as the driver resets its own per generation: a render learns from its own passes only.
+    pathtracer::scene::PathGuide guide_;
     pathtracer::scene::GBuffer gbuffer_;
     // One running mean per path-traced lane this request needs, parallel to accumulatedLanes_.
     std::vector<pathtracer::debug::PathTracedLane> accumulatedLanes_;

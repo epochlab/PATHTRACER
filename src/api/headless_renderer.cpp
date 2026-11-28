@@ -439,13 +439,14 @@ void HeadlessRenderer::accumulatePathTraced(const Request& request) {
     std::fill(pathTraced_.replicateColour.begin(), pathTraced_.replicateColour.end(), 0.0F);
     std::fill(pathTraced_.texelSamples.begin(), pathTraced_.texelSamples.end(), 0);
     activeTexels_ = pathtracer::scene::allTexels(bufferWidth_, bufferHeight_);
+    guide_.reset();
     // Ends at request.samples, or earlier once the stopping rule has retired every texel.
     for (int pass = 0; pass < request.samples && !activeTexels_.empty(); ++pass) {
         // Only the trace is timed: the accumulation below it is O(pixels) and identical across revisions.
         const auto passStart = std::chrono::steady_clock::now();
         // scrambleSeed fixed, sampleBase advancing: the pair that keeps accumulated samples stratified rather than N independent draws.
         pathtracer::scene::renderPathTraced(request.camera, geometry_.accel, geometry_.model.shadingTriangles,
-                                         geometry_.model.instances, geometry_.instanceLightIndex, lights, volumes_, bufferWidth_,
+                                         geometry_.model.instances, geometry_.instanceLightIndex, lights, volumes_, guide_, bufferWidth_,
                                          bufferHeight_, activeTexels_,
                                          showSky, baseSettings_,
                                          request.scrambleSeed, /*sampleBase=*/pass,
