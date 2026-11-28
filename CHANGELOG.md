@@ -3,6 +3,18 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## CPU profile: wavelength SIMD in, packets and pool wake-up out
+
+Three CPU speedups were profiled on main before any roadmap row. Evidence is in `results/cpu_profile`.
+
+- Wavelength SIMD: 12-25% of the floating-point ops in the hot spectral functions are vector ops; per-lane divides, square
+  roots and signs run one lane at a time. Storing `SampledSpectrum` as a native 4-wide vector alone gave pass time B/A 0.968 on
+  cornell and cloud (resolved, 20 paired rounds), pixel-identical. The roadmap adds the Wavelength SIMD row.
+- Camera-ray packets: Embree is 0.7-6.0% of busy time and camera rays a quarter of cornell's rays, so a 2x packet speedup caps
+  at about 1% (2.5% on macbeth), while packets would group pixels against per-texel adaptive sampling. No row.
+- Pool wake-up: workers start 0.04-0.08 ms after a dispatch on an idle machine (pass scheduling's 0.8 ms was a loaded machine),
+  0.08% of proxy pass time and 3.6% of the 2 ms research passes. No row.
+
 ## clang-tidy across Xcode SDK updates
 
 - fix: clang-tidy parses with the build's SDK (`CMAKE_OSX_SYSROOT`, `xcrun` only as fallback) and that SDK's libc++. Homebrew's own

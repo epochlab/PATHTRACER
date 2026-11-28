@@ -93,6 +93,7 @@ frame["depth"]    # (64, 128, 1) float32, camera-space Z
 
 | Area | Item | Detail | Complexity | ETA | Status |
 | --- | --- | --- | --- | --- | --- |
+| Performance | Wavelength SIMD | A path's four wavelengths are mostly computed one at a time: divides, square roots and exponentials run per lane, and a spectrum crossing a call splits into four registers. Holds them as one 128-bit vector and computes all four at once (Wilkie et al. 2014); the storage alone measured 3% faster on cornell and cloud, bit-identical. | medium | 3 h | ready |
 | Performance | Many-light sampling | Lights are picked at random. A light tree (Conty Estevez and Kulla 2018) picks by power, distance and facing, glowing surfaces too. | high | 6 h | ready |
 | Performance | Resampled light sampling | One light is drawn per shadow ray. Draws several from the light tree and keeps one by its unshadowed light (Talbot 2005; Bitterli et al. 2020), unbiased. Waits for many-light sampling. | medium | 2 h | blocked |
 | Performance | Russian roulette and splitting | Paths end by a fixed rule from one bounce on. Ends or splits each path by its expected worth (Vorba and Křivánek 2016; Rath et al. 2022), learnt with path guiding, unbiased. | medium | 3 h | ready |
