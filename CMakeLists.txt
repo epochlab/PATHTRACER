@@ -39,12 +39,15 @@ find_package(OpenVDB 13 REQUIRED COMPONENTS openvdb nanovdb)
 # Static-analysis gate on every build: -Wall -Wextra -Werror, clang-tidy per compile (non-fatal), cppcheck as its own target.
 find_program(CLANG_TIDY_EXE NAMES clang-tidy)
 if(CLANG_TIDY_EXE)
-    # Homebrew's clang-tidy does not share Xcode clang's default sysroot, so without this it finds no standard library headers.
-    execute_process(COMMAND xcrun --show-sdk-path
-                     OUTPUT_VARIABLE MACOS_SDK_PATH
-                     OUTPUT_STRIP_TRAILING_WHITESPACE)
+    # Homebrew's clang-tidy parses with the compiler's SDK and its libc++: Homebrew's own libc++ breaks on newer SDKs (27.2's float.h).
+    set(MACOS_SDK_PATH ${CMAKE_OSX_SYSROOT})
+    if(NOT MACOS_SDK_PATH)
+        execute_process(COMMAND xcrun --show-sdk-path
+                         OUTPUT_VARIABLE MACOS_SDK_PATH
+                         OUTPUT_STRIP_TRAILING_WHITESPACE)
+    endif()
     set(CLANG_TIDY_COMMAND ${CLANG_TIDY_EXE}
-        --extra-arg=-isysroot --extra-arg=${MACOS_SDK_PATH})
+        --extra-arg=-isysroot --extra-arg=${MACOS_SDK_PATH} --extra-arg=-stdlib++-isystem --extra-arg=${MACOS_SDK_PATH}/usr/include/c++/v1)
 endif()
 
 # Every first-party target's compile flags in one place. NATIVE/IPO/TIDY are opt-in.

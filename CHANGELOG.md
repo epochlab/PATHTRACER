@@ -3,6 +3,12 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## clang-tidy across Xcode SDK updates
+
+- fix: clang-tidy parses with the build's SDK (`CMAKE_OSX_SYSROOT`, `xcrun` only as fallback) and that SDK's libc++. Homebrew's own
+  libc++ broke on Xcode's 27.2 SDK (`FLT_MAX`, `NAN` undeclared in tidy's parse only), failing every build; an unaccepted Xcode
+  licence also left the `xcrun` sysroot empty. Homebrew's current LLVM is needed: llvm@20's builtin headers still fail on SDK 27.2.
+
 ## Path guiding
 
 Path guiding through Open PGL v0.7.1, integrated as production renderers do (Herholz et al., SIGGRAPH 2025 course; Blender Cycles),
