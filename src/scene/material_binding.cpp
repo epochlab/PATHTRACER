@@ -392,6 +392,7 @@ PathTraceSettings baseSettingsOf(const pathtracer::config::ProfileConfig& profil
         .aoMaxDistance = profile.pathTracer.aoMaxDistance,
         .replicates = profile.pathTracer.replicates,
         .denoiseFeatures = profile.denoiser.enabled,
+        .guideProbability = profile.pathTracer.guideProbability,
         .adaptive = {profile.pathTracer.adaptiveThreshold, profile.pathTracer.adaptiveConfidence, profile.pathTracer.adaptiveMinSamples,
                      profile.pathTracer.adaptiveMarSlope, profile.pathTracer.adaptiveDynamicRange},
     };

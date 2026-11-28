@@ -1130,6 +1130,7 @@ nlohmann::json benchConfig(const AppResources& app, const BenchCapture& bench) {
             {"height", bench.passes.back().height},
             {"samples_per_pixel", app.samplesPerPixel},
             {"replicates", app.scene.baseSettings.replicates},
+            {"guide_probability", app.scene.baseSettings.guideProbability},
             {"adaptive_threshold", app.scene.baseSettings.adaptive.threshold},
             {"adaptive_confidence", app.scene.baseSettings.adaptive.confidence},
             {"adaptive_min_samples", app.scene.baseSettings.adaptive.minSamples},

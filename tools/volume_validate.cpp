@@ -699,9 +699,9 @@ pathtracer::scene::PathTraceSettings settingsOf(int maxBounces, int samples) {
     return settings;
 }
 
-// One pass lit by the uniform unit environment and nothing else.
+// One pass lit by the uniform unit environment and nothing else, reading and then training guide where settings guide.
 PathTraceResult render(const Surfaces& surfaces, const VolumeSet& volumes, const Camera& camera, const pathtracer::scene::PathTraceSettings& settings,
-                       bool showSky, tools::check::Context& ctx, std::uint32_t seed = 7U) {
+                       bool showSky, tools::check::Context& ctx, std::uint32_t seed, pathtracer::scene::PathGuide& guide) {
     const std::optional<EmbreeAccel> accel = EmbreeAccel::build(surfaces.world);
     if (!accel) {
         std::fprintf(stderr, "volume_validate: Embree build failed\n");
@@ -714,10 +714,17 @@ PathTraceResult render(const Surfaces& surfaces, const VolumeSet& volumes, const
     const std::atomic<std::uint64_t> generation{1};
     pathtracer::debug::PassStats stats;
     PathTraceResult result = pathtracer::scene::makePathTraceResult(kImage, kImage, settings.replicates);
-    pathtracer::scene::renderPathTraced(camera, *accel, surfaces.shading, surfaces.instances, instanceLightIndex, lights, volumes, kImage,
-                                        kImage, pathtracer::scene::allTexels(kImage, kImage), showSky, settings, seed, 0, settings.samplesPerPass, generation, 1U,
-                                        sharedPool(ctx.threads()), stats, result);
+    pathtracer::scene::renderPathTraced(camera, *accel, surfaces.shading, surfaces.instances, instanceLightIndex, lights, volumes, guide,
+                                        kImage, kImage, pathtracer::scene::allTexels(kImage, kImage), showSky, settings, seed, 0,
+                                        settings.samplesPerPass, generation, 1U, sharedPool(ctx.threads()), stats, result);
     return result;
+}
+
+// One pass with a guide of its own, so nothing it learns outlives it.
+PathTraceResult render(const Surfaces& surfaces, const VolumeSet& volumes, const Camera& camera, const pathtracer::scene::PathTraceSettings& settings,
+                       bool showSky, tools::check::Context& ctx, std::uint32_t seed = 7U) {
+    pathtracer::scene::PathGuide guide;
+    return render(surfaces, volumes, camera, settings, showSky, ctx, seed, guide);
 }
 
 // Per-channel Welford over the image's pixels: each pixel mean estimates the same value, so their spread is the band's error.
@@ -756,6 +763,37 @@ PT_CHECK(white_furnace_with_chromatic_extinction, Slow, Statistical) {
     const PathTraceResult result = render(surfaces, set, downCamera(glm::vec3(15.5F, 15.5F, 15.5F)), settingsOf(512, 256), true, ctx);
     const std::array<tools::stats::Welford, 3> means = pixelMeans(result.beauty);
     ctx.plan(3);
+    const double t = tools::stats::studentTTwoSided(ctx.alpha(), kImage * kImage - 1);
+    for (int c = 0; c < 3; ++c) {
+        PT_EXPECT(ctx, std::abs(means[c].mean() - 1.0) <= t * means[c].standardError(),
+                  "channel " + std::to_string(c) + ": " + std::to_string(means[c].mean()) + " +- " + std::to_string(means[c].standardError()));
+    }
+}
+
+// The furnace through a trained guide: only volume vertices scatter, so the phase function's mixture with the guide alone is weighed.
+PT_CHECK(guided_white_furnace, Slow, Statistical) {
+    constexpr int kWarmupPasses = 4;
+    const Scratch scratch(ctx);
+    const std::string white = scratch.writeMaterial("white", glm::vec3(0.0F), glm::vec3(0.2F, 0.1F, 0.05F), 0.5F);
+    const VolumeSet set = loadOrDie({volumeConfig(scratch.writeGrids("box", {makeBox(32, 1.0)}), white)}, scratch.root());
+    Surfaces surfaces;
+    pathtracer::scene::Material absent = tools::fixtures::makeMaterial(1.0F);
+    absent.geometryOpacity = 0.0F;
+    addFloor(surfaces, 10.0F, 15.5F, absent);
+    const Camera camera = downCamera(glm::vec3(15.5F, 15.5F, 15.5F));
+    const pathtracer::scene::PathTraceSettings unguided = settingsOf(512, 256);
+    pathtracer::scene::PathTraceSettings guided = unguided;
+    guided.guideProbability = 0.5F;
+    pathtracer::scene::PathGuide guide;
+    for (int w = 0; w < kWarmupPasses; ++w) {
+        static_cast<void>(render(surfaces, set, camera, guided, true, ctx, static_cast<std::uint32_t>(ctx.subSeed("warmup") + w), guide));
+    }
+    const auto seed = static_cast<std::uint32_t>(ctx.subSeed("guided"));
+    const PathTraceResult result = render(surfaces, set, camera, guided, true, ctx, seed, guide);
+    const std::array<tools::stats::Welford, 3> means = pixelMeans(result.beauty);
+    ctx.plan(4);
+    PT_EXPECT(ctx, result.beauty.texels != render(surfaces, set, camera, unguided, true, ctx, seed).beauty.texels,
+              "the trained guide drew no direction in the medium");
     const double t = tools::stats::studentTTwoSided(ctx.alpha(), kImage * kImage - 1);
     for (int c = 0; c < 3; ++c) {
         PT_EXPECT(ctx, std::abs(means[c].mean() - 1.0) <= t * means[c].standardError(),

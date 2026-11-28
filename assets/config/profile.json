@@ -42,6 +42,7 @@
         "russianRouletteStartBounce": 3,
         "aoMaxDistance": 1.0,
         "replicates": 4,
+        "guideProbability": 0.5,
         "adaptive": {
             "threshold": 0.02,
             "confidence": 0.95,

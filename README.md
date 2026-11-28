@@ -95,8 +95,7 @@ frame["depth"]    # (64, 128, 1) float32, camera-space Z
 | --- | --- | --- | --- | --- | --- |
 | Performance | Many-light sampling | Lights are picked at random. A light tree (Conty Estevez and Kulla 2018) picks by power, distance and facing, glowing surfaces too. | high | 6 h | ready |
 | Performance | Resampled light sampling | One light is drawn per shadow ray. Draws several from the light tree and keeps one by its unshadowed light (Talbot 2005; Bitterli et al. 2020), unbiased. Waits for many-light sampling. | medium | 2 h | blocked |
-| Performance | Path guiding | Hard-to-reach light stays noisy. Learns where light comes from in each region and samples it more (Müller et al. 2017; Vorba et al. 2019), unbiased. | high | 6 h | ready |
-| Performance | Russian roulette and splitting | Paths end by a fixed rule from one bounce on. Ends or splits each path by its expected worth (Vorba and Křivánek 2016; Rath et al. 2022), learnt with path guiding, unbiased. Waits for path guiding. | medium | 3 h | blocked |
+| Performance | Russian roulette and splitting | Paths end by a fixed rule from one bounce on. Ends or splits each path by its expected worth (Vorba and Křivánek 2016; Rath et al. 2022), learnt with path guiding, unbiased. | medium | 3 h | ready |
 | Performance | Minification filtering | Distant textures sparkle and show moiré. Mipmaps picked by ray footprint, EWA filtered after shading by one stochastic texel (Pharr et al. 2024), LEAN normal maps, filtered checker. | high | 3 h | ready |
 | Performance | Majorant grid | Regular tracking steps through every voxel, 76% of time on the cloud. Delta and ratio tracking over a coarse grid of density bounds (Novák et al. 2014; Kutz et al. 2017) skip empty space, unbiased. | medium | 3 h | ready |
 | Performance | Equi-angular sampling | Fog near small lights is noisy. Equi-angular sampling (Kulla and Fajardo 2011) puts samples where the ray passes the light. | medium | 2 h | ready |

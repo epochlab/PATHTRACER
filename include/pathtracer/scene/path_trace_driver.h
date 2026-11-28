@@ -130,6 +130,8 @@ private:
 
     // Driver-thread-only: ascending texels the next pass traces, every one at a generation's first pass.
     std::vector<std::uint32_t> activeTexels_;
+    // Driver-thread-only: the active generation's guide, reset with its accumulation and kept across a suspend.
+    PathGuide guide_;
 
     // Per-chunk private accumulators for reduceOverRange, driver-thread-owned and reused across passes, as passStats_ and bufferPool_ are.
     std::vector<OverRangeHistogram> overRangeHistograms_;

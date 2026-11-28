@@ -10,3 +10,7 @@
 	path = third_party/openpbr-bsdf
 	url = https://github.com/adobe/openpbr-bsdf.git
 	shallow = true
+[submodule "third_party/openpgl"]
+	path = third_party/openpgl
+	url = https://github.com/OpenPathGuidingLibrary/openpgl.git
+	shallow = true

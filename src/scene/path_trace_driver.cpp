@@ -575,7 +575,7 @@ double PathTraceDriver::tracePass(const Request& request, int sampleBase, std::u
                           lights_);
     const auto traceStart = std::chrono::steady_clock::now();
     renderPathTraced(request.camera, accel_, shadingTriangles_, instances_,
-                     instanceLightIndex_, lights, volumes_, request.width, request.height, activeTexels_,
+                     instanceLightIndex_, lights, volumes_, guide_, request.width, request.height, activeTexels_,
                      request.showSky, request.settings,
                      // The generation is the scramble seed: fixed per accumulation, changing exactly when the image restarts.
                      static_cast<std::uint32_t>(generation), sampleBase, request.samplesPerPixel,
@@ -665,6 +665,7 @@ void PathTraceDriver::driverLoop(const std::stop_token& stopToken) {
             activeGeneration = requestedGeneration;
             accumulated = 0;
             activeTexels_ = allTexels(activeRequest->width, activeRequest->height);  // NOLINT(bugprone-unchecked-optional-access)
+            guide_.reset();
         }
 
         // Engaged: requestedGeneration goes non-zero only inside requestTrace(), under one lock.

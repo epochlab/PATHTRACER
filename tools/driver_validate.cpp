@@ -93,6 +93,7 @@ PathTraceSettings makeSettings() {
     settings.maxBounces = 1;
     settings.russianRouletteStartBounce = 8;
     settings.denoiseFeatures = true;  // the feature lanes accumulate too, so the lane checks below cover them
+    settings.guideProbability = 0.5F;  // guided, so every oracle below carries one guide across its passes, as the driver does
     return settings;
 }
 
@@ -228,10 +229,13 @@ OracleMean oracleBatchMean(DriverFixture& fixture, const Camera& camera, int pas
     oracle.foldedReplicates.assign(pass.replicateColour.size(), 0.0F);
     const std::atomic<std::uint64_t> generation{scrambleSeed};
     pathtracer::debug::PassStats stats;
+    // One guide across the passes, as the driver keeps one per generation: each pass reads what the passes before it trained.
+    pathtracer::scene::PathGuide guide;
     for (int p = 0; p < passes; ++p) {
         stats.reset();
         pathtracer::scene::renderPathTraced(camera, *fixture.accel, fixture.scene.shadingTriangles,
-                                         fixture.scene.instances, fixture.scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{},
+                                         fixture.scene.instances, fixture.scene.instanceLightIndex, lights,
+                                         pathtracer::scene::VolumeSet{}, guide,
                                          kImageSize, kImageSize, pathtracer::scene::allTexels(kImageSize, kImageSize),
                                          /*showSky=*/false, settings, scrambleSeed, /*sampleBase=*/p,
                                          /*sampleCount=*/passes, generation, scrambleSeed, fixture.pool, stats,
@@ -825,8 +829,10 @@ PT_CHECK(render_of_a_texel_subset_is_the_full_render_restricted, Slow, Exact) {
         // A sentinel no sample produces, so an untouched texel is told from a traced one.
         std::fill(out.beauty.texels.begin(), out.beauty.texels.end(), -1.0F);
         stats.reset();
+        pathtracer::scene::PathGuide guide;
         pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.shadingTriangles, fixture->scene.instances,
-                                            fixture->scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, kImageSize, kImageSize,
+                                            fixture->scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide, kImageSize,
+                                            kImageSize,
                                             texels, /*showSky=*/true, makeSettings(), /*scrambleSeed=*/1U, /*sampleBase=*/0,
                                             /*sampleCount=*/1, generation, 1U, fixture->pool, stats, out);
         return out.beauty;
@@ -871,8 +877,10 @@ PT_CHECK(stale_pass_traces_nothing, Slow, Exact) {
     PathTraceResult out = pathtracer::scene::makePathTraceResult(kImageSize, kImageSize, makeSettings().replicates);
     std::fill(out.beauty.texels.begin(), out.beauty.texels.end(), -1.0F);
     const std::vector<std::uint32_t> texels = pathtracer::scene::allTexels(kImageSize, kImageSize);
+    pathtracer::scene::PathGuide guide;
     pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.shadingTriangles, fixture->scene.instances,
-                                        fixture->scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, kImageSize, kImageSize,
+                                        fixture->scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide, kImageSize,
+                                        kImageSize,
                                         texels, /*showSky=*/true, makeSettings(), /*scrambleSeed=*/1U, /*sampleBase=*/0,
                                         /*sampleCount=*/1, generation, /*requestedGeneration=*/1U, fixture->pool, stats, out);
     const auto written =
@@ -892,7 +900,7 @@ PT_CHECK(stale_pass_traces_nothing, Slow, Exact) {
 
 // Thread-count invariance on renderPathTraced (the pool is private): bit-identical, as chunks are owned outright and sample order is fixed.
 PT_CHECK(render_is_invariant_to_thread_count, Slow, Exact) {
-    ctx.plan(1);
+    ctx.plan(2);
     std::unique_ptr<DriverFixture> fixture = makeFixture(ctx.threads());
     if (!fixture->valid()) {
         PT_EXPECT(ctx, false, "scene construction failed");
@@ -903,26 +911,36 @@ PT_CHECK(render_is_invariant_to_thread_count, Slow, Exact) {
     const std::atomic<std::uint64_t> generation{1};
     pathtracer::debug::PassStats stats;
 
-    const auto renderWith = [&](unsigned int threads) {
+    // Several passes through one guide: each trains it from records gathered per chunk, so its field must not depend on the chunking.
+    constexpr int kPasses = 4;
+    const auto renderWith = [&](unsigned int threads, const PathTraceSettings& settings) {
         pathtracer::scene::ThreadPool pool(threads);
         PathTraceResult out = pathtracer::scene::makePathTraceResult(kImageSize, kImageSize, makeSettings().replicates);
-        stats.reset();
-        pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.shadingTriangles,
-                                         fixture->scene.instances, fixture->scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{},
-                                         kImageSize, kImageSize, pathtracer::scene::allTexels(kImageSize, kImageSize),
-                                         /*showSky=*/true, makeSettings(), /*scrambleSeed=*/1U, /*sampleBase=*/0,
-                                         /*sampleCount=*/1, generation, 1U, pool, stats, out);
-        return out.beauty.texels;
+        pathtracer::scene::PathGuide guide;
+        std::vector<float> passes;
+        for (int p = 0; p < kPasses; ++p) {
+            stats.reset();
+            pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.shadingTriangles, fixture->scene.instances,
+                                                fixture->scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide,
+                                                kImageSize, kImageSize, pathtracer::scene::allTexels(kImageSize, kImageSize),
+                                                /*showSky=*/true, settings, /*scrambleSeed=*/1U, /*sampleBase=*/p, /*sampleCount=*/kPasses,
+                                                generation, 1U, pool, stats, out);
+            passes.insert(passes.end(), out.beauty.texels.begin(), out.beauty.texels.end());
+        }
+        return passes;
     };
 
-    const std::vector<float> single = renderWith(1);
-    const std::vector<float> many = renderWith(std::max(2U, std::thread::hardware_concurrency()));
+    const std::vector<float> single = renderWith(1, makeSettings());
+    const std::vector<float> many = renderWith(std::max(2U, std::thread::hardware_concurrency()), makeSettings());
+    PathTraceSettings unguided = makeSettings();
+    unguided.guideProbability = 0.0F;
+    PT_EXPECT(ctx, single != renderWith(1, unguided), "the guide drew nothing, so its passes cover no guided draw");
     std::size_t differing = 0;
     for (std::size_t i = 0; i < single.size(); ++i) {
         differing += single[i] != many[i] ? 1 : 0;
     }
     char detail[176];
-    std::snprintf(detail, sizeof(detail), "%zu of %zu floats differ between a 1-thread and an N-thread render",
+    std::snprintf(detail, sizeof(detail), "%zu of %zu floats differ between 1-thread and N-thread guided passes",
                   differing, single.size());
     PT_EXPECT(ctx, differing == 0, detail);
 }
@@ -966,10 +984,12 @@ PT_CHECK(replicate_means_match_batch_means, Slow, Exact) {
     std::vector<double> sum(pixels * stride, 0.0);
     // Rounding of the recurrence itself; the folded inputs are Beauty's own floats, so they carry no error of their own.
     std::vector<double> recurrenceError(pixels * stride, 0.0);
+    pathtracer::scene::PathGuide guide;
     for (int p = 0; p < kPasses; ++p) {
         stats.reset();
         pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.shadingTriangles,
-                                         fixture->scene.instances, fixture->scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{},
+                                         fixture->scene.instances, fixture->scene.instanceLightIndex, lights,
+                                         pathtracer::scene::VolumeSet{}, guide,
                                          kImageSize, kImageSize, pathtracer::scene::allTexels(kImageSize, kImageSize),
                                          /*showSky=*/false, makeSettings(), scrambleSeed, /*sampleBase=*/p,
                                          /*sampleCount=*/kPasses, oracleGeneration, scrambleSeed, fixture->pool,
@@ -1145,9 +1165,11 @@ PathTraceResult sequentialAdaptiveFold(DriverFixture& fixture, const PathTraceDr
     pathtracer::debug::PassStats stats;
     const auto stride = pathtracer::scene::replicateStride(settings.replicates);
     int p = 0;
+    pathtracer::scene::PathGuide guide;
     for (; p < request.samplesPerPixel && !active.empty(); ++p) {
         pathtracer::scene::renderPathTraced(request.camera, *fixture.accel, fixture.scene.shadingTriangles, fixture.scene.instances,
-                                            fixture.scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, kImageSize, kImageSize,
+                                            fixture.scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide, kImageSize,
+                                            kImageSize,
                                             active, request.showSky, settings, scrambleSeed, /*sampleBase=*/p,
                                             /*sampleCount=*/request.samplesPerPixel, generation, scrambleSeed, fixture.pool, stats, pass);
         const float invN = 1.0F / static_cast<float>(p + 1);
@@ -1203,6 +1225,8 @@ PT_CHECK(adaptive_driver_matches_the_sequential_fold, Slow, Exact) {
     for (const float marSlope : kMarSlopes) {
         PathTraceDriver::Request request = makeAdaptiveRequest(kThreshold, makeCamera());
         request.settings.adaptive.marSlope = marSlope;
+        // The shipped profile's unguided noise, which kThreshold is set against so texels stop at several checkpoints.
+        request.settings.guideProbability = 0.0F;
         const std::uint64_t generation = fixture->driver->requestTrace(request);
         const std::shared_ptr<const PathTraceResult> published = waitForSettled(*fixture->driver, generation);
         if (published == nullptr) {

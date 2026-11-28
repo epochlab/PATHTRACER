@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.25)
 project(Pathtracer LANGUAGES C CXX OBJCXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,6 +22,9 @@ find_package(OpenImageIO 3 CONFIG REQUIRED)
 find_package(embree 4 CONFIG REQUIRED)
 # The Denoised AOV's CPU denoiser; private to pathtracer_core, so no OIDN header reaches a consumer.
 find_package(OpenImageDenoise 2 CONFIG REQUIRED)
+# Path guiding's radiance field (Open PGL, ASWF), vendored at v0.7.1: static and private to pathtracer_core; its TBB is Embree's.
+set(OPENPGL_BUILD_STATIC ON CACHE BOOL "Open PGL as a static library" FORCE)
+add_subdirectory(third_party/openpgl EXCLUDE_FROM_ALL SYSTEM)
 # bench_log's floatCrc32 only. Not a new dependency: OpenImageIO already links zlib, so naming it makes the direct use explicit.
 find_package(ZLIB REQUIRED)
 # Boost.Math, header-only: ellint_3 for the disk light's spherical-ellipse sampler; nee_validate's Gauss-Kronrod oracle reuses it.
@@ -186,6 +189,7 @@ add_library(pathtracer_core STATIC
     src/scene/medium.cpp
     src/scene/microfacet.cpp
     src/scene/path_trace_driver.cpp
+    src/scene/path_guide.cpp
     src/scene/path_tracer.cpp
     src/scene/gbuffer.cpp
     src/scene/ray_types.cpp
@@ -210,7 +214,7 @@ target_compile_definitions(pathtracer_core PRIVATE ${PATHTRACER_PROVENANCE_DEFIN
 target_compile_definitions(pathtracer_core PUBLIC GLM_ENABLE_EXPERIMENTAL)
 pathtracer_target_defaults(pathtracer_core NATIVE IPO TIDY)
 target_link_libraries(pathtracer_core PUBLIC glm::glm embree OpenColorIO::OpenColorIO OpenImageIO::OpenImageIO ZLIB::ZLIB)
-target_link_libraries(pathtracer_core PRIVATE OpenImageDenoise Boost::headers)
+target_link_libraries(pathtracer_core PRIVATE OpenImageDenoise openpgl Boost::headers)
 # VDB density grids, read with OpenVDB and traced as NanoVDB; private like OIDN, behind volume.h's opaque VolumeSet.
 target_link_libraries(pathtracer_core PRIVATE OpenVDB::openvdb OpenVDB::nanovdb)
 # Enables NanoVDB's OpenVDB source-grid adaptor, which createNanoGrid needs to convert an openvdb::FloatGrid.
