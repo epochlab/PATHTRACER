@@ -105,9 +105,8 @@ frame["depth"]    # (64, 128, 1) float32, camera-space Z
 | Volume | Rayleigh scattering | Haze scatters all colours equally. Rayleigh scattering makes blue scatter far more than red, for clear air and thin haze. | medium | 1 h | ready |
 | Material | Measured BRDFs | Every material is a formula. Adds lab-measured materials (Dupuy and Jakob 2018), spectral, sampled from the measured table. | medium | 2 h | ready |
 | Material | Measured skin | Skin is RGB subsurface. Spectral skin layers set by melanin and blood (Donner and Jensen 2006), checked on measured spectra. | high | 3 h | ready |
-| Texture | Calibration targets | Only the ColorChecker. Adds sharpness and tone charts: slanted edge (ISO 12233), Siemens star, USAF 1951 and a grey step wedge. | medium | 2 h | ready |
+| Texture | Renderer test targets | Only the ColorChecker tests a render. Adds charts whose render has a closed-form answer: a slanted edge (ISO 12233) for the pixel filter's sharpness, a zone plate and Siemens star for aliasing and minification, a grey wedge for exposure linearity. A trial edge and star matched the predicted sharpness within 0.003. | medium | 2 h | ready |
 | Texture | Procedural noise | No noise patterns. Adds white, pink and band-pass noise, Perlin, Worley and fBm, filtered to the pixel so they do not shimmer. | medium | 2 h | ready |
-| Texture | Procedural stimuli | Vision-science patterns need image files. Generates gratings, Gabor patches, plaids, bars, edges, checkerboards and Mondrians. | medium | 3 h | ready |
 | Colour | Film grading | No film looks. Adds bleach bypass (desaturated, high contrast) and three-strip Technicolor (Kalmus 1938), in print density. | medium | 2 h | ready |
 | Output | Geometry AOVs | Adds outputs for material ID (per material, where Object ID is per object), facing ratio (how squarely a surface faces the camera) and mean curvature (Meyer et al. 2003). | medium | 2 h | ready |
 | Output | Upscaling | Outputs a larger image from a smaller render, spatial or temporal (Xiao et al. 2020). Never replaces the converged Beauty. | medium | 3 h | ready |
