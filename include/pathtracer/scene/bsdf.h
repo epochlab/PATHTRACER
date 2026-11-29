@@ -368,6 +368,14 @@ template <template <typename> typename In>
 // The index at the hero wavelength: measured, or Cauchy from V_d = abbe / scale; no hero or no dispersion, n_d. Bulks and ambients.
 [[nodiscard]] float indexAt(const BulkIndex& index, std::optional<float> heroNm);
 
+// The bulk dielectric's index ratio to ambientIor that makeBsdfClosure refracts by: indexAt, then specular_weight's modulation.
+[[nodiscard]] float refractiveRatio(const BulkIndex& index, float specularWeight, std::optional<float> heroNm, float ambientIor);
+
+// An all-delta closure's coefficient toward its Snell refraction (refract) or its mirror: each smooth lobe's value summed, f/delta.
+[[nodiscard]] SampledSpectrum deltaValue(const BsdfClosure& closure, bool refract);
+// The odds sampleBsdf draws that side's delta on an all-delta closure: its techniques' selection masses summed.
+[[nodiscard]] float deltaOdds(const BsdfClosure& closure, bool refract);
+
 // The dielectric's index ratio: the hero wavelength disperses specular_ior, specular_weight modulates it (OpenPBR's epsilon, eta').
 [[nodiscard]] float modulatedIor(const OpenPbrInputs<Constant>& inputs, std::optional<float> heroNm);
 

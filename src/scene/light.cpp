@@ -148,8 +148,13 @@ float meshInversePdf(const glm::vec3& toPoint, const glm::vec3& normal, float ar
     return std::abs(glm::dot(toPoint, normal)) * area / (distance2 * std::sqrt(distance2));
 }
 
-// Area sampling, Heitz 2019's low-distortion triangle map (PBR 4e SampleUniformTriangle) on an area-picked face: pdf_A = 1/area.
-std::optional<AreaSample> sampleLight(const MeshLight& mesh, const glm::vec3& p, float uTriangle, glm::vec2 u) {
+// A point uniform over the mesh by area and its face: Heitz 2019's low-distortion triangle map (PBR 4e SampleUniformTriangle).
+struct MeshPoint {
+    glm::vec3 point;
+    std::size_t face;
+};
+
+MeshPoint meshPoint(const MeshLight& mesh, float uTriangle, glm::vec2 u) {
     const auto face = static_cast<std::size_t>(invertCdf(mesh.areaCdf.data(), static_cast<int>(mesh.triangles.size()), uTriangle).index);
     const Triangle& tri = mesh.triangles[face];
     glm::vec2 b;
@@ -160,7 +165,12 @@ std::optional<AreaSample> sampleLight(const MeshLight& mesh, const glm::vec3& p,
         b.y = 0.5F * u.y;
         b.x = u.x - b.y;
     }
-    const glm::vec3 point = (b.x * tri.v0) + (b.y * tri.v1) + ((1.0F - b.x - b.y) * tri.v2);
+    return {(b.x * tri.v0) + (b.y * tri.v1) + ((1.0F - b.x - b.y) * tri.v2), face};
+}
+
+// Area sampling on an area-picked face: pdf_A = 1/area.
+std::optional<AreaSample> sampleLight(const MeshLight& mesh, const glm::vec3& p, float uTriangle, glm::vec2 u) {
+    const auto [point, face] = meshPoint(mesh, uTriangle, u);
     const glm::vec3& normal = mesh.normals[face];
     const float inversePdf = meshInversePdf(point - p, normal, mesh.area);
     // Edge-on, the face subtends no solid angle: its density there is infinite and its contribution zero.
@@ -370,21 +380,23 @@ MeshLight::MeshLight(std::vector<Triangle> triangles, EmissionSpectrum radiance,
     area = static_cast<float>(total);
 }
 
+namespace {
+
+// Each shape's whole surface area, one side of a sheet.
+float areaOf(const QuadLight& quad) { return glm::length(glm::cross(quad.edge0, quad.edge1)); }
+float areaOf(const DiskLight& disk) { return glm::pi<float>() * disk.radius * disk.radius; }
+float areaOf(const SphereLight& sphere) { return 4.0F * glm::pi<float>() * sphere.radius * sphere.radius; }
+float areaOf(const MeshLight& mesh) { return mesh.area; }
+
+}  // namespace
+
 float fluxPerRadiance(const AreaLight& light) {
     return std::visit(
         [](const auto& emitter) {
-            using T = std::decay_t<decltype(emitter)>;
-            if constexpr (std::is_same_v<T, SphereLight>) {
-                return glm::pi<float>() * (4.0F * glm::pi<float>() * emitter.radius * emitter.radius);
+            if constexpr (std::is_same_v<std::decay_t<decltype(emitter)>, SphereLight>) {
+                return glm::pi<float>() * areaOf(emitter);
             } else {
-                const float sides = emitter.twoSided ? 2.0F : 1.0F;
-                if constexpr (std::is_same_v<T, QuadLight>) {
-                    return glm::pi<float>() * glm::length(glm::cross(emitter.edge0, emitter.edge1)) * sides;
-                } else if constexpr (std::is_same_v<T, DiskLight>) {
-                    return glm::pi<float>() * (glm::pi<float>() * emitter.radius * emitter.radius) * sides;
-                } else {
-                    return glm::pi<float>() * emitter.area * sides;
-                }
+                return glm::pi<float>() * areaOf(emitter) * (emitter.twoSided ? 2.0F : 1.0F);
             }
         },
         light);
@@ -403,6 +415,34 @@ cie::Spectrum spectralFlux(const std::vector<AreaLight>& lights) {
         }
     }
     return flux;
+}
+
+// A point uniform by area over the whole light, with its geometric normal and area: what a specular chain may reach, seen or not from p.
+struct SurfacePoint {
+    glm::vec3 point;
+    glm::vec3 normal;
+    float area;
+};
+
+SurfacePoint surfacePoint(const QuadLight& quad, float /*uTriangle*/, glm::vec2 u) {
+    return {quad.origin + (u.x * quad.edge0) + (u.y * quad.edge1), quad.normal, areaOf(quad)};
+}
+
+// r = R sqrt(u) is uniform in area on the disk.
+SurfacePoint surfacePoint(const DiskLight& disk, float /*uTriangle*/, glm::vec2 u) {
+    const float r = disk.radius * std::sqrt(u.x);
+    const float phi = glm::two_pi<float>() * u.y;
+    return {disk.centre + (r * ((std::cos(phi) * disk.frame[0]) + (std::sin(phi) * disk.frame[1]))), disk.frame[2], areaOf(disk)};
+}
+
+SurfacePoint surfacePoint(const SphereLight& sphere, float /*uTriangle*/, glm::vec2 u) {
+    const glm::vec3 normal = uniformSphere(u);
+    return {sphere.centre + (sphere.radius * normal), normal, areaOf(sphere)};
+}
+
+SurfacePoint surfacePoint(const MeshLight& mesh, float uTriangle, glm::vec2 u) {
+    const auto [point, face] = meshPoint(mesh, uTriangle, u);
+    return {point, mesh.normals[face], areaOf(mesh)};
 }
 
 }  // namespace
@@ -517,6 +557,31 @@ std::optional<LightSample> LightSet::sample(const glm::vec3& p, Sampler& sampler
             return LightSample{direction, emittedToward(light, direction, area->normal, lambda), selectionPdf / area->inversePdf, distance};
         },
         lights_[static_cast<std::size_t>(index - (envPresent ? 1 : 0))]);
+}
+
+std::optional<LightPoint> LightSet::sampleSurface(Sampler& sampler) const {
+    const int n = count();
+    if (n == 0) {
+        return std::nullopt;
+    }
+    const int index = std::min(n - 1, static_cast<int>(sampler.next1D() * static_cast<float>(n)));
+    const float selectionPdf = 1.0F / static_cast<float>(n);
+    const float uTriangle = sampler.next1D();
+    const glm::vec2 u = sampler.next2D();
+    const bool envPresent = environment_ != nullptr;
+    if (envPresent && index == 0) {
+        const EnvironmentMap::EnvSample envSample = environment_->importanceSampleDirection(u, envRotation_);
+        return LightPoint{-1, glm::vec3(0.0F), glm::vec3(0.0F), envSample.direction, envSample.pdf * selectionPdf};
+    }
+    const int lightIndex = index - (envPresent ? 1 : 0);
+    const SurfacePoint surface =
+        std::visit([&](const auto& light) { return surfacePoint(light, uTriangle, u); }, lights_[static_cast<std::size_t>(lightIndex)]);
+    return LightPoint{lightIndex, surface.point, surface.normal, glm::vec3(0.0F), selectionPdf / surface.area};
+}
+
+float LightSet::pdfSurface(int lightIndex) const {
+    const float area = std::visit([](const auto& light) { return areaOf(light); }, lights_[static_cast<std::size_t>(lightIndex)]);
+    return 1.0F / (static_cast<float>(count()) * area);
 }
 
 }  // namespace pathtracer::scene

@@ -2,6 +2,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -23,6 +24,9 @@ namespace pathtracer::scene {
 [[nodiscard]] bool bindSceneTextures(std::span<MeshInstance> instances,
                                      const std::map<std::string, std::map<std::string, pathtracer::config::TextureConfig>>& textures,
                                      const std::string& assetRoot);
+
+// Marks SceneConfig::casters' nodes, after materials and textures bind; false on an unknown name or a surface not all-delta and smooth.
+[[nodiscard]] bool markCasters(std::span<MeshInstance> instances, const std::set<std::string>& casters);
 
 // Places each light by sceneTransform * its own placement, mesh glTFs loaded under assetRoot; nullopt logs why. Rigid sceneTransform.
 [[nodiscard]] std::optional<std::vector<AreaLight>> buildLights(const std::vector<pathtracer::config::LightConfig>& lights,

@@ -18,6 +18,7 @@ struct MeshInstance {
     Material material;
     glm::mat4 transform;
     std::string name;  // owning glTF node's name, empty if the node has none; keys SceneConfig::materialOverrides/textures
+    bool caster = false;  // SceneConfig::casters names it: manifold NEE walks its smooth surface toward the lights
 };
 
 struct LoadedModel {

@@ -257,7 +257,8 @@ std::unique_ptr<HeadlessRenderer> HeadlessRenderer::open(const std::string& asse
     // Materials before textures, which bind over the constants; each call logs the reason it fails. Without a model there are none.
     const std::span<pathtracer::scene::MeshInstance> surfaces = pathtracer::scene::surfaceInstances(*geometry);
     if (scene.materialPath && (!pathtracer::scene::applySceneMaterials(surfaces, *scene.materialPath, scene.materialOverrides, assetRoot) ||
-                               !pathtracer::scene::bindSceneTextures(surfaces, scene.textures, assetRoot))) {
+                               !pathtracer::scene::bindSceneTextures(surfaces, scene.textures, assetRoot) ||
+                               !pathtracer::scene::markCasters(surfaces, scene.casters))) {
         error = "failed to bind scene materials";
         return nullptr;
     }

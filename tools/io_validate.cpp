@@ -436,6 +436,8 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
         // Every surface key names the model's nodes, so a materialPath with no model has nothing to shade.
         {"a materialPath without a model", "engine_io_scene_nomodel.json",
          "{\"environment\":{\"hdriPath\":\"x.exr\"},\"materialPath\":\"materials/clay.json\"}"},
+        {"casters without a model", "engine_io_scene_nomodelcasters.json", "{\"environment\":{\"hdriPath\":\"x.exr\"},\"casters\":[\"x\"]}"},
+        {"casters not a list of names", "engine_io_scene_casters.json", scene(",\"casters\":\"sphere02\"")},
         // A zero scale has no inverse placement; a misspelt key would load as its default, silently.
         {"a volume with a zero scale", "engine_io_scene_volumescale.json",
          scene(",\"volumes\":[{\"vdbPath\":\"a.vdb\",\"grid\":\"density\",\"position\":[0,0,0],\"rotation\":[0,0,0],"

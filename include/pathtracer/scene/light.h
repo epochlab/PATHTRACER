@@ -109,6 +109,15 @@ struct LightSample {
     float distance;       // Euclidean distance to the sampled point; FLT_MAX for the environment
 };
 
+// A point drawn on a light by area, or the environment's direction: what a manifold walk aims its specular chain at.
+struct LightPoint {
+    int lightIndex;       // the area light's index, or -1 for the environment
+    glm::vec3 point;      // on the light's surface; unused for the environment
+    glm::vec3 normal;     // the surface's geometric normal at point
+    glm::vec3 direction;  // the environment's: unit, toward it
+    float pdf;            // per m^2 of light area, or per steradian for the environment, INCLUDING the light-selection probability
+};
+
 // The lights NEE can sample in one pass: the environment (or none, per the HUD toggle) plus zero or more area lights, picked uniformly.
 class LightSet {
 public:
@@ -124,13 +133,19 @@ public:
     // nullopt iff count() == 0, or the area light selected subtends no solid angle at p or meets the sample edge-on.
     [[nodiscard]] std::optional<LightSample> sample(const glm::vec3& p, Sampler& sampler, const SampledWavelengths& lambda) const;
 
+    // A light picked uniformly, then a point uniform by area over all its surface, or the sky by its luminance; nullopt iff empty.
+    [[nodiscard]] std::optional<LightPoint> sampleSurface(Sampler& sampler) const;
+
+    // sampleSurface's density per m^2 on area light lightIndex, selection included; the sky's is pdfEnvironment.
+    [[nodiscard]] float pdfSurface(int lightIndex) const;
+
     // MIS pdf of a BSDF-sampled ray having reached the environment in `dir` -- 0 if the environment is excluded from the set.
     [[nodiscard]] float pdfEnvironment(const glm::vec3& dir) const;
 
     // MIS pdf of a BSDF-sampled ray from p that hit area light `lightIndex` at `point`, whose geometric normal there is `normal`.
     [[nodiscard]] float pdfArea(int lightIndex, const glm::vec3& p, const glm::vec3& point, const glm::vec3& normal) const;
 
-    // Le toward `direction` (from the light toward the viewer) off a surface of geometric normal `normal`: 0 on a dark back face.
+    // Le back along `direction`, a ray from the viewer toward the light, off a surface of geometric normal `normal`: 0 on a dark back face.
     [[nodiscard]] SampledSpectrum radianceToward(int lightIndex, const glm::vec3& direction, const glm::vec3& normal,
                                                  const SampledWavelengths& lambda) const;
 

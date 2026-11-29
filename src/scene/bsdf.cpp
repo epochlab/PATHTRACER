@@ -471,16 +471,46 @@ BsdfSample sampleSmoothSheet(const BsdfClosure& closure, float uSplit) {
     return BsdfSample{glm::vec3(-wo.x, -wo.y, -wo.z * closure.sign), weight, weight, LobeType::Transmission, 0.0F, true, true};
 }
 
-// Smooth refraction by Snell; its mass is the (1-F) energy, exactly 0 past the critical angle, so this draw never meets TIR.
-BsdfSample sampleDeltaRefraction(const BsdfClosure& closure) {
-    const DielectricSlab& slab = closure.dielectric;
+// Snell's direction off the smooth dielectric, wo on +z; its mass is the (1-F) energy, 0 past the critical angle, so no draw meets TIR.
+glm::vec3 refracted(const BsdfClosure& closure) {
     const glm::vec3& wo = closure.wo;
-    const float eta = slab.etaI / slab.etaT;
-    const glm::vec3 wt(-eta * wo.x, -eta * wo.y, -std::sqrt(cos2Transmitted(wo.z, eta)));
+    const float eta = closure.dielectric.etaI / closure.dielectric.etaT;
+    return {-eta * wo.x, -eta * wo.y, -std::sqrt(cos2Transmitted(wo.z, eta))};
+}
+
+// The smooth refraction's coefficient toward its Snell direction wt.
+SampledSpectrum refractionValue(const BsdfClosure& closure, const glm::vec3& wt) {
+    const DielectricSlab& slab = closure.dielectric;
     // Non-symmetric radiance compression for camera-originated transport (Veach 1997 sec. 5.2): eta^2 = (etaI/etaT)^2.
-    const SampledSpectrum value = (slab.transmitTint * underFuzz(closure, wt) * underCoat(closure, wt)) *
-                            (closure.dielectricWeight * slab.refractWeight * slab.transmitSingle * slab.etaSq);
-    return deltaSample(closure, wt, value, Technique::DielectricRefract, LobeType::Transmission);
+    return (slab.transmitTint * underFuzz(closure, wt) * underCoat(closure, wt)) *
+           (closure.dielectricWeight * slab.refractWeight * slab.transmitSingle * slab.etaSq);
+}
+
+// The coat's mirror of wo, about its own normal.
+glm::vec3 coatMirror(const BsdfClosure& closure) {
+    const glm::vec3 woCoat = closure.toCoat * closure.wo;
+    return glm::transpose(closure.toCoat) * glm::vec3(-woCoat.x, -woCoat.y, woCoat.z);
+}
+
+// The smooth coat's mirror coefficient toward wi, its mirror in the coat's frame.
+SampledSpectrum coatMirrorValue(const BsdfClosure& closure, const glm::vec3& wi) {
+    return (closure.coatWeight * underFuzz(closure, wi)) * closure.coat.reflectSingle;
+}
+
+// The smooth metal's mirror coefficient under the coat and fuzz.
+SampledSpectrum metalMirrorValue(const BsdfClosure& closure, const glm::vec3& mirror) {
+    return (closure.metalWeight * underFuzz(closure, mirror) * underCoat(closure, mirror)) * conductorFresnel(closure.metal, closure.wo.z);
+}
+
+// The smooth dielectric's mirror coefficient under the coat and fuzz.
+SampledSpectrum dielectricMirrorValue(const BsdfClosure& closure, const glm::vec3& mirror) {
+    const DielectricSlab& slab = closure.dielectric;
+    return (slab.tint * underFuzz(closure, mirror) * underCoat(closure, mirror)) * (closure.dielectricWeight * slab.reflectSingle);
+}
+
+BsdfSample sampleDeltaRefraction(const BsdfClosure& closure) {
+    const glm::vec3 wt = refracted(closure);
+    return deltaSample(closure, wt, refractionValue(closure, wt), Technique::DielectricRefract, LobeType::Transmission);
 }
 
 std::optional<BsdfSample> sampleTechnique(const BsdfClosure& closure, Technique technique, float uSplit, Sampler& sampler, Sampler& walk) {
@@ -491,19 +521,15 @@ std::optional<BsdfSample> sampleTechnique(const BsdfClosure& closure, Technique 
             return weighSample(closure, glm::transpose(closure.toFuzz) * sampleFuzz(closure.fuzz, sampler.next2D()), LobeType::SpecularReflection,
                                technique);
         case Technique::CoatSingle: {
-            const glm::vec3 woCoat = closure.toCoat * wo;
-            const glm::vec3 wi = glm::transpose(closure.toCoat) * glm::vec3(-woCoat.x, -woCoat.y, woCoat.z);
-            const SampledSpectrum value = (closure.coatWeight * underFuzz(closure, wi)) * closure.coat.reflectSingle;
-            return deltaSample(closure, wi, value, technique, LobeType::SpecularReflection);
+            const glm::vec3 wi = coatMirror(closure);
+            return deltaSample(closure, wi, coatMirrorValue(closure, wi), technique, LobeType::SpecularReflection);
         }
         case Technique::CoatWalk:
             return walkInterface(closure, closure.coat, closure.toCoat, closure.coatWeight, false, technique, walk);
         case Technique::MetalSingle: {
             const ConductorSlab& slab = closure.metal;
             if (isSmooth(slab.alpha.x)) {
-                const SampledSpectrum value =
-                    (closure.metalWeight * underFuzz(closure, mirror) * underCoat(closure, mirror)) * conductorFresnel(slab, wo.z);
-                return deltaSample(closure, mirror, value, technique, LobeType::SpecularReflection);
+                return deltaSample(closure, mirror, metalMirrorValue(closure, mirror), technique, LobeType::SpecularReflection);
             }
             const std::optional<glm::vec3> wi = sampleConductorSingle(slab, wo, sampler.next2D());
             return wi ? weighSample(closure, *wi, LobeType::SpecularReflection, technique) : std::nullopt;
@@ -513,9 +539,7 @@ std::optional<BsdfSample> sampleTechnique(const BsdfClosure& closure, Technique 
         case Technique::DielectricSingle: {
             const DielectricSlab& slab = closure.dielectric;
             if (isSmooth(slab.alpha.x)) {
-                const SampledSpectrum value =
-                    (slab.tint * underFuzz(closure, mirror) * underCoat(closure, mirror)) * (closure.dielectricWeight * slab.reflectSingle);
-                return deltaSample(closure, mirror, value, technique, LobeType::SpecularReflection);
+                return deltaSample(closure, mirror, dielectricMirrorValue(closure, mirror), technique, LobeType::SpecularReflection);
             }
             const std::optional<InterfaceSample> sample = sampleDielectricSingle(slab, wo, sampler.next2D(), uSplit);
             if (!sample) {
@@ -594,7 +618,34 @@ float indexAt(const BulkIndex& index, std::optional<float> heroNm) {
 }
 
 float modulatedIor(const OpenPbrInputs<Constant>& inputs, std::optional<float> heroNm) {
-    return modulatedRatio(indexAt(bulkIndexOf(inputs), heroNm), inputs.specularWeight);
+    return refractiveRatio(bulkIndexOf(inputs), inputs.specularWeight, heroNm, 1.0F);
+}
+
+float refractiveRatio(const BulkIndex& index, float specularWeight, std::optional<float> heroNm, float ambientIor) {
+    return modulatedRatio(indexAt(index, heroNm) / ambientIor, specularWeight);
+}
+
+SampledSpectrum deltaValue(const BsdfClosure& closure, bool refract) {
+    if (refract) {
+        return massOf(closure, Technique::DielectricRefract) > 0.0F ? refractionValue(closure, refracted(closure)) : SampledSpectrum(0.0F);
+    }
+    const glm::vec3 mirror(-closure.wo.x, -closure.wo.y, closure.wo.z);
+    SampledSpectrum value(0.0F);
+    if (massOf(closure, Technique::CoatSingle) > 0.0F) {
+        value += coatMirrorValue(closure, coatMirror(closure));
+    }
+    if (massOf(closure, Technique::MetalSingle) > 0.0F) {
+        value += metalMirrorValue(closure, mirror);
+    }
+    if (massOf(closure, Technique::DielectricSingle) > 0.0F) {
+        value += dielectricMirrorValue(closure, mirror);
+    }
+    return value;
+}
+
+float deltaOdds(const BsdfClosure& closure, bool refract) {
+    return refract ? massOf(closure, Technique::DielectricRefract)
+                   : massOf(closure, Technique::CoatSingle) + massOf(closure, Technique::MetalSingle) + massOf(closure, Technique::DielectricSingle);
 }
 
 SampledSpectrum coatTransmittance(const SampledSpectrum& coatColor, float coatIor, float mu) {

@@ -377,7 +377,8 @@ std::optional<AppScene> loadAppScene(const pathtracer::config::SceneConfig& scen
     const std::span<pathtracer::scene::MeshInstance> surfaces = pathtracer::scene::surfaceInstances(*geometry);
     if (sceneConfig.materialPath &&
         (!pathtracer::scene::applySceneMaterials(surfaces, *sceneConfig.materialPath, sceneConfig.materialOverrides, ASSET_ROOT_DIR) ||
-         !pathtracer::scene::bindSceneTextures(surfaces, sceneConfig.textures, ASSET_ROOT_DIR))) {
+         !pathtracer::scene::bindSceneTextures(surfaces, sceneConfig.textures, ASSET_ROOT_DIR) ||
+         !pathtracer::scene::markCasters(surfaces, sceneConfig.casters))) {
         std::cerr << "main: material load failed, aborting startup\n";
         return std::nullopt;
     }

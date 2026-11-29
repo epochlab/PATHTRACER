@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -1337,6 +1338,35 @@ PT_CHECK(material_binding_resolution, Fast, Exact) {
               "a texture over gold's measured base_color was accepted");
 }
 
+// markCasters marks the named smooth all-delta nodes; it refuses, touching nothing, an unknown name or a surface no chain bends through.
+PT_CHECK(caster_marking, Fast, Exact) {
+    const std::string assetRoot = ASSET_ROOT_DIR;
+    const auto makeInstances = [&] {
+        std::vector<MeshInstance> instances{MeshInstance{makeMaterial(1.0F), glm::mat4(1.0F), "alpha"},
+                                            MeshInstance{makeMaterial(1.0F), glm::mat4(1.0F), "beta"},
+                                            MeshInstance{makeMaterial(1.0F), glm::mat4(1.0F), "gamma"}};
+        static_cast<void>(pathtracer::scene::applySceneMaterials(instances, "materials/clay.json",
+                                                                 {{"beta", "materials/glass.json"}, {"gamma", "materials/chrome.json"}}, assetRoot));
+        return instances;
+    };
+    const auto marked = [](const std::vector<MeshInstance>& instances) {
+        return std::count_if(instances.begin(), instances.end(), [](const MeshInstance& instance) { return instance.caster; });
+    };
+    ctx.plan(6);
+    std::vector<MeshInstance> instances = makeInstances();
+    PT_EXPECT(ctx, pathtracer::scene::markCasters(instances, {"beta"}) && instances[1].caster && marked(instances) == 1,
+              "glass.json, smooth BK7, was not marked a caster alone");
+    std::cout << "  the stderr diagnostics below are expected: they are the function under test refusing a bad scene\n";
+    std::vector<MeshInstance> untouched = makeInstances();
+    PT_EXPECT(ctx, !pathtracer::scene::markCasters(untouched, {"beta", "delta"}) && marked(untouched) == 0,
+              "a caster name matching no instance was accepted, or the refusal still marked one");
+    PT_EXPECT(ctx, !pathtracer::scene::markCasters(untouched, {"alpha"}), "clay, a diffuse base, was accepted as a caster");
+    PT_EXPECT(ctx, !pathtracer::scene::markCasters(untouched, {"gamma"}), "chrome at roughness 0.05 was accepted as a caster");
+    untouched[1].material.specularIor = pathtracer::scene::RandomChecker{1.0F, 0U};
+    PT_EXPECT(ctx, !pathtracer::scene::markCasters(untouched, {"beta"}), "glass with a textured specular_ior was accepted as a caster");
+    PT_EXPECT(ctx, marked(untouched) == 0, "a refused scene still marked an instance");
+}
+
 // buildLights places a centred quad emitting local -Z by sceneTransform * T * Rz * Ry * Rx, its edges w and h, perpendicular.
 PT_CHECK(quad_light_placement, Fast, Exact) {
     struct Case {
@@ -1752,14 +1782,17 @@ pathtracer::scene::PathTraceResult renderPassWithLights(const TestScene& scene,
                                                      const PathTraceSettings& settings,
                                                      EmbreeAccel& accel, pathtracer::scene::ThreadPool& pool,
                                                      bool showSky, std::uint32_t scrambleSeed = 7U, const Camera& camera = makeCamera(),
-                                                     int width = kImageSize, int height = kImageSize) {
+                                                     int width = kImageSize, int height = kImageSize,
+                                                     pathtracer::scene::PathGuide* sharedGuide = nullptr) {
     const std::atomic<std::uint64_t> generation{1};
     pathtracer::scene::PathTraceResult result = pathtracer::scene::makePathTraceResult(width, height, settings.replicates);
     const pathtracer::scene::LightSet lights(env, /*envRotationDegrees=*/glm::vec3(0.0F), /*envExposure=*/1.0F, quads);
     pathtracer::debug::PassStats stats;  // required by renderPathTraced; this tool checks radiance, not throughput
-    pathtracer::scene::PathGuide guide;
+    // A guide of its own unless one is shared, which then trains on this pass and draws from what earlier ones taught it.
+    pathtracer::scene::PathGuide ownGuide;
     pathtracer::scene::renderPathTraced(camera, accel, scene.shadingTriangles, scene.instances,
-                                     instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide, width, height,
+                                     instanceLightIndex, lights, pathtracer::scene::VolumeSet{},
+                                     sharedGuide != nullptr ? *sharedGuide : ownGuide, width, height,
                                      pathtracer::scene::allTexels(width, height), showSky,
                                      settings, scrambleSeed, /*sampleBase=*/0,
                                      /*sampleCount=*/settings.samplesPerPass, generation,
@@ -3872,6 +3905,197 @@ void appendQuad(TestScene& scene, const glm::vec3& origin, const glm::vec3& edge
     scene.shadingTriangles.push_back(ShadingTriangle{v0, v1, v2, instance});
     scene.shadingTriangles.push_back(ShadingTriangle{v0, v2, v3, instance});
     scene.instances.push_back(MeshInstance{material, glm::mat4(1.0F), ""});
+}
+
+// A smooth bulk dielectric of index ior, clear unless tinted: what a scene may mark a manifold NEE caster.
+Material smoothDielectric(float ior) {
+    Material material = makeMaterial(0.0F);
+    material.transmissionWeight = 1.0F;
+    material.specularIor = ior;
+    return material;
+}
+
+// A floor at z = 0 seen through casters by the z = 5 camera, and a 1 x 1 quad light facing -Z beside the view, at height lightZ.
+struct CausticStage {
+    TestScene scene;
+    std::vector<int> instanceLightIndex;
+    pathtracer::scene::QuadLight light;
+};
+
+// The same geometry and materials either way: marked, every instance casters adds is a caster; unmarked, plain NEE and BSDF sampling.
+CausticStage causticStage(const std::function<void(TestScene&)>& casters, float lightX, float lightZ, bool marked) {
+    CausticStage stage{makeQuadScene(1.0F), {}, pathtracer::scene::QuadLight{glm::vec3(lightX, -0.5F, lightZ), glm::vec3(0.0F, 1.0F, 0.0F),
+                                                                             glm::vec3(1.0F, 0.0F, 0.0F), tools::fixtures::greyEmission(4.0F), false}};
+    const std::size_t floor = stage.scene.instances.size();
+    casters(stage.scene);
+    for (std::size_t i = floor; i < stage.scene.instances.size(); ++i) {
+        stage.scene.instances[i].caster = marked;
+    }
+    stage.instanceLightIndex.assign(stage.scene.instances.size(), -1);
+    appendQuadEmitter(stage.scene, stage.light, 0, stage.instanceLightIndex);
+    return stage;
+}
+
+// Manifold NEE and its partition against plain NEE and BSDF sampling on the same physics: two unbiased estimators of one image.
+PT_CHECK(manifold_nee_agreement, Slow, Statistical) {
+    constexpr int kWarmupPasses = 4;
+    const auto sheet = [](const Material& material) {
+        return [material](TestScene& scene) {
+            appendQuad(scene, glm::vec3(-kQuadExtent, -kQuadExtent, 0.5F), glm::vec3(2.0F * kQuadExtent, 0.0F, 0.0F),
+                       glm::vec3(0.0F, 2.0F * kQuadExtent, 0.0F), material);
+        };
+    };
+    const auto sphere = [](const Material& material) {
+        return [material](TestScene& scene) {
+            const TestScene ball = makeSphereScene(0.0F, 32, 16);
+            const int instance = static_cast<int>(scene.instances.size());
+            for (ShadingTriangle tri : ball.shadingTriangles) {
+                for (ShadingVertex* v : {&tri.v0, &tri.v1, &tri.v2}) {
+                    v->position = (v->position * 0.3F) + glm::vec3(0.0F, 0.0F, 0.6F);
+                }
+                tri.instanceIndex = instance;
+                scene.shadingTriangles.push_back(tri);
+                scene.worldTriangles.push_back(Triangle{tri.v0.position, tri.v1.position, tri.v2.position});
+            }
+            scene.instances.push_back(MeshInstance{material, glm::mat4(1.0F), ""});
+        };
+    };
+    const auto mirror = [](const Material& material) {
+        return [material](TestScene& scene) {
+            appendQuad(scene, glm::vec3(0.6F, -1.0F, 0.0F), glm::vec3(0.0F, 0.0F, 1.0F), glm::vec3(0.0F, 2.0F, 0.0F), material);
+        };
+    };
+    const Material water = smoothDielectric(1.333F);
+    Material tinted = smoothDielectric(1.5F);
+    tinted.transmissionColor = Rgb(0.6F, 0.8F, 1.0F);
+    tinted.transmissionDepth = 0.5F;
+    Material dispersive = tinted;
+    dispersive.transmissionDispersionScale = 1.0F;
+    dispersive.transmissionDispersionAbbeNumber = 20.0F;
+    Material chrome = makeMaterial(0.0F);
+    chrome.baseMetalness = 1.0F;
+    // A dim sky with a 16x16-texel sun at +Z (u, v = 1/2): filtered and point lookups weigh its edge differently, as they must not.
+    constexpr int kSkyWidth = 256;
+    constexpr int kSkyHeight = 128;
+    std::vector<float> texels(static_cast<std::size_t>(kSkyWidth) * kSkyHeight * pathtracer::gfx::kRgbChannels, 0.05F);
+    for (int y = (kSkyHeight / 2) - 8; y < (kSkyHeight / 2) + 8; ++y) {
+        for (int x = (kSkyWidth / 2) - 8; x < (kSkyWidth / 2) + 8; ++x) {
+            std::fill_n(texels.begin() + (static_cast<std::ptrdiff_t>((y * kSkyWidth) + x) * pathtracer::gfx::kRgbChannels),
+                        pathtracer::gfx::kRgbChannels, 50.0F);
+        }
+    }
+    const EnvironmentMap sky = tools::fixtures::makeEnvironment(kSkyWidth, kSkyHeight, std::move(texels));
+    // 64 samples per replicate: the BSDF-only reference is noisy, and a bias of 1% must sit well outside the band.
+    PathTraceSettings settings = makeSettings(4, 999);
+    settings.samplesPerPass = 64;
+    PathTraceSettings guided = settings;
+    guided.guideProbability = 0.5F;
+    PathTraceSettings roulette = settings;
+    roulette.russianRouletteStartBounce = 0;  // every vertex fires its walk at odds below 1
+    struct Row {
+        const char* name;
+        std::function<void(TestScene&)> caster;
+        float lightX;
+        float lightZ;
+        const EnvironmentMap* env;
+        const PathTraceSettings* settings;
+        bool guide;
+    };
+    const std::array<Row, 7> rows = {{
+        {"water sheet seen through", sheet(water), 1.5F, 2.0F, nullptr, &settings, false},
+        {"tinted glass sphere", sphere(tinted), -2.0F, 2.5F, nullptr, &settings, false},
+        {"dispersive glass sphere", sphere(dispersive), -2.0F, 2.5F, nullptr, &settings, false},
+        {"mirror", mirror(chrome), -2.0F, 2.0F, nullptr, &settings, false},
+        {"dispersive glass sphere under a sun", sphere(dispersive), -2.0F, 2.5F, &sky, &settings, false},
+        {"tinted glass sphere, guided", sphere(tinted), -2.0F, 2.5F, &sky, &guided, true},
+        {"tinted glass sphere, roulette from bounce 0", sphere(tinted), -2.0F, 2.5F, nullptr, &roulette, false},
+    }};
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    ctx.plan((2 * static_cast<int>(rows.size())) + 1);
+    for (const Row& row : rows) {
+        const std::uint64_t rowSeed = ctx.subSeed(row.name);
+        const CausticStage walked = causticStage(row.caster, row.lightX, row.lightZ, true);
+        const CausticStage plain = causticStage(row.caster, row.lightX, row.lightZ, false);
+        std::optional<EmbreeAccel> walkedAccel = EmbreeAccel::build(walked.scene.worldTriangles);
+        std::optional<EmbreeAccel> plainAccel = EmbreeAccel::build(plain.scene.worldTriangles);
+        PT_EXPECT(ctx, walkedAccel.has_value() && plainAccel.has_value(), "failed to build the Embree caustic stage");
+        if (!walkedAccel.has_value() || !plainAccel.has_value()) {
+            continue;
+        }
+        // A guided row trains each side's own guide first, then keeps training it, as the renderer does over an accumulation.
+        pathtracer::scene::PathGuide walkedGuide;
+        pathtracer::scene::PathGuide plainGuide;
+        const auto meanOf = [&](const CausticStage& stage, EmbreeAccel& accel, pathtracer::scene::PathGuide& guide, std::uint32_t seed) {
+            const pathtracer::scene::PathTraceResult result =
+                renderPassWithLights(stage.scene, stage.instanceLightIndex, {stage.light}, row.env, *row.settings, accel, pool, false, seed,
+                                     makeCamera(), kImageSize, kImageSize, row.guide ? &guide : nullptr);
+            return pathtracer::scene::luminance(Rgb(regionMean(result.beauty, 0, 0, kImageSize, kImageSize)));
+        };
+        for (int w = 0; row.guide && w < kWarmupPasses; ++w) {
+            static_cast<void>(meanOf(walked, *walkedAccel, walkedGuide, static_cast<std::uint32_t>(rowSeed - 1 - w)));
+            static_cast<void>(meanOf(plain, *plainAccel, plainGuide, static_cast<std::uint32_t>(rowSeed - 1 - w)));
+        }
+        if (row.guide) {
+            // Non-vacuity: the trained guide must change the walked image, or the row tests unguided MIS twice.
+            const auto probe = static_cast<std::uint32_t>(rowSeed - 1 - kWarmupPasses);
+            const auto beauty = [&](pathtracer::scene::PathGuide* guide) {
+                return renderPassWithLights(walked.scene, walked.instanceLightIndex, {walked.light}, row.env, *row.settings, *walkedAccel, pool,
+                                            false, probe, makeCamera(), kImageSize, kImageSize, guide)
+                    .beauty.texels;
+            };
+            PT_EXPECT(ctx, beauty(&walkedGuide) != beauty(nullptr), std::string(row.name) + ": the trained guide drew no direction");
+        }
+        tools::stats::Welford walkedMean;
+        tools::stats::Welford plainMean;
+        for (int r = 0; r < tools::stats::kReplicates; ++r) {
+            // Disjoint seeds keep the two estimators independent, as differenceBand assumes.
+            const auto seed = static_cast<std::uint32_t>(rowSeed + r);
+            walkedMean.add(meanOf(walked, *walkedAccel, walkedGuide, seed));
+            plainMean.add(meanOf(plain, *plainAccel, plainGuide, seed + tools::stats::kReplicates));
+        }
+        const double difference = walkedMean.mean() - plainMean.mean();
+        const tools::stats::Band band = tools::stats::differenceBand(walkedMean, plainMean, ctx.alpha());
+        char detail[320];
+        std::snprintf(detail, sizeof(detail),
+                      "%s: manifold NEE %.5f, plain %.5f, difference %+.3e vs +/-%.3e (SE ratio %.2f) -- off means a missed or double-counted chain",
+                      row.name, walkedMean.mean(), plainMean.mean(), difference, band.halfWidth(),
+                      walkedMean.standardError() / plainMean.standardError());
+        std::cout << "integrator_validate: " << detail << '\n';
+        PT_EXPECT(ctx, band.contains(difference), detail);
+    }
+}
+
+// A lossless water sheet over a white Lambertian floor under the unit sky holds L = n^2 inside and so reads exactly 1 through its top.
+PT_CHECK(manifold_environment_furnace, Slow, Statistical) {
+    TestScene scene = makeQuadScene(1.0F);
+    Material& floor = scene.instances[0].material;
+    floor.specularWeight = 0.0F;
+    floor.baseDiffuseRoughness = 0.0F;
+    appendQuad(scene, glm::vec3(-kQuadExtent, -kQuadExtent, 0.5F), glm::vec3(2.0F * kQuadExtent, 0.0F, 0.0F),
+               glm::vec3(0.0F, 2.0F * kQuadExtent, 0.0F), smoothDielectric(1.333F));
+    scene.instances.back().caster = true;
+    std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
+    ctx.plan(2);
+    PT_EXPECT(ctx, accel.has_value(), "failed to build the Embree furnace");
+    if (!accel.has_value()) {
+        return;
+    }
+    const EnvironmentMap env = makeUniformEnvironment();
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    // Trapped by total internal reflection, light leaves only after many bounces: roulette ends them without bias, no depth cap does.
+    PathTraceSettings settings = makeSettings(1 << 16, 3);
+    settings.samplesPerPass = kSamplesPerPixel / tools::stats::kReplicates;
+    const tools::stats::Welford furnace = replicatedScalar(ctx.subSeed("water furnace"), [&](std::uint32_t seed) {
+        const std::vector<int> noLights(scene.instances.size(), -1);
+        return static_cast<double>(pathtracer::scene::luminance(Rgb(regionMean(
+            renderPassWithLights(scene, noLights, {}, &env, settings, *accel, pool, false, seed).beauty, 0, 0, kImageSize, kImageSize))));
+    });
+    const tools::stats::Band band = tools::stats::meanBand(furnace, ctx.alpha());
+    char detail[200];
+    std::snprintf(detail, sizeof(detail), "water furnace %.5f, band [%.5f, %.5f] -- below 1 means sky light through the sheet is lost",
+                  furnace.mean(), band.lo, band.hi);
+    std::cout << "integrator_validate: " << detail << '\n';
+    PT_EXPECT(ctx, band.contains(1.0), detail);
 }
 
 // Whether every texel of an RGB image in the block is exactly `value`: a per-sample constant survives the plain mean bit for bit.

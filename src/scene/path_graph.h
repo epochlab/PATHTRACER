@@ -41,26 +41,29 @@ enum class LightTechnique {
     Emission,    // surface emission, absent from LightSet: no other technique draws it, so its weight is 1
     SurfaceNee,  // a light sample at a surface, its walk orders each weighed against their exit densities
     VolumeNee,   // a light sample at a volume scattering, weighed against the phase function
+    Manifold,    // light through a chain of casters (Hanika et al. 2015), weighed against the continuation's draw of the same chain
 };
 
-// Where a node's scene RGB goes besides Beauty: its path's bucket as of the node, or bounce 0's lobe for direct light.
-enum class Route { Bucket, DirectVolume, DirectRefraction, DirectLobes };
+// Where a node's scene RGB goes besides Beauty: its path's bucket as of the node, or bounce 0's lobe, direct or through a chain.
+enum class Route { Bucket, DirectVolume, DirectRefraction, DirectLobes, IndirectLobes };
 
 // A light reached by one technique, with every quantity its MIS weight and contribution need, cached unweighted at construction.
 struct LightNode {
     LightTechnique technique;
     int parent;  // the vertex it leaves: for BsdfHit the last whose continuation was drawn
-    // BsdfHit and Emission: throughput * Le; SurfaceNee: visibility * throughput * Le / lightPdf; VolumeNee: visibility * throughput * Le.
+    // Unweighted: throughput * Le, NEE's times visibility (a surface's over lightPdf), Manifold's the chain's light over its firing odds.
     SampledSpectrum radiance;
     float lightPdf;  // the light's solid-angle density toward it: NEE's draw, or a BsdfHit's light as NEE would have drawn it
     float phase;     // VolumeNee: the phase function toward the light, its value and the competing density
     bool farSide;    // SurfaceNee: the light is across the surface, so only transmission carries it
-    std::size_t ordersBegin;  // SurfaceNee: its WalkOrders in PathGraph::orders
+    std::size_t ordersBegin;  // SurfaceNee: its WalkOrders in PathGraph::orders; Manifold at a surface: its one unweighted evaluation
     std::size_t ordersEnd;
     Route route;
     std::optional<PathBucket> bucket;  // Route::Bucket: the path's bucket when the node was added; unset is unbucketed
     bool direct;                       // Route::Bucket: direct or indirect within it
     ContinuationMix mix;               // SurfaceNee and VolumeNee: the continuation they weigh against, guided or the BSDF's alone
+    bool covered = false;              // BsdfHit: a caster chain manifold NEE also draws, its density in lightPdf
+    float bsdfPdf = 0.0F;              // Manifold and a covered BsdfHit: the continuation's density of the chain times its delta odds
 };
 
 // One path's acyclic graph, reused across a chunk's paths so none allocates once warm: vertices, the lights they reach, NEE's orders.

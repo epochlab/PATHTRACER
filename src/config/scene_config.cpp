@@ -507,7 +507,7 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
         const nlohmann::json& j = *parsed;
 
         const nlohmann::json& environment = j.at("environment");
-        if (!onlyKnownKeys(j, {"model", "environment", "materialPath", "materialOverrides", "textures", "lights", "volumes", "camera"},
+        if (!onlyKnownKeys(j, {"model", "environment", "materialPath", "materialOverrides", "textures", "casters", "lights", "volumes", "camera"},
                            path, "top-level") ||
             !onlyKnownKeys(environment, {"hdriPath", "lightEnabled", "colorSpace", "lux"}, path, "environment")) {
             return std::nullopt;
@@ -520,8 +520,8 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
             }
             model = ModelConfig{it->at("gltfPath").get<std::string>(), it->at("position").get<glm::vec3>(),
                                 it->at("rotation").get<glm::vec3>(), it->value("vertexColor", true)};
-        } else if (j.contains("materialPath") || j.contains("materialOverrides") || j.contains("textures")) {
-            std::cerr << "loadSceneConfig: " << path << ": materialPath, materialOverrides and textures need a model\n";
+        } else if (j.contains("materialPath") || j.contains("materialOverrides") || j.contains("textures") || j.contains("casters")) {
+            std::cerr << "loadSceneConfig: " << path << ": materialPath, materialOverrides, textures and casters need a model\n";
             return std::nullopt;
         }
 
@@ -529,6 +529,7 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
         if (const auto it = j.find("materialOverrides"); it != j.end()) {
             materialOverrides = it->get<std::map<std::string, std::string>>();
         }
+        const std::set<std::string> casters = j.value("casters", std::set<std::string>{});
         std::optional<std::map<std::string, std::map<std::string, TextureConfig>>> textures = parseTextures(j, path);
         std::optional<std::vector<LightConfig>> lights = parseLights(j, path, assetRoot);
         std::optional<std::vector<VolumeConfig>> volumes = parseVolumes(j, path);
@@ -567,6 +568,7 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
             hasModel ? std::optional(j.at("materialPath").get<std::string>()) : std::nullopt,
             std::move(materialOverrides),
             std::move(*textures),
+            casters,
             std::move(*lights),
             std::move(*volumes),
             camera,
