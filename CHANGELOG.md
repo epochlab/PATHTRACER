@@ -3,6 +3,18 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Wavelength SIMD
+
+A path's four wavelengths (Wilkie et al. 2014) are one 128-bit NEON vector: `SampledSpectrum` is a clang `ext_vector_type(4)`, not a
+`glm::vec4`, so arithmetic, divides, square roots, compares and selects run every lane in one instruction. The masked per-lane loops
+(lane ratio, Kulla-Conty tint, coat darkening, subsurface and medium coefficients, Gulbrandsen's conductor index, the thin film's
+perfect-conductor limit) are compare-and-select, and `SampledWavelengths::nm` and `pdf` are spectra, so the Jakob-Hanika sigmoid is
+vector code. Each op keeps glm's per-lane rounding and order: every render is bit-identical to main, and a new check holds arithmetic,
+sqrt, max, clamp, mix, select and the sigmoid to glm's bit for bit over signed zeros, subnormals, infinities and NaN (the lane max and
+min skip a NaN lane, where glm's fold kept the first). Pass time 2.0-4.2% lower on cornell, stump, cloud, cornell_sss,
+2AFC and a thin-film and coat scene (20 paired rounds, resolved; macbeth unresolved). Vector exp/log/pow/cos/atan2 from
+`<simd/math.h>` (1-3 ulp from libm) measured slower on cornell_sss and were not kept. Evidence in `results/wavelength_simd`.
+
 ## CPU profile: wavelength SIMD in, packets and pool wake-up out
 
 Three CPU speedups were profiled on main before any roadmap row. Evidence is in `results/cpu_profile`.

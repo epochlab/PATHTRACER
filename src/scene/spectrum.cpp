@@ -83,9 +83,12 @@ float tableFloat(std::span<const unsigned char> bytes, std::size_t index) {
 constexpr float kMidScale = 0.5F;
 
 // sign(x) / sqrt(1 + 1/x^2) is x / sqrt(1 + x^2) without overflow: exactly +-1 at infinite x, 0 at 0, so s spans [0, 1].
-template <typename T>
-T sigmoid(const T& x) {
-    return 0.5F + (0.5F * glm::sign(x) * glm::inversesqrt(1.0F + (1.0F / (x * x))));
+float sigmoid(float x) { return 0.5F + (0.5F * glm::sign(x) * glm::inversesqrt(1.0F + (1.0F / (x * x)))); }
+
+// The same in every lane at once, glm's sign and inversesqrt as (0 < x) - (x < 0) and 1 / sqrt, each op rounded alone.
+SampledSpectrum sigmoid(const SampledSpectrum& x) {
+    const SampledSpectrum sign = positive(x) - positive(-x);
+    return 0.5F + ((0.5F * sign) * (1.0F / sqrt(1.0F + (1.0F / (x * x)))));
 }
 
 }  // namespace
@@ -121,9 +124,9 @@ SampledWavelengths sampleWavelengths(float u, const WavelengthPdf& density) {
         const auto at = static_cast<std::size_t>(bin.index);
         const float pdf = density.pdf[at];
         const glm::vec3 sensitivity = glm::mix(s.sensitivity[at], s.sensitivity[at + 1], bin.fraction);
-        lambda.nm[j] = static_cast<float>(cie::kLambdaMinNm + bin.index) + bin.fraction;
-        lambda.pdf[j] = pdf;
-        lambda.white[j] = glm::mix(s.white[at], s.white[at + 1], bin.fraction);
+        lambda.nm.lanes[j] = static_cast<float>(cie::kLambdaMinNm + bin.index) + bin.fraction;
+        lambda.pdf.lanes[j] = pdf;
+        lambda.white.lanes[j] = glm::mix(s.white[at], s.white[at + 1], bin.fraction);
         lambda.toScene[j] = sensitivity / (kSpectrumSamples * pdf);
         lambda.reflectanceToScene[j] = lambda.toScene[j] * lambda.white[j];
     }
@@ -131,8 +134,7 @@ SampledWavelengths sampleWavelengths(float u, const WavelengthPdf& density) {
 }
 
 SampledSpectrum RgbSigmoid::operator()(const SampledWavelengths& lambda) const {
-    const glm::vec4 x = (((c.x * lambda.nm) + c.y) * lambda.nm) + c.z;
-    return SampledSpectrum(sigmoid(x));
+    return sigmoid((((c.x * lambda.nm) + c.y) * lambda.nm) + c.z);
 }
 
 float RgbSigmoid::operator()(float nm) const { return sigmoid((((c.x * nm) + c.y) * nm) + c.z); }
@@ -235,7 +237,7 @@ float sampleTabulated(const TabulatedSpectrum& table, float nm) {
 SampledSpectrum sampleTabulated(const TabulatedSpectrum& table, const SampledWavelengths& lambda) {
     SampledSpectrum out(0.0F);
     for (int j = 0; j < kSpectrumSamples; ++j) {
-        out[j] = sampleTabulated(table, lambda.nm[j]);
+        out.lanes[j] = sampleTabulated(table, lambda.nm[j]);
     }
     return out;
 }

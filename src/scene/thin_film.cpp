@@ -37,22 +37,22 @@ void reflectionPhase(float cosTheta, float eta1, const SampledSpectrum& eta2, co
     const SampledSpectrum v = sqrt(max(0.5F * (b - a), SampledSpectrum(0.0F)));
     const float c = eta1 * cosTheta;
     for (int i = 0; i < kSpectrumSamples; ++i) {
-        phiS[i] = std::atan2(2.0F * eta1 * v[i] * cosTheta, (u[i] * u[i]) + (v[i] * v[i]) - (c * c));
+        phiS.lanes[i] = std::atan2(2.0F * eta1 * v[i] * cosTheta, (u[i] * u[i]) + (v[i] * v[i]) - (c * c));
         const float denominatorRoot = eta2[i] * eta2[i] * (1.0F + (k2[i] * k2[i])) * cosTheta;
-        phiP[i] = std::atan2(2.0F * eta1 * eta2[i] * eta2[i] * cosTheta * ((2.0F * k2[i] * u[i]) - ((1.0F - (k2[i] * k2[i])) * v[i])),
+        phiP.lanes[i] = std::atan2(2.0F * eta1 * eta2[i] * eta2[i] * cosTheta * ((2.0F * k2[i] * u[i]) - ((1.0F - (k2[i] * k2[i])) * v[i])),
                              (denominatorRoot * denominatorRoot) - (eta1 * eta1 * ((u[i] * u[i]) + (v[i] * v[i]))));
     }
 }
 
 // Belcour & Barla 2017 eq. 10 at one wavelength, closed: sum_m>=1 rho^m cos(m Phi) = (rho cos Phi - rho^2) / (1 - 2 rho cos Phi + rho^2).
-SampledSpectrum airy(float r12, float t121, const SampledSpectrum& r23, float opd, const SampledSpectrum& phase, const glm::vec4& lambdaNm) {
+SampledSpectrum airy(float r12, float t121, const SampledSpectrum& r23, float opd, const SampledSpectrum& phase, const SampledSpectrum& lambdaNm) {
     // At grazing the outer interface reflects all and nothing enters the film to interfere.
     if (t121 == 0.0F) {
         return SampledSpectrum(r12);
     }
     const SampledSpectrum transmitted = (t121 * t121 * r23) / (1.0F - (r12 * r23));
     const SampledSpectrum rho = sqrt(r12 * r23);
-    const SampledSpectrum cosPhi(glm::cos((2.0F * std::numbers::pi_v<float> * opd / lambdaNm) + phase.lanes));
+    const SampledSpectrum cosPhi = cos((2.0F * std::numbers::pi_v<float> * opd / lambdaNm) + phase);
     const SampledSpectrum series = ((rho * cosPhi) - (rho * rho)) / (1.0F - (2.0F * rho * cosPhi) + (rho * rho));
     return r12 + transmitted + (2.0F * (transmitted - t121) * series);
 }
@@ -80,12 +80,12 @@ PolarisedReflectance airyReflectance(const ThinFilm& film, float cosTheta, float
     SampledSpectrum phi23s;
     reflectionPhase(cosFilm, film.ior, substrateIor, substrateKappa, phi23p, phi23s);
     // A perfect conductor (Gulbrandsen's r = 1) reflects all with phase pi, the limit both formulas reach at kappa -> infinity.
-    for (int i = 0; i < kSpectrumSamples; ++i) {
-        if (std::isinf(substrateKappa[i])) {
-            r23p[i] = r23s[i] = 1.0F;
-            phi23p[i] = phi23s[i] = std::numbers::pi_v<float>;
-        }
-    }
+    const SampledSpectrum perfect(__builtin_elementwise_abs(substrateKappa.lanes) == std::numeric_limits<float>::infinity() ? SpectrumLanes(1.0F)
+                                                                                                                         : SpectrumLanes(0.0F));
+    r23p = select(perfect, SampledSpectrum(1.0F), r23p);
+    r23s = select(perfect, SampledSpectrum(1.0F), r23s);
+    phi23p = select(perfect, SampledSpectrum(std::numbers::pi_v<float>), phi23p);
+    phi23s = select(perfect, SampledSpectrum(std::numbers::pi_v<float>), phi23s);
     const float opd = 2.0F * film.ior * cosFilm * film.thicknessNm;
     return {airy(r12p[0], 1.0F - r12p[0], r23p, opd, phi23p + phi21p, film.wavelengthNm),
             airy(r12s[0], 1.0F - r12s[0], r23s, opd, phi23s + phi21s, film.wavelengthNm)};
@@ -107,27 +107,20 @@ PolarisedReflectance filmReflectancePolarised(const ThinFilm& film, float cosThe
 }
 
 ComplexIor conductorIor(const SampledSpectrum& reflectance, const SampledSpectrum& edgeTint) {
-    ComplexIor ior;
-    for (int i = 0; i < kSpectrumSamples; ++i) {
-        const float r = reflectance[i];
-        // r = 1 is a perfect conductor, n and k unbounded: kappa infinite marks the limit filmReflectance takes exactly.
-        if (!(r < 1.0F)) {
-            ior.eta[i] = 1.0F;
-            ior.kappa[i] = std::numeric_limits<float>::infinity();
-            continue;
-        }
-        const float sqrtR = std::sqrt(r);
-        const float rise = 1.0F + sqrtR;
-        const float g = edgeTint[i];
-        // n_max = (1 + sqrt(r))/(1 - sqrt(r)) as (1 + sqrt(r))^2/(1 - r): 1 - r is exact near 1, where 1 - sqrt(r) cancels.
-        const float n = (g * (1.0F - r) / (1.0F + r)) + ((1.0F - g) * rise * rise / (1.0F - r));
-        ior.eta[i] = n;
-        // k^2 = (r(n+1)^2 - (n-1)^2)/(1-r) as (sqrt(r)(n+1) - (n-1))(sqrt(r)(n+1) + (n-1)), each factor rewritten free of cancellation.
-        const float vanishing = g * rise * 2.0F * sqrtR / (1.0F + r);
-        const float growing = (n * rise) - ((1.0F - r) / rise);
-        ior.kappa[i] = std::sqrt(vanishing * growing / (1.0F - r));
-    }
-    return ior;
+    const SpectrumLanes r = reflectance.lanes;
+    const SpectrumLanes g = edgeTint.lanes;
+    const SpectrumLanes sqrtR = __builtin_elementwise_sqrt(r);
+    const SpectrumLanes rise = 1.0F + sqrtR;
+    // n_max = (1 + sqrt(r))/(1 - sqrt(r)) as (1 + sqrt(r))^2/(1 - r): 1 - r is exact near 1, where 1 - sqrt(r) cancels.
+    const SpectrumLanes n = (g * (1.0F - r) / (1.0F + r)) + ((1.0F - g) * rise * rise / (1.0F - r));
+    // k^2 = (r(n+1)^2 - (n-1)^2)/(1-r) as (sqrt(r)(n+1) - (n-1))(sqrt(r)(n+1) + (n-1)), each factor rewritten free of cancellation.
+    const SpectrumLanes vanishing = g * rise * 2.0F * sqrtR / (1.0F + r);
+    const SpectrumLanes growing = (n * rise) - ((1.0F - r) / rise);
+    const SpectrumLanes kappa = __builtin_elementwise_sqrt(vanishing * growing / (1.0F - r));
+    // r = 1 is a perfect conductor, n and k unbounded: kappa infinite marks the limit filmReflectance takes exactly.
+    const auto finite = r < 1.0F;
+    return {SampledSpectrum(finite ? n : SpectrumLanes(1.0F)),
+            SampledSpectrum(finite ? kappa : SpectrumLanes(std::numeric_limits<float>::infinity()))};
 }
 
 }  // namespace pathtracer::scene

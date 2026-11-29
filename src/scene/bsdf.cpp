@@ -84,7 +84,7 @@ SampledSpectrum underCoat(const BsdfClosure& closure, const glm::vec3& wi) {
 }
 
 // OpenPBR's thin film over the base's Fresnel at the lanes' wavelengths; a zero thickness is no film at all, its exact limit.
-FilmLayer filmOf(const OpenPbrInputs<Spectral>& inputs, const glm::vec4& wavelengthNm, float ambientIor) {
+FilmLayer filmOf(const OpenPbrInputs<Spectral>& inputs, const SampledSpectrum& wavelengthNm, float ambientIor) {
     FilmLayer film{};
     if (inputs.thinFilmWeight > 0.0F && inputs.thinFilmThickness > 0.0F) {
         // thin_film_thickness is in micrometres.
@@ -97,9 +97,11 @@ FilmLayer filmOf(const OpenPbrInputs<Spectral>& inputs, const glm::vec4& wavelen
         if (inputs.measured.conductorEta != nullptr) {
             film.measuredConductor = true;
             for (int j = 0; j < kSpectrumSamples; ++j) {
-                film.conductorEta[j] = sampleTabulated(*inputs.measured.conductorEta, wavelengthNm[j]) / ambientIor;
-                film.conductorKappa[j] = sampleTabulated(*inputs.measured.conductorKappa, wavelengthNm[j]) / ambientIor;
+                film.conductorEta.lanes[j] = sampleTabulated(*inputs.measured.conductorEta, wavelengthNm[j]);
+                film.conductorKappa.lanes[j] = sampleTabulated(*inputs.measured.conductorKappa, wavelengthNm[j]);
             }
+            film.conductorEta /= ambientIor;
+            film.conductorKappa /= ambientIor;
         }
     }
     return film;
@@ -279,14 +281,9 @@ void addCoat(BsdfClosure& closure, const OpenPbrInputs<Spectral>& inputs, const 
         const float k = lerp1(smoothK, roughK, baseRoughness);
         const SampledSpectrum below = 1.0F - (baseAlbedoAtNormal(inputs, film, baseAlbedo, roughness, ior, fresnelIor) * k);
         // E_b K <= 1 with equality only at E_b = K = 1, where nothing is absorbed or transmitted: both factors' limit there is exactly 1.
-        SampledSpectrum delta(1.0F);
-        SampledSpectrum series(1.0F);
-        for (int c = 0; c < kSpectrumSamples; ++c) {
-            if (below[c] > 0.0F) {
-                delta[c] = (1.0F - k) / below[c];
-                series[c] = 1.0F / below[c];
-            }
-        }
+        const SampledSpectrum open = positive(below);
+        const SampledSpectrum delta = select(open, (1.0F - k) / below, SampledSpectrum(1.0F));
+        const SampledSpectrum series = select(open, 1.0F / below, SampledSpectrum(1.0F));
         darkening = SampledSpectrum(1.0F) + ((weight * inputs.coatDarkening) * (delta - 1.0F));
         // Light the base transmits never re-crosses the coat: the same series sums to T/(1 - E_b K), with no (1 - K) exit (Elias 2001).
         transmitGain = SampledSpectrum(1.0F) + ((weight * inputs.coatDarkening) * (series - 1.0F));
@@ -608,7 +605,7 @@ SampledSpectrum coatTransmittance(const SampledSpectrum& coatColor, float coatIo
     return pow(coatColor, SampledSpectrum(0.5F / muT));
 }
 
-BsdfClosure makeBsdfClosure(const OpenPbrInputs<Spectral>& authored, const glm::vec3& woLocal, const glm::vec4& wavelengthNm,
+BsdfClosure makeBsdfClosure(const OpenPbrInputs<Spectral>& authored, const glm::vec3& woLocal, const SampledSpectrum& wavelengthNm,
                             std::optional<int> heroLane, const glm::vec3& coatNormalLocal, const glm::vec3& coatTangentLocal,
                             float ambientIor) {
     const OpenPbrInputs<Spectral> inputs = relativeTo(authored, ambientIor);
@@ -940,7 +937,7 @@ BsdfEval evaluateFirstScattering(const NormalMappedBsdf& bsdf, const glm::vec3& 
 }
 
 NormalMappedBsdf makeNormalMappedBsdf(const OpenPbrInputs<Spectral>& inputs, const glm::vec3& woLocal, std::optional<glm::vec3> geometricLocal,
-                                      const glm::vec4& wavelengthNm, std::optional<int> heroLane, const glm::vec3& coatNormalLocal,
+                                      const SampledSpectrum& wavelengthNm, std::optional<int> heroLane, const glm::vec3& coatNormalLocal,
                                       const glm::vec3& coatTangentLocal, float ambientIor) {
     NormalMappedBsdf bsdf;
     const auto closureAt = [&](const glm::vec3& wo) {

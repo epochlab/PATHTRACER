@@ -4,7 +4,6 @@
 #include <optional>
 
 #include <glm/glm.hpp>
-#include <glm/gtx/component_wise.hpp>
 
 #include "pathtracer/scene/cie.h"
 #include "pathtracer/scene/rgb.h"
@@ -15,15 +14,18 @@ namespace pathtracer::scene {
 // Wavelengths per path: a hero and its rotations (Wilkie et al. 2014), one 128-bit SIMD vector.
 inline constexpr int kSpectrumSamples = 4;
 
-// A quantity at a path's sampled wavelengths, one lane each; ops are glm's per lane, as Rgb's are per channel.
+// Four lanes as one 128-bit vector (clang's ext_vector_type, simd_float4's type): each op below runs every lane in one instruction.
+using SpectrumLanes = float __attribute__((ext_vector_type(4)));
+
+// A quantity at a path's sampled wavelengths, one lane each; every op is one IEEE op per lane, as glm's per-lane ops were.
 struct SampledSpectrum {
-    glm::vec4 lanes;
+    SpectrumLanes lanes;
 
     SampledSpectrum() = default;
     constexpr explicit SampledSpectrum(float value) : lanes(value) {}
-    constexpr explicit SampledSpectrum(const glm::vec4& v) : lanes(v) {}
+    constexpr explicit SampledSpectrum(SpectrumLanes v) : lanes(v) {}
+    constexpr explicit SampledSpectrum(const glm::vec4& v) : lanes{v.x, v.y, v.z, v.w} {}
 
-    [[nodiscard]] constexpr float& operator[](int i) { return lanes[i]; }
     [[nodiscard]] constexpr float operator[](int i) const { return lanes[i]; }
 
     constexpr SampledSpectrum& operator+=(const SampledSpectrum& o) { lanes += o.lanes; return *this; }
@@ -32,8 +34,14 @@ struct SampledSpectrum {
     constexpr SampledSpectrum& operator*=(float s) { lanes *= s; return *this; }
     constexpr SampledSpectrum& operator/=(float s) { lanes /= s; return *this; }
 
-    friend constexpr bool operator==(const SampledSpectrum&, const SampledSpectrum&) = default;
+    // Lane-wise ==: NaN equals nothing and -0 equals +0, as glm's per-lane compare.
+    friend constexpr bool operator==(const SampledSpectrum& a, const SampledSpectrum& b) {
+        return __builtin_reduce_and(a.lanes == b.lanes) != 0;
+    }
 };
+
+// The lanes as glm's vec4, for the sensor's mat4x3 projection and glm's per-lane libm.
+[[nodiscard]] constexpr glm::vec4 toGlm(const SampledSpectrum& c) { return {c.lanes.x, c.lanes.y, c.lanes.z, c.lanes.w}; }
 
 [[nodiscard]] constexpr SampledSpectrum operator-(const SampledSpectrum& a) { return SampledSpectrum(-a.lanes); }
 [[nodiscard]] constexpr SampledSpectrum operator+(const SampledSpectrum& a, const SampledSpectrum& o) { return SampledSpectrum(a.lanes + o.lanes); }
@@ -52,26 +60,40 @@ struct SampledSpectrum {
 // The equal-weight lane mean: selection masses and energies compare lanes on one scale, as channelMean compares Rgb's channels.
 [[nodiscard]] constexpr float channelMean(const SampledSpectrum& c) { return ((c.lanes.x + c.lanes.y) + (c.lanes.z + c.lanes.w)) / 4.0F; }
 [[nodiscard]] constexpr float channelSum(const SampledSpectrum& c) { return (c.lanes.x + c.lanes.y) + (c.lanes.z + c.lanes.w); }
-[[nodiscard]] inline float maxChannel(const SampledSpectrum& c) { return glm::compMax(c.lanes); }
-[[nodiscard]] inline float minChannel(const SampledSpectrum& c) { return glm::compMin(c.lanes); }
+// The largest and smallest lane by fmaxnmv/fminnmv: a NaN lane is skipped unless every lane is NaN.
+[[nodiscard]] constexpr float maxChannel(const SampledSpectrum& c) { return __builtin_reduce_max(c.lanes); }
+[[nodiscard]] constexpr float minChannel(const SampledSpectrum& c) { return __builtin_reduce_min(c.lanes); }
 [[nodiscard]] constexpr bool isBlack(const SampledSpectrum& c) { return c == SampledSpectrum(0.0F); }
 
-[[nodiscard]] inline SampledSpectrum exp(const SampledSpectrum& c) { return SampledSpectrum(glm::exp(c.lanes)); }
-[[nodiscard]] inline SampledSpectrum log(const SampledSpectrum& c) { return SampledSpectrum(glm::log(c.lanes)); }
-[[nodiscard]] inline SampledSpectrum abs(const SampledSpectrum& c) { return SampledSpectrum(glm::abs(c.lanes)); }
-[[nodiscard]] inline SampledSpectrum sqrt(const SampledSpectrum& c) { return SampledSpectrum(glm::sqrt(c.lanes)); }
-[[nodiscard]] inline SampledSpectrum pow(const SampledSpectrum& c, const SampledSpectrum& e) { return SampledSpectrum(glm::pow(c.lanes, e.lanes)); }
-[[nodiscard]] inline SampledSpectrum max(const SampledSpectrum& a, const SampledSpectrum& o) { return SampledSpectrum(glm::max(a.lanes, o.lanes)); }
-[[nodiscard]] inline SampledSpectrum clamp(const SampledSpectrum& c, float lo, float hi) { return SampledSpectrum(glm::clamp(c.lanes, lo, hi)); }
-[[nodiscard]] inline SampledSpectrum mix(const SampledSpectrum& a, const SampledSpectrum& o, float t) { return SampledSpectrum(glm::mix(a.lanes, o.lanes, t)); }
+// Per lane, a where mask is nonzero, else b: both are evaluated in every lane, so an unchosen lane's inf or NaN is discarded.
+[[nodiscard]] constexpr SampledSpectrum select(const SampledSpectrum& mask, const SampledSpectrum& a, const SampledSpectrum& b) {
+    return SampledSpectrum(mask.lanes != 0.0F ? a.lanes : b.lanes);
+}
+// 1 where a lane exceeds 0, else 0, NaN too: a mask for select.
+[[nodiscard]] constexpr SampledSpectrum positive(const SampledSpectrum& c) { return SampledSpectrum(c.lanes > 0.0F ? SpectrumLanes(1.0F) : SpectrumLanes(0.0F)); }
+
+[[nodiscard]] inline SampledSpectrum abs(const SampledSpectrum& c) { return SampledSpectrum(__builtin_elementwise_abs(c.lanes)); }
+[[nodiscard]] inline SampledSpectrum sqrt(const SampledSpectrum& c) { return SampledSpectrum(__builtin_elementwise_sqrt(c.lanes)); }
+// glm's max and min, a compare and select: a NaN first operand propagates, and max(-0, +0) is -0.
+[[nodiscard]] constexpr SampledSpectrum max(const SampledSpectrum& a, const SampledSpectrum& o) { return SampledSpectrum(a.lanes < o.lanes ? o.lanes : a.lanes); }
+[[nodiscard]] constexpr SampledSpectrum min(const SampledSpectrum& a, const SampledSpectrum& o) { return SampledSpectrum(o.lanes < a.lanes ? o.lanes : a.lanes); }
+[[nodiscard]] constexpr SampledSpectrum clamp(const SampledSpectrum& c, float lo, float hi) { return min(max(c, SampledSpectrum(lo)), SampledSpectrum(hi)); }
+// glm's mix, x (1 - t) + y t, each product and the sum rounded apart.
+[[nodiscard]] constexpr SampledSpectrum mix(const SampledSpectrum& a, const SampledSpectrum& o, float t) { return (a * (1.0F - t)) + (o * t); }
+
+// Scalar libm per lane: <simd/math.h>'s vector forms, 1-3 ulp from it, measured slower on cornell_sss (CHANGELOG).
+[[nodiscard]] inline SampledSpectrum exp(const SampledSpectrum& c) { return SampledSpectrum(glm::exp(toGlm(c))); }
+[[nodiscard]] inline SampledSpectrum log(const SampledSpectrum& c) { return SampledSpectrum(glm::log(toGlm(c))); }
+[[nodiscard]] inline SampledSpectrum pow(const SampledSpectrum& c, const SampledSpectrum& e) { return SampledSpectrum(glm::pow(toGlm(c), toGlm(e))); }
+[[nodiscard]] inline SampledSpectrum cos(const SampledSpectrum& c) { return SampledSpectrum(glm::cos(toGlm(c))); }
 
 // The luminous efficacy of radiation at the photopic peak, lm/W (CIE 018:2019): radiance in W/(sr m^2 nm) times it reads cd/m^2.
 inline constexpr float kLuminousEfficacy = 683.002F;
 
 // One path's wavelengths and the per-lane weights that project its spectra onto scene RGB, built once per path.
 struct SampledWavelengths {
-    glm::vec4 nm;   // lane wavelengths, kLambdaMinNm to kLambdaMaxNm
-    glm::vec4 pdf;  // each lane's marginal density per nm, the same density for every lane
+    SampledSpectrum nm;   // lane wavelengths, kLambdaMinNm to kLambdaMaxNm
+    SampledSpectrum pdf;  // each lane's marginal density per nm, the same density for every lane
     // Columns K_m xyzToScene cmf(lambda) / (n pdf): radiance in W/(sr m^2 nm) to scene RGB in cd/m^2, the sensor's estimator.
     glm::mat4x3 toScene;
     // toScene times D65(lambda) / (K_m sum D65 yBar): a reflectance under the scene white, so a flat 1 reads (1, 1, 1).
@@ -97,10 +119,10 @@ struct WavelengthPdf {
 
 // A radiance's scene RGB and a reflectance's under the scene white, through the path's sensor weights.
 [[nodiscard]] inline Rgb toScene(const SampledSpectrum& radiance, const SampledWavelengths& lambda) {
-    return Rgb(lambda.toScene * radiance.lanes);
+    return Rgb(lambda.toScene * toGlm(radiance));
 }
 [[nodiscard]] inline Rgb reflectanceToScene(const SampledSpectrum& reflectance, const SampledWavelengths& lambda) {
-    return Rgb(lambda.reflectanceToScene * reflectance.lanes);
+    return Rgb(lambda.reflectanceToScene * toGlm(reflectance));
 }
 
 // Jakob & Hanika 2019's sigmoid polynomial in nm, s = 1/2 + x / (2 sqrt(1 + x^2)), x = (c0 lambda + c1) lambda + c2: within [0, 1].

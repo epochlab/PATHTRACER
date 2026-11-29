@@ -196,16 +196,9 @@ float escapeAt(const Table& table, const EscapeRow& row, float mu) {
 }
 
 // Kulla-Conty tint from the mean deficit 1 - Eavg: the share of (1-E) energy surviving repeated bounces. Exactly 1 at Favg=1.
-float multiScatterTint(float fresnelAvg, float deficitAvg) {
-    return (fresnelAvg * fresnelAvg * (1.0F - deficitAvg)) / (1.0F - (fresnelAvg * deficitAvg));
-}
-
 SampledSpectrum multiScatterTint(const SampledSpectrum& fresnelAvg, float deficitAvg) {
-    SampledSpectrum tint;
-    for (int i = 0; i < kSpectrumSamples; ++i) {
-        tint[i] = multiScatterTint(fresnelAvg[i], deficitAvg);
-    }
-    return tint;
+    const SpectrumLanes f = fresnelAvg.lanes;
+    return SampledSpectrum((f * f * (1.0F - deficitAvg)) / (1.0F - (f * deficitAvg)));
 }
 
 // F82 before its clamp: Schlick less k mu (1 - mu)^6.
@@ -502,7 +495,7 @@ SampledSpectrum metalFresnelAvg(const SampledSpectrum& f0, const SampledSpectrum
     SampledSpectrum average = f0 + ((1.0F - f0) / 21.0F) - (k / 126.0F);
     for (int c = 0; c < kSpectrumSamples; ++c) {
         if (const std::optional<glm::vec2> dip = f82Dip(f0[c], k[c])) {
-            average[c] -= f82Moment(dip->y, f0[c], k[c]) - f82Moment(dip->x, f0[c], k[c]);
+            average.lanes[c] -= f82Moment(dip->y, f0[c], k[c]) - f82Moment(dip->x, f0[c], k[c]);
         }
     }
     return average;
