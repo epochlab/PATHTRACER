@@ -187,6 +187,7 @@ add_library(pathtracer_core STATIC
     src/scene/gltf_loader.cpp
     src/scene/lens.cpp
     src/scene/light.cpp
+    src/scene/manifold.cpp
     src/scene/material_binding.cpp
     src/scene/measured.cpp
     src/scene/medium.cpp
@@ -203,6 +204,7 @@ add_library(pathtracer_core STATIC
     src/scene/spectrum.cpp
     src/scene/thin_film.cpp
     src/scene/thread_pool.cpp
+    src/scene/transport.cpp
     src/scene/volume.cpp
     src/api/headless_renderer.cpp
     $<TARGET_OBJECTS:pathtracer_cie>

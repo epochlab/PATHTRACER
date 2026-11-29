@@ -37,8 +37,28 @@ struct ShadingTriangle {
 // Ray origin past the hit's rounding-error bound along unit geoNormal (PBR 4e 6.8.6), then Hanika's terminator lift; tMin 0 suffices.
 [[nodiscard]] glm::vec3 spawnOrigin(const ShadingTriangle& tri, float u, float v, const glm::vec3& geoNormal, bool normalSide);
 
-// normal unchanged where wo lies above it and its mirror above the face; else bent until the mirror meets the face (Keller et al. 2017).
-[[nodiscard]] glm::vec3 viewAdaptedNormal(const glm::vec3& normal, const glm::vec3& geoNormal, const glm::vec3& wo);
+// A float's own value: the branch tests below read values, so a first-order jet overloads this to drop its derivatives.
+[[nodiscard]] inline float valueOf(float x) { return x; }
+
+// normal kept where wo and its mirror lie above the face, else bent till the mirror meets it (Keller et al. 2017); jets differentiate it.
+template <typename Vec>
+[[nodiscard]] Vec viewAdaptedNormal(const Vec& normal, const glm::vec3& geoNormal, const Vec& wo) {
+    using glm::dot;
+    using glm::normalize;
+    // On wo's side of the face: a back-face view keeps its normal opposing wo as the face's does, the side a dielectric reads.
+    const float sign = valueOf(dot(wo, geoNormal)) < 0.0F ? -1.0F : 1.0F;
+    const glm::vec3 up = sign * geoNormal;
+    const Vec shading = sign * normal;
+    const Vec view = normalize(wo);
+    const auto cosView = dot(view, shading);
+    const Vec mirror = (2.0F * cosView * shading) - view;
+    if (valueOf(cosView) > 0.0F && valueOf(dot(mirror, up)) >= 0.0F) {
+        return normal;
+    }
+    // Keller et al. 2017: the mirror dropped onto the face's horizon and the normal re-bisected, equal to n where the mirror meets it.
+    const Vec horizon = normalize(mirror - (dot(mirror, up) * up));
+    return sign * normalize(view + horizon);
+}
 
 // True for the inverted box computeInstanceBounds leaves on an instance with no triangles: a min/max identity, not a sentinel.
 [[nodiscard]] bool isEmpty(const AabbBounds& box);

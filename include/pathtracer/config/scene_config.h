@@ -3,6 +3,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -134,6 +135,8 @@ struct SceneConfig {
     std::map<std::string, std::string> materialOverrides;
     // glTF node name -> {OpenPBR input name -> texture}, a path string or a TextureConfig object; the only texture source. Optional.
     std::map<std::string, std::map<std::string, TextureConfig>> textures;
+    // glTF node names manifold NEE walks through: smooth all-delta surfaces only, checked once materials bind. Optional; absent is none.
+    std::set<std::string> casters;
     // Area lights, in the glTF's own vertex space (ModelConfig position/rotation applies too). Optional; absent means none.
     std::vector<LightConfig> lights;
     // VDB media in world space. Optional; absent means none.

@@ -4080,4 +4080,56 @@ PT_CHECK(lobe_pdf_is_the_drawn_technique_density, Fast, Exact) {
     finish(ctx, ok, "a drawn technique's lobePdf is not its own density; see the rows above");
 }
 
+// deltaValue sums what each smooth technique's draw weighs alone at mass 1, in technique order: the mirror's, or the refraction's.
+PT_CHECK(delta_value_is_the_delta_draws, Fast, Exact) {
+    struct Case {
+        const char* name;
+        Surface surface;
+        float mu;
+    };
+    const Surface glass = makeParams(0.0F, 0.0F, 1.0F);
+    const std::array<Case, 5> cases{{
+        {"smooth glass from outside", glass, 0.7F},
+        {"smooth glass from inside", glass, -0.6F},
+        {"smooth glass past the critical angle", glass, -0.2F},
+        {"smooth coloured metal", makeColoredMetalParams(0.0F, glm::vec3(0.9F, 0.7F, 0.5F)), 0.5F},
+        {"smooth coat over smooth glass", coated(glass, 1.0F, glm::vec3(0.9F), 0.0F, 1.6F, 1.0F), 0.6F},
+    }};
+    bool ok = true;
+    for (const Case& c : cases) {
+        const glm::vec3 wo(std::sqrt(1.0F - (c.mu * c.mu)), 0.0F, c.mu);
+        const pathtracer::scene::BsdfClosure closure = tools::fixtures::closureOf(c.surface, wo);
+        SampledSpectrum mirror(0.0F);
+        SampledSpectrum refract(0.0F);
+        float mirrorOdds = 0.0F;
+        float refractOdds = 0.0F;
+        bool allDelta = true;
+        for (std::size_t t = 0; t < pathtracer::scene::kTechniqueCount; ++t) {
+            if (!(closure.mass[t] > 0.0F)) {
+                continue;
+            }
+            pathtracer::scene::BsdfClosure single = closure;
+            single.mass.fill(0.0F);
+            single.mass[t] = 1.0F;
+            pathtracer::scene::Sampler sampler(0, 0, 0, 1, 1U);
+            pathtracer::scene::Sampler walk(0, 0, 0, 1, 2U);
+            const std::optional<pathtracer::scene::BsdfSample> sample = pathtracer::scene::sampleBsdf(single, sampler, walk);
+            allDelta = allDelta && sample && sample->delta;
+            if (sample) {
+                const bool refracts = sample->type == pathtracer::scene::LobeType::Transmission;
+                (refracts ? refract : mirror) += sample->throughputWeight;
+                (refracts ? refractOdds : mirrorOdds) += closure.mass[t];
+            }
+        }
+        const bool same = mirror == pathtracer::scene::deltaValue(closure, false) && refract == pathtracer::scene::deltaValue(closure, true) &&
+                          mirrorOdds == pathtracer::scene::deltaOdds(closure, false) && refractOdds == pathtracer::scene::deltaOdds(closure, true);
+        if (!allDelta || !same) {
+            std::cerr << "bsdf_validate: FAILED " << c.name << ": "
+                      << (allDelta ? "deltaValue or deltaOdds differs from the draws" : "a lobe is not a delta") << '\n';
+            ok = false;
+        }
+    }
+    finish(ctx, ok, "deltaValue and deltaOdds must be the smooth draws' own weights and masses, summed per side, on an all-delta closure");
+}
+
 PT_CHECK_MAIN("bsdf")

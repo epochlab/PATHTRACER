@@ -19,6 +19,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "pathtracer/scene/rotation.h"
+#include "transport.h"
 
 namespace pathtracer::scene {
 
@@ -33,12 +34,47 @@ bool everyKeyNamesAnInstance(const Overrides& overrides, std::span<const MeshIns
         instanceNames.insert(instance.name);
     }
     for (const auto& entry : overrides) {
-        if (!instanceNames.contains(entry.first)) {
-            std::cerr << caller << ": " << field << " key '" << entry.first << "' matches no glTF node\n";
+        // A map's key, or a set's element: both name a node.
+        const std::string& key = [&]() -> const std::string& {
+            if constexpr (requires { entry.first; }) {
+                return entry.first;
+            } else {
+                return entry;
+            }
+        }();
+        if (!instanceNames.contains(key)) {
+            std::cerr << caller << ": " << field << " key '" << key << "' matches no glTF node\n";
             return false;
         }
     }
     return true;
+}
+
+// Why a material cannot bound a manifold chain, or nullptr: every lobe a delta with untextured bend inputs (Hanika et al. 2015).
+const char* casterRejection(const Material& material) {
+    const auto fixed = [](const MaterialInput<float>& input) { return std::holds_alternative<float>(input); };
+    if (material.geometryThinWalled) {
+        return "is thin-walled, so it bends nothing";
+    }
+    if (!isConstant(material.geometryOpacity, 1.0F)) {
+        return "has geometry_opacity below 1";
+    }
+    if (!isConstant(material.specularRoughness, 0.0F) || !isConstant(material.fuzzWeight, 0.0F) ||
+        !(isConstant(material.coatWeight, 0.0F) || isConstant(material.coatRoughness, 0.0F))) {
+        return "is not smooth: specular_roughness, fuzz_weight and any coat's roughness must be 0";
+    }
+    if (!isConstant(material.baseMetalness, 1.0F) && !isConstant(material.transmissionWeight, 1.0F)) {
+        return "keeps a non-delta base: base_metalness or transmission_weight must be 1";
+    }
+    if (material.geometryNormal.map || material.geometryNormal.height || material.geometryCoatNormal.map ||
+        material.geometryCoatNormal.height) {
+        return "has a normal or bump input";
+    }
+    if (!fixed(material.specularIor) || !fixed(material.specularWeight) || !fixed(material.baseMetalness) ||
+        !fixed(material.transmissionDispersionScale) || !fixed(material.transmissionDispersionAbbeNumber)) {
+        return "has a textured index, specular_weight, base_metalness or dispersion";
+    }
+    return nullptr;
 }
 
 // translate * rotationXyz: the one placement convention shared by the model root and every light.
@@ -234,6 +270,24 @@ bool applySceneMaterials(std::span<MeshInstance> instances, const std::string& m
     for (MeshInstance& instance : instances) {
         const auto it = materialOverrides.find(instance.name);
         instance.material = byPath.at(it == materialOverrides.end() ? materialPath : it->second);
+    }
+    return true;
+}
+
+bool markCasters(std::span<MeshInstance> instances, const std::set<std::string>& casters) {
+    if (!everyKeyNamesAnInstance(casters, instances, "markCasters", "casters")) {
+        return false;
+    }
+    for (const MeshInstance& instance : instances) {
+        if (casters.contains(instance.name)) {
+            if (const char* reason = casterRejection(instance.material)) {
+                std::cerr << "markCasters: casters node '" << instance.name << "' " << reason << '\n';
+                return false;
+            }
+        }
+    }
+    for (MeshInstance& instance : instances) {
+        instance.caster = casters.contains(instance.name);
     }
     return true;
 }

@@ -119,20 +119,4 @@ glm::vec3 spawnOrigin(const ShadingTriangle& tri, float u, float v, const glm::v
     return roundAway(flatPosition + (offset * side), side);
 }
 
-glm::vec3 viewAdaptedNormal(const glm::vec3& normal, const glm::vec3& geoNormal, const glm::vec3& wo) {
-    // On wo's side of the face: a back-face view keeps its normal opposing wo as the face's does, the side a dielectric reads.
-    const float sign = glm::dot(wo, geoNormal) < 0.0F ? -1.0F : 1.0F;
-    const glm::vec3 up = sign * geoNormal;
-    const glm::vec3 shading = sign * normal;
-    const glm::vec3 view = glm::normalize(wo);
-    const float cosView = glm::dot(view, shading);
-    const glm::vec3 mirror = (2.0F * cosView * shading) - view;
-    if (cosView > 0.0F && glm::dot(mirror, up) >= 0.0F) {
-        return normal;
-    }
-    // Keller et al. 2017: the mirror dropped onto the face's horizon and the normal re-bisected, equal to n where the mirror meets it.
-    const glm::vec3 horizon = glm::normalize(mirror - (glm::dot(mirror, up) * up));
-    return sign * glm::normalize(view + horizon);
-}
-
 }  // namespace pathtracer::scene
