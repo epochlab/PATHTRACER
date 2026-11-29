@@ -2600,6 +2600,39 @@ PT_CHECK(guided_roulette_matches_unguided, Slow, Statistical) {
     }
 }
 
+// Inside clear glass every draw weighs the interface's energy times (etaI/etaT)^2: roulette on basic radiance keeps every path.
+PT_CHECK(roulette_reads_basic_radiance, Slow, Statistical) {
+    constexpr int kMaxBounces = 16;
+    const TestScene scene = withSurface(makeSphereScene(0.0F), transmissive);
+    std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
+    if (!accel.has_value()) {
+        finish(ctx, false, "failed to build the Embree glass sphere");
+        return;
+    }
+    const EnvironmentMap env = makeUniformEnvironment();
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    // Radiance and the mean depth paths end at, roulette from bounce 0 against none: equal only if no refracted path is cut short.
+    const auto centre = [&](const PathTraceSettings& settings, std::uint32_t scramble) {
+        const pathtracer::scene::PathTraceResult result = renderPass(scene, env, perReplicate(settings), *accel, pool, true, scramble);
+        return glm::vec3(pathtracer::scene::luminance(Rgb(centreMean(result.beauty))), centreMean(result.bounceHeatmap).x, 0.0F);
+    };
+    const std::array<tools::stats::Welford, 3> rouletted =
+        replicatedChannels(ctx.subSeed("roulette"), [&](std::uint32_t scramble) { return centre(makeSettings(kMaxBounces, 0), scramble); });
+    const std::array<tools::stats::Welford, 3> whole =
+        replicatedChannels(ctx.subSeed("no roulette"), [&](std::uint32_t scramble) { return centre(makeSettings(kMaxBounces, 999), scramble); });
+    ctx.plan(2);
+    const double alpha = ctx.alpha();
+    for (std::size_t lane = 0; lane < 2; ++lane) {
+        const double difference = rouletted[lane].mean() - whole[lane].mean();
+        const tools::stats::Band band = tools::stats::differenceBand(rouletted[lane], whole[lane], alpha);
+        char detail[256];
+        std::snprintf(detail, sizeof(detail), "%s: roulette %.5f - none %.5f = %+.2e vs +/- %.2e", lane == 0 ? "radiance" : "end depth",
+                      rouletted[lane].mean(), whole[lane].mean(), difference, band.halfWidth());
+        std::cout << "integrator_validate: " << detail << '\n';
+        PT_EXPECT(ctx, band.contains(difference), detail);
+    }
+}
+
 // Muller et al. 2017's schedule: the field learns from the budget's first half, then the rest draws from it unchanged.
 PT_CHECK(guide_trains_on_the_first_half_of_the_budget, Slow, Exact) {
     constexpr int kPasses = 8;

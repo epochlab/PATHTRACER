@@ -508,6 +508,8 @@ TraceResult tracePath(const Ray& primaryRay, const glm::mat2x3& dirFootprint, fl
     SampledSpectrum throughput(1.0F);
     // Herholz et al. 2025 eq. 18: BSDF sampling's weight over the drawn one at each guided vertex, so roulette reads its albedo product.
     SampledSpectrum rouletteCorrection(1.0F);
+    // (n_here / n_camera)^2: the inverse of the radiance compression the throughput carries across bulk boundaries (Veach 1997 5.2).
+    float etaScale = 1.0F;
     Ray ray = primaryRay;
     int bounce = 0;
     // The ray cone (Amanatides 1984): width at ray.origin, spread^2 one sample's solid angle; a pinhole's starts at width 0.
@@ -599,8 +601,10 @@ TraceResult tracePath(const Ray& primaryRay, const glm::mat2x3& dirFootprint, fl
         result.denoiseNormal = featureSurvival * normal;
         featurePending = false;
     };
-    // Roulette's continuation odds: the guide-corrected albedo product (Herholz et al. 2025 eq. 18).
-    const auto rouletteOdds = [&] { return std::clamp(maxChannel(throughput * rouletteCorrection), settings.rrMinProb, settings.rrMaxProb); };
+    // Roulette's continuation odds: the guide-corrected albedo product (Herholz et al. 2025 eq. 18) in basic radiance (pbrt-v4 etaScale).
+    const auto rouletteOdds = [&] {
+        return std::clamp(maxChannel(throughput * rouletteCorrection) * etaScale, settings.rrMinProb, settings.rrMaxProb);
+    };
     // Manifold NEE fires at roulette's odds, 1 before its start bounce, and divides by them: unbiased, cost where the path carries most.
     const auto walkOdds = [&] { return bounce < settings.russianRouletteStartBounce ? 1.0F : rouletteOdds(); };
     const auto walkFires = [&](float odds) { return odds >= 1.0F || manifoldSampler.next1D() < odds; };
@@ -1066,6 +1070,8 @@ TraceResult tracePath(const Ray& primaryRay, const glm::mat2x3& dirFootprint, fl
         const glm::vec3 wiWorld = !sample.has_value() ? glm::vec3(0.0F) : sample->passThrough ? ray.dir : frame * sample->wiLocal;
         // The side rule NEE applied: Schussler's microsurface keeps lobes on omega_g's sides, this the flat face's (his Fig. 18 residual).
         const bool crosses = sample.has_value() && (glm::dot(wiWorld, geoNormal) > 0.0F) != woAbove;
+        // The index ratio etaI/etaT the drawn direction bends by: 1 unless it crosses, as through a thin wall.
+        const float bend = crosses ? bendRatio(closure) : 1.0F;
         // A bulk boundary leaves the interior the path is inside, or enters its own; the medium on each side follows.
         const bool bulk = hasInterior(inputs);
         const bool inside = std::any_of(mediumStack.begin(), mediumStack.end(),
@@ -1099,7 +1105,7 @@ TraceResult tracePath(const Ray& primaryRay, const glm::mat2x3& dirFootprint, fl
             segment.wo = woWorld;
             segment.normal = frame[2];
             segment.roughness = sample->type == LobeType::Diffuse ? 1.0F : inputs.specularRoughness;
-            segment.eta = crosses ? 1.0F / bendRatio(closure) : 1.0F;
+            segment.eta = 1.0F / bend;
         }
         if (guided) {
             PathVertex& drawn = graph.vertices[static_cast<std::size_t>(vertex)];
@@ -1234,6 +1240,8 @@ TraceResult tracePath(const Ray& primaryRay, const glm::mat2x3& dirFootprint, fl
             } else {
                 mediumStack.push_back({triangle.instanceIndex, *interior, bulkIndexOf(inputs)});
             }
+            // The (etaI/etaT)^2 the crossing's lobe weighed by, undone for roulette: a change of units, not light lost.
+            etaScale /= bend * bend;
         }
 
         throughput *= weight;
@@ -1260,7 +1268,7 @@ TraceResult tracePath(const Ray& primaryRay, const glm::mat2x3& dirFootprint, fl
         const glm::vec3 incident = glm::normalize(ray.dir);
         const glm::vec3 facing = glm::dot(incident, frame[2]) < 0.0F ? frame[2] : -frame[2];
         const float curvature = glm::dot(incident, shading.normal) < 0.0F ? meanCurvature(triangle) : -meanCurvature(triangle);
-        coneSpread = scatteredSpread(coneSpread, hitWidth, incident, wiWorld, facing, curvature, crosses ? bendRatio(closure) : 1.0F,
+        coneSpread = scatteredSpread(coneSpread, hitWidth, incident, wiWorld, facing, curvature, bend,
                                      sample->delta ? 0.0F : invSamples / sample->pdf);
         coneWidth = hitWidth;
 
