@@ -80,12 +80,12 @@ PolarisedReflectance airyReflectance(const ThinFilm& film, float cosTheta, float
     SampledSpectrum phi23s;
     reflectionPhase(cosFilm, film.ior, substrateIor, substrateKappa, phi23p, phi23s);
     // A perfect conductor (Gulbrandsen's r = 1) reflects all with phase pi, the limit both formulas reach at kappa -> infinity.
-    const SampledSpectrum perfect(__builtin_elementwise_abs(substrateKappa.lanes) == std::numeric_limits<float>::infinity() ? SpectrumLanes(1.0F)
-                                                                                                                         : SpectrumLanes(0.0F));
-    r23p = select(perfect, SampledSpectrum(1.0F), r23p);
-    r23s = select(perfect, SampledSpectrum(1.0F), r23s);
-    phi23p = select(perfect, SampledSpectrum(std::numbers::pi_v<float>), phi23p);
-    phi23s = select(perfect, SampledSpectrum(std::numbers::pi_v<float>), phi23s);
+    const auto perfect = __builtin_elementwise_abs(substrateKappa.lanes) == std::numeric_limits<float>::infinity();
+    const SpectrumLanes pi(std::numbers::pi_v<float>);
+    r23p = SampledSpectrum(perfect ? SpectrumLanes(1.0F) : r23p.lanes);
+    r23s = SampledSpectrum(perfect ? SpectrumLanes(1.0F) : r23s.lanes);
+    phi23p = SampledSpectrum(perfect ? pi : phi23p.lanes);
+    phi23s = SampledSpectrum(perfect ? pi : phi23s.lanes);
     const float opd = 2.0F * film.ior * cosFilm * film.thicknessNm;
     return {airy(r12p[0], 1.0F - r12p[0], r23p, opd, phi23p + phi21p, film.wavelengthNm),
             airy(r12s[0], 1.0F - r12s[0], r23s, opd, phi23s + phi21s, film.wavelengthNm)};

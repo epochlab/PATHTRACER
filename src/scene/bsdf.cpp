@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <cmath>
 
-#include <glm/gtx/component_wise.hpp>
-
 #include "eon.h"
 #include "fuzz.h"
 #include "medium.h"
