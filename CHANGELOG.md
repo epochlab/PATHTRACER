@@ -3,6 +3,19 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Adjoint-driven roulette and splitting rejected
+
+Adjoint-driven Russian roulette and splitting (Vorba and Křivánek 2016) was built on Open PGL's radiance caches and OIDN-denoised
+pixel estimates, measured and reverted. It was unbiased, but less efficient at equal time on all six evidence scenes (0.43-0.97x,
+512x256, 16-256 passes, 4 seeds). Evidence and the patch are in `results/roulette_splitting`.
+
+- Its roulette ends direct-lit paths too early: NEE has already taken the first vertex's direct light, so the continuation expects
+  only the pixel's indirect share. Cornell fell from 1.6 to 1.1 bounces per path, and relMSE rose 1.4-2.1x.
+- Each OIDN update of the pixel estimates costs about 60 ms at 512x256, more than doubling macbeth's 15 ms passes at 16 passes.
+- Splitting is what helps: cloud relMSE 0.82x at 64 spp with it, 1.28x with roulette alone. The roadmap row now names efficiency-aware
+  roulette and splitting (Rath et al. 2022), which sets both factors from learnt variance and cost.
+- Open PGL v0.7.1's image-space guiding buffer allocates its means and sample counts uninitialised; a user must `Reset()` it first.
+
 ## Wavelength SIMD
 
 A path's four wavelengths (Wilkie et al. 2014) are one 128-bit NEON vector: `SampledSpectrum` is a clang `ext_vector_type(4)`, not a
