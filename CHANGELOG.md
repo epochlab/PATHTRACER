@@ -3,6 +3,30 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Manifold next event estimation
+
+Light through smooth glass or water to a small light is found by solving the specular chain directly (Hanika et al. 2015), each
+solution weighted by SMS's unbiased trial count (Zeltner et al. 2020). It runs only through objects a scene lists in its new
+`casters` key, so a scene that lists none renders bit-identical to main (35 scene and AOV pairs) at unchanged speed (1.006x,
+interval [0.999, 1.013], unresolved). On the new choppy ocean it has 0.32-0.55x main's relMSE at equal samples, but costs 2.9-3.5x
+per pass, so it is 0.62-0.88x as efficient at equal time; 4096-pass references from both agree (0.99985, -0.20 standard errors).
+Evidence in `results/manifold_nee_production`.
+
+- feat: scene key `casters`, a list of node names; load refuses an unknown name or a caster that is not smooth, all-delta and
+  untextured in its index, weight, metalness and dispersion.
+- feat: walks fire at Russian roulette's odds and divide by them, and their MIS reads the guided continuation density, so path
+  guiding and roulette stay unbiased with them. Walks seeded by the guide were dropped: its MIS-weighted training unlearns light the
+  walk covers.
+- feat: Newton keeps SMS's step scale across iterations (doubled on a success, halved on a failure): 1.94x faster than halving from a
+  full step each iteration, at 0.94-0.97x the noise.
+- perf: on the ocean the walk is 63% of busy time: 33.5% in the trials that count solutions, 27% finding a first one, 88% of it
+  tracing chains. The count is the number of reachable solutions whatever the seeds, so a choppier surface costs more.
+- scene: `ocean.json` marks its water; `fluid.json` is water (n_d 1.333, Abbe 55.8). Its dispersion commits each caustic path to one
+  wavelength, 13x the colour noise under the water of a non-dispersive twin; kept, as water disperses. Cornell's glass sphere gains
+  nothing (relMSE 0.99-1.01x at 1.3-2.2x per pass) and stays unmarked.
+- test: walk-against-path-tracer agreement on seven caster scenes (guided, roulette from bounce 0, dispersive, mirror, sun), an
+  environment furnace through water, caster validation, and `deltaValue`/`deltaOdds` against the delta draws.
+
 ## Adjoint-driven roulette and splitting rejected
 
 Adjoint-driven Russian roulette and splitting (Vorba and Křivánek 2016) was built on Open PGL's radiance caches and OIDN-denoised
