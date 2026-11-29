@@ -320,9 +320,10 @@ bool HeadlessRenderer::applyPose(const Request& request, std::string& error) {
     if (!geometry) {
         return false;
     }
-    // Same glTF and light count, so instances align one to one: the bound materials carry over rather than reloading every texture.
+    // Same glTF and light count, so instances align one to one: bound materials and caster marks carry over rather than reloading.
     for (std::size_t i = 0; i < geometry->model.instances.size(); ++i) {
         geometry->model.instances[i].material = std::move(geometry_.model.instances[i].material);
+        geometry->model.instances[i].caster = geometry_.model.instances[i].caster;
     }
     geometry_ = std::move(*geometry);
     builtRootRotationDegrees_ = rootRotation;

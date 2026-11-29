@@ -3,6 +3,13 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Pose overrides keep manifold casters
+
+A headless render that changed the root or a light's rotation rebuilt the scene and carried each instance's bound material across,
+but not its caster mark, so manifold next event estimation stopped for the rest of that renderer's life and returning to the authored
+pose no longer reproduced its image. The rebuild now carries the mark too. Cornell's glass sphere is now a caster, so
+`api.pose_override_matches_the_scene_authored_in_that_pose` and the Python pose round trip run on a scene with casters.
+
 ## Roulette on basic radiance
 
 Russian roulette now reads basic radiance. A camera path crossing into a medium of index n carries radiance compressed by
