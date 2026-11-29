@@ -3,6 +3,23 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Roulette on basic radiance
+
+Russian roulette now reads basic radiance. A camera path crossing into a medium of index n carries radiance compressed by
+(n_from/n_to)^2 (Veach 1997 sec. 5.2), and the albedo rule read that throughput: inside N-BK7 its odds fell to about 0.43 of the light
+the path carries. Each bulk crossing now divides a path's eta scale by the square of the index ratio its lobe bent by, and roulette's
+odds multiply by it, as pbrt-v4's `etaScale` and Mitsuba 3 do. Manifold NEE's firing odds read the same rule and follow. Evidence in
+`results/roulette_eta`.
+
+- Unbiased. Paths that cross no bulk boundary are untouched: macbeth, stump and cloud are bit-identical to main over 12 renders each.
+- With roulette from bounce 3, few paths are still inside the glass or water when it acts. Cornell's glass sphere and the ocean's water
+  show no resolved change in noise (relMSE 0.90-1.19x, every seed set straddling 1). Pass time is unchanged on cornell and 1% lower on
+  ocean (20 paired rounds).
+- `integrator.roulette_reads_basic_radiance` holds roulette from bounce 0 inside a clear glass sphere to the depth paths reach with no
+  roulette. Without the fix they end at mean depth 0.91 against 2.00.
+- `scenes/cornell_research.json` and `scenes/cornell_sss.json` are removed. `api.open_takes_the_named_preset` checks the research
+  preset on `scenes/cloud.json`, which authors its own camera.
+
 ## Efficiency-aware roulette and splitting rejected
 
 Efficiency-aware Russian roulette and splitting (Rath et al. 2022) was built, measured and reverted. Each vertex's factor was

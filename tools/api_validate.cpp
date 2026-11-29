@@ -947,17 +947,17 @@ PT_CHECK(open_takes_the_named_preset, Fast, Exact) {
     PT_EXPECT(ctx, proxy && renderer && renderer->defaultWidth() == proxy->render.width &&
                        renderer->defaultHeight() == proxy->render.height && renderer->defaultSamples() == proxy->pathTracer.samplesPerPixel,
               "open(proxy) did not take the proxy preset's size and samples: " + error);
-    // The preset supplies lens and lattice, the scene its pose: both must reach the default camera.
+    // The preset supplies lens and lattice, the scene its pose (cloud authors a camera): both must reach the default camera.
     const std::optional<pathtracer::config::SceneConfig> scene =
-        pathtracer::config::loadSceneConfig((std::filesystem::path(ASSET_ROOT_DIR) / "scenes" / "cornell_research.json").string(), ASSET_ROOT_DIR);
-    const auto research = pathtracer::api::HeadlessRenderer::open(ASSET_ROOT_DIR, "scenes/cornell_research.json", "research", error);
+        pathtracer::config::loadSceneConfig((std::filesystem::path(ASSET_ROOT_DIR) / "scenes" / "cloud.json").string(), ASSET_ROOT_DIR);
+    const auto research = pathtracer::api::HeadlessRenderer::open(ASSET_ROOT_DIR, "scenes/cloud.json", "research", error);
     PT_EXPECT(ctx, scene && scene->camera && research &&
                        research->defaultCamera().pixelLattice() == pathtracer::gfx::PixelLattice::Hexagonal &&
                        research->defaultCamera().lens().projection == pathtracer::scene::LensProjection::Omnidirectional &&
                        research->defaultCamera().position() == scene->camera->position &&
                        research->defaultCamera().rotationDegrees() == scene->camera->rotation &&
                        research->defaultCamera().farClip() == scene->camera->farClip,
-              "open(research) on cornell_research.json did not take the preset's sensor and the scene's pose: " + error);
+              "open(research) on cloud.json did not take the preset's sensor and the scene's pose: " + error);
     error.clear();
     const auto missing =
         pathtracer::api::HeadlessRenderer::open(ASSET_ROOT_DIR, "scenes/cornell.json", "engine_api_no_such_preset", error);
