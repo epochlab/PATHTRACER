@@ -3,6 +3,24 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Efficiency-aware roulette and splitting rejected
+
+Efficiency-aware Russian roulette and splitting (Rath et al. 2022) was built, measured and reverted. Each vertex's factor was
+f sqrt(w^2 E[L^2]/c) for roulette and f sqrt(w^2 Var[L]/c) for splitting, learnt in Rath's octree. The pixel weights came from the
+adaptive sampler's error metric at an OIDN-denoised estimate. It was unbiased, and the albedo rule's renders stayed bit-identical where
+nothing was learnt. It was less efficient at equal time on every scene: 0.60-0.97x on cornell, cloud, stump and macbeth (512x256, 64
+passes, 2 seeds). Evidence and the patch are in `results/efficiency_splitting`.
+
+- The learnt roulette costs more error than it saves time. Alone it took cloud to relMSE 1.89x at 0.60x time and cornell to 1.15x at
+  0.97x. Its derivation assumes independent samples; the renderer's scrambled Sobol samples stratify the first bounces, and ending
+  them at random loses more than that variance model predicts. ADRRS failed the same way.
+- Splitting is worth less than more camera samples: alone it gave cornell relMSE 0.43x at 3.8x time. Rays undercount a split's cost
+  (shading, guide lookups, NEE), and copies are stratified only among themselves.
+- Each learning update (learn, split, OIDN denoise) costs 25-40 ms at 512x256. Deciding only from bounce 3 removes most of the roulette
+  loss but not that cost (cornell 0.92x, cloud 0.78x, stump 0.88x).
+- The roadmap row is now the albedo rule's own fix: its throughput keeps refraction's 1/eta^2 radiance factor, which pbrt-v4 and
+  Mitsuba 3 divide out, so paths inside glass end early.
+
 ## Manifold next event estimation
 
 Light through smooth glass or water to a small light is found by solving the specular chain directly (Hanika et al. 2015), each
