@@ -61,7 +61,7 @@ inline pathtracer::scene::SampledSpectrum lanesOf(const pathtracer::scene::Rgb& 
 }
 
 // lanesOf's inverse: the three channel lanes as a vec3, for the oracles written per channel.
-inline glm::vec3 channels(const pathtracer::scene::SampledSpectrum& s) { return glm::vec3(s.lanes); }
+inline glm::vec3 channels(const pathtracer::scene::SampledSpectrum& s) { return glm::vec3(s[0], s[1], s[2]); }
 
 // Authored inputs with every colour mapped by lanesOf: the BSDF checks test the closure's math, colour_validate the upsampling.
 inline pathtracer::scene::OpenPbrInputs<pathtracer::scene::Spectral> laneInputs(
@@ -150,7 +150,7 @@ inline double referenceLo(const pathtracer::scene::OpenPbrInputs<pathtracer::sce
     glm::dvec4 accum(0.0);
     pathtracer::scene::Sampler walk(0, 0, 0, 1, rng());
     for (int i = 0; i < sampleCount; ++i) {
-        accum += glm::dvec4((evaluateBsdf(inputs, wo, sampleUniformHemisphere(rng), walk)).lanes);
+        accum += glm::dvec4(toGlm(evaluateBsdf(inputs, wo, sampleUniformHemisphere(rng), walk)));
     }
     return 2.0 * std::numbers::pi * std::max({accum.x, accum.y, accum.z, accum.w}) / static_cast<double>(sampleCount);
 }

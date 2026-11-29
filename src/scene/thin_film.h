@@ -11,7 +11,7 @@ namespace pathtracer::scene {
 struct ThinFilm {
     float thicknessNm;
     float ior;
-    glm::vec4 wavelengthNm;
+    SampledSpectrum wavelengthNm;
 };
 
 // Reflectance through the film at outer cosine cosTheta onto a substrate of complex index (eta, kappa), per lane.

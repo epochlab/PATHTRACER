@@ -323,13 +323,7 @@ pgl_vec3f toPgl(const Rgb& c) {
 
 // a / b per lane, 0 where b is: a lane the path no longer carries, as after a hero-lane commit.
 SampledSpectrum laneRatio(const SampledSpectrum& a, const SampledSpectrum& b) {
-    SampledSpectrum ratio(0.0F);
-    for (int lane = 0; lane < kSpectrumSamples; ++lane) {
-        if (b[lane] > 0.0F) {
-            ratio[lane] = a[lane] / b[lane];
-        }
-    }
-    return ratio;
+    return select(positive(b), a / b, SampledSpectrum(0.0F));
 }
 
 // A light hit's MIS weight against NEE from its parent: per walk order where the guide drew the continuation, else its one density.
@@ -920,10 +914,10 @@ TraceResult tracePath(const Ray& primaryRay, const glm::mat2x3& dirFootprint, fl
                 if (featurePending) {
                     const float feature = featureWeight[lane] * sum / throughput[lane];
                     featureWeight = SampledSpectrum(0.0F);
-                    featureWeight[lane] = feature;
+                    featureWeight.lanes[lane] = feature;
                 }
                 throughput = SampledSpectrum(0.0F);
-                throughput[lane] = sum;
+                throughput.lanes[lane] = sum;
                 heroLane = lane;
                 heroNm = lambda.nm[lane];
             }

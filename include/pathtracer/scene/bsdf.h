@@ -76,7 +76,7 @@ struct FilmLayer {
     float ior;             // thin_film_ior
     float coatWeight;      // the medium on the film's ambient side is a statistical mix of the ambient and the coat
     float coatIor;
-    glm::vec4 wavelengthNm;  // the path's lanes, at which the film interferes
+    SampledSpectrum wavelengthNm;  // the path's lanes, at which the film interferes
     // A measured metal's complex index over the ambient's at the lanes; unmeasured, Gulbrandsen's estimate from its colours stands.
     bool measuredConductor = false;
     SampledSpectrum conductorEta;
@@ -225,7 +225,7 @@ struct BsdfClosure {
 };
 
 // Inputs at the lanes' wavelengths, wo, the lane dispersion committed to, the coat frame and the ambient index build it. No draws.
-[[nodiscard]] BsdfClosure makeBsdfClosure(const OpenPbrInputs<Spectral>& inputs, const glm::vec3& woLocal, const glm::vec4& wavelengthNm,
+[[nodiscard]] BsdfClosure makeBsdfClosure(const OpenPbrInputs<Spectral>& inputs, const glm::vec3& woLocal, const SampledSpectrum& wavelengthNm,
                                           std::optional<int> heroLane = std::nullopt,
                                           const glm::vec3& coatNormalLocal = glm::vec3(0.0F, 0.0F, 1.0F),
                                           const glm::vec3& coatTangentLocal = glm::vec3(1.0F, 0.0F, 0.0F), float ambientIor = 1.0F);
@@ -262,7 +262,7 @@ struct NormalMappedBsdf {
     float lambdaT = 0.0F;
     // What the walk builds each later facet vertex from, at the direction the wall returns it along; set where perturbed.
     std::optional<OpenPbrInputs<Spectral>> inputs;
-    glm::vec4 wavelengthNm{0.0F};
+    SampledSpectrum wavelengthNm{0.0F};
     std::optional<int> heroLane;
     glm::vec3 coatNormal;
     glm::vec3 coatTangent;
@@ -278,7 +278,7 @@ struct WalkVertex {
 
 // The closure at wo with geometricLocal, the interpolated normal in the perturbed frame, where a normal or bump input bends it.
 [[nodiscard]] NormalMappedBsdf makeNormalMappedBsdf(const OpenPbrInputs<Spectral>& inputs, const glm::vec3& woLocal,
-                                                    std::optional<glm::vec3> geometricLocal, const glm::vec4& wavelengthNm,
+                                                    std::optional<glm::vec3> geometricLocal, const SampledSpectrum& wavelengthNm,
                                                     std::optional<int> heroLane,
                                                     const glm::vec3& coatNormalLocal, const glm::vec3& coatTangentLocal,
                                                     float ambientIor = 1.0F);

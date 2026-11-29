@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cfloat>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -40,7 +42,7 @@ constexpr std::size_t kPatchCount = 24;
 // Wavelengths on the 1 nm grid, where a tabulated spectrum is its double sample rounded once to float.
 pathtracer::scene::SampledWavelengths gridWavelengths(const glm::vec4& nm) {
     pathtracer::scene::SampledWavelengths lambda = pathtracer::scene::sampleWavelengths(0.5F);
-    lambda.nm = nm;
+    lambda.nm = pathtracer::scene::SampledSpectrum(nm);
     return lambda;
 }
 
@@ -414,6 +416,56 @@ glm::dvec3 sigmoidToScene(const pathtracer::scene::RgbSigmoid& sigmoid) {
         reflectance[static_cast<std::size_t>(i)] = sigmoid(static_cast<float>(cie::wavelengthNm(i)));
     }
     return cie::reflectanceToScene(reflectance);
+}
+
+// Equal bits, or both NaN: the vector op and glm's per-lane op it replaced round identically.
+bool sameFloat(float a, float b) { return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b) || (std::isnan(a) && std::isnan(b)); }
+
+// SampledSpectrum's vector ops against glm::vec4's per-lane ones over signed zeros, a subnormal, infinities and NaN, bit for bit.
+PT_CHECK(spectrum_lanes_match_glm_lane_ops, Fast, Exact) {
+    namespace scene = pathtracer::scene;
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    const std::array<float, 8> values{0.0F, -0.0F, 1.0F, -2.5F, 3.0e-39F, kInf, -kInf, std::numeric_limits<float>::quiet_NaN()};
+    const auto lanes = [&](int offset) {
+        return glm::vec4(values[offset % 8], values[(offset + 1) % 8], values[(offset + 3) % 8], values[(offset + 6) % 8]);
+    };
+    const auto sigmoid = [](const glm::vec4& x) { return 0.5F + (0.5F * glm::sign(x) * glm::inversesqrt(1.0F + (1.0F / (x * x)))); };
+    int mismatches = 0;
+    std::string first;
+    const auto expect = [&](const char* op, const scene::SampledSpectrum& got, const glm::vec4& want) {
+        for (int j = 0; j < scene::kSpectrumSamples; ++j) {
+            if (!sameFloat(got[j], want[j])) {
+                first = first.empty() ? std::string(op) + " lane " + std::to_string(j) : first;
+                ++mismatches;
+            }
+        }
+    };
+    for (int i = 0; i < 8; ++i) {
+        for (int k = 0; k < 8; ++k) {
+            const glm::vec4 a = lanes(i);
+            const glm::vec4 b = lanes(k);
+            const scene::SampledSpectrum sa(a);
+            const scene::SampledSpectrum sb(b);
+            expect("+", sa + sb, a + b);
+            expect("-", sa - sb, a - b);
+            expect("*", sa * sb, a * b);
+            expect("/", sa / sb, a / b);
+            expect("sqrt", sqrt(sa), glm::sqrt(a));
+            expect("max", max(sa, sb), glm::max(a, b));
+            expect("clamp", clamp(sa, 0.0F, 1.0F), glm::clamp(a, 0.0F, 1.0F));
+            expect("mix", mix(sa, sb, 0.3F), glm::mix(a, b, 0.3F));
+            expect("sigmoid", scene::RgbSigmoid{glm::vec3(0.0F, 0.0F, a.x)}(scene::sampleWavelengths(0.5F)),
+                   sigmoid(glm::vec4(a.x)));
+            glm::vec4 chosen;
+            for (int j = 0; j < scene::kSpectrumSamples; ++j) {
+                chosen[j] = a[j] > 0.0F ? a[j] : b[j];
+            }
+            expect("select", select(positive(sa), sa, sb), chosen);
+            mismatches += (sa == sb) == (a == b) ? 0 : 1;
+        }
+    }
+    ctx.plan(1);
+    PT_EXPECT(ctx, mismatches == 0, std::to_string(mismatches) + " lanes differ, first " + first);
 }
 
 // Measured ColorChecker reflectances' scene RGB under D65 round-trip through the table within a tenth of a JND.

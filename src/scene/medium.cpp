@@ -20,12 +20,7 @@ HomogeneousMedium subsurfaceMedium(const OpenPbrInputs<Spectral>& inputs) {
     }
     const SampledSpectrum open = subsurfaceGate(inputs);
     // A gated lane takes the glossy-diffuse lobe and never enters, so its coefficients stay 0.
-    SampledSpectrum extinction(0.0F);
-    for (int c = 0; c < kSpectrumSamples; ++c) {
-        if (open[c] > 0.0F) {
-            extinction[c] = 1.0F / (inputs.subsurfaceRadius * inputs.subsurfaceRadiusScale[c]);
-        }
-    }
+    const SampledSpectrum extinction = select(open, 1.0F / (inputs.subsurfaceRadius * inputs.subsurfaceRadiusScale), SampledSpectrum(0.0F));
     const SampledSpectrum albedo = singleScatterAlbedo(inputs.subsurfaceColor, g);
     return {(1.0F - albedo) * extinction, albedo * extinction, g};
 }
@@ -44,24 +39,18 @@ HomogeneousMedium transmissionMedium(const OpenPbrInputs<Spectral>& inputs) {
 }  // namespace
 
 SampledSpectrum transmittance(const HomogeneousMedium& medium, float distance) {
-    const SampledSpectrum extinction = medium.absorption + medium.scattering;
-    SampledSpectrum result(1.0F);
-    for (int c = 0; c < kSpectrumSamples; ++c) {
-        if (extinction[c] > 0.0F && distance > 0.0F) {
-            result[c] = std::exp(-extinction[c] * distance);
-        }
+    if (!(distance > 0.0F)) {
+        return SampledSpectrum(1.0F);
     }
-    return result;
+    const SampledSpectrum extinction = medium.absorption + medium.scattering;
+    return select(positive(extinction), exp(-extinction * distance), SampledSpectrum(1.0F));
 }
 
 SampledSpectrum subsurfaceGate(const OpenPbrInputs<Spectral>& inputs) {
     // An MFP whose reciprocal overflows float is no more representable as a medium than zero is: both take the limit.
     const SampledSpectrum extinction = 1.0F / (inputs.subsurfaceRadius * inputs.subsurfaceRadiusScale);
-    SampledSpectrum open(0.0F);
-    for (int c = 0; c < kSpectrumSamples; ++c) {
-        open[c] = std::isfinite(extinction[c]) ? 1.0F : 0.0F;
-    }
-    return open;
+    const auto finite = __builtin_elementwise_abs(extinction.lanes) < std::numeric_limits<float>::infinity();
+    return SampledSpectrum(finite ? SpectrumLanes(1.0F) : SpectrumLanes(0.0F));
 }
 
 SampledSpectrum singleScatterAlbedo(const SampledSpectrum& multipleScatter, float anisotropy) {
@@ -89,11 +78,7 @@ HomogeneousMedium interiorMedium(const OpenPbrInputs<Spectral>& inputs) {
         add(transmissionMedium(inputs), transmission / total);
     }
     if (!isBlack(subsurface)) {
-        SampledSpectrum share(0.0F);
-        for (int c = 0; c < kSpectrumSamples; ++c) {
-            share[c] = subsurface[c] > 0.0F ? subsurface[c] / total[c] : 0.0F;
-        }
-        add(subsurfaceMedium(inputs), share);
+        add(subsurfaceMedium(inputs), select(positive(subsurface), subsurface / total, SampledSpectrum(0.0F)));
     }
     // A phase mixture's mean cosine is its scattering-weighted mean of g: the blend's HG keeps that first moment exactly.
     const float scattering = channelSum(blend.scattering);
@@ -103,12 +88,7 @@ HomogeneousMedium interiorMedium(const OpenPbrInputs<Spectral>& inputs) {
 
 SampledSpectrum channelOdds(const HomogeneousMedium& medium, const SampledSpectrum& throughput) {
     const SampledSpectrum extinction = medium.absorption + medium.scattering;
-    SampledSpectrum drive(0.0F);
-    for (int c = 0; c < kSpectrumSamples; ++c) {
-        if (extinction[c] > 0.0F) {
-            drive[c] = throughput[c] * medium.scattering[c] / extinction[c];
-        }
-    }
+    const SampledSpectrum drive = select(positive(extinction), throughput * medium.scattering / extinction, SampledSpectrum(0.0F));
     const float total = channelSum(drive);
     return total > 0.0F ? drive / total : SampledSpectrum(1.0F / kSpectrumSamples);
 }

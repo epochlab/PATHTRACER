@@ -500,7 +500,7 @@ PT_CHECK(fresnel_average_matches_reference, Fast, Exact) {
 // The thin film: Adobe's per-wavelength Airy reflectance against filmReflectance's closed form, lane by lane at the pinned wavelengths.
 PT_CHECK(thin_film_matches_reference, Fast, Exact) {
     ctx.plan(1);
-    const glm::vec4 lambdaNm = tools::fixtures::pinnedWavelengths().nm;
+    const scene::SampledSpectrum lambdaNm = tools::fixtures::pinnedWavelengths().nm;
     const glm::vec3 metalF0(0.9F, 0.6F, 0.3F);
     const glm::vec3 metalTint(0.95F, 0.9F, 0.8F);
     const scene::SampledSpectrum f0 = tools::fixtures::lanesOf(scene::Rgb(metalF0));
