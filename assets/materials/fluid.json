@@ -1,0 +1,9 @@
+{
+    "specular_roughness": 0.0,
+    "specular_ior": 1.333,
+    "transmission_weight": 1.0,
+    "transmission_color": [1.0, 1.0, 1.0],
+    "transmission_depth": 0.0,
+    "transmission_dispersion_scale": 1.0,
+    "transmission_dispersion_abbe_number": 55.8
+}

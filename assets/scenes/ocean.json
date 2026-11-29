@@ -1,0 +1,27 @@
+{
+    "model": {
+        "gltfPath": "geometry/ocean/ocean_v001.gltf",
+        "position": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0]
+    },
+    "environment": {
+        "hdriPath": "textures/republiqueHDR_2k.exr",
+        "lightEnabled": false,
+        "lux": 405.6
+    },
+    "materialPath": "materials/clay.json",
+    "materialOverrides": {
+        "ocean": "materials/fluid.json"
+    },
+    "casters": ["ocean"],
+    "lights": [
+        {
+            "type": "sphere",
+            "position": [0.0, 0.45, 0.0],
+            "rotation": [0.0, 0.0, 0.0],
+            "radius": 0.01,
+            "kelvin": 4000,
+            "lumens": 880.3
+        }
+    ]
+}
