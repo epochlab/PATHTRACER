@@ -3,6 +3,48 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Performance monitor
+
+A live performance monitor shows where a frame's time goes: by feature, by object and material, and per pixel. Open it from
+**View > Performance Monitor**. The terminal now prints errors only. Evidence is in `results/performance_monitor`.
+
+- feat: **sampling profiler** (`debug/profiler`).
+  - Each pool worker holds a cache-line-aligned tag: up to four nested zones (Path rays, Light sampling, Manifold NEE > trials, ...)
+    and the instance it is working for.
+  - A sampler thread reads every tag at exponentially spaced instants during the trace dispatch, so it never falls into step with
+    the work.
+  - Each reading counts for the time since the one before. A sampler starved while every core is busy wakes late chiefly then, so
+    counting readings equally over-weighted idle stretches: a timed synthetic split failed 1 run in 6 under load, now 0 in 16, and
+    idle fell from 6.8% to 5.2% of cornell's frame and from 14.7% to 12.2% of cloud's.
+  - `FrameProfile` pools a frame's passes into a call tree with one standard error per row. Trace setup, guide training, accumulate,
+    adaptive retire, over-range, publish and the unaccounted rest are timed exactly.
+  - The chunk loop and `tracePath` are compiled twice, so with the monitor closed no zone code runs. Pass time against main was
+    0.995-1.005 on cornell, macbeth, stump, cloud and 2AFC, none resolved, and images were bit-identical.
+  - Open, at 1000 samples/s, cornell reads 1.000 (not resolved) and macbeth 1.011. The sampler achieves about 470-560 readings/s,
+    as macOS wakes a sleeping thread late; the header shows the achieved rate.
+  - Zone ratios agree with macOS `sample`'s inclusive counts within 1.5-7%.
+- feat: **monitor window** (`debug/perf_monitor_window`).
+  - A separate macOS window with its own ImGui context: Start/Stop, and Reset, which restarts the render.
+  - Features is the call tree, Objects groups time by material and object, and Viewer holds the render thread's stages, frame
+    percentiles and their reconciliation. System holds the build, host, scene and render settings, and memory.
+  - A new **View** menu holds **Toggle HUD** and **Performance Monitor**.
+- feat: **Pixel Cost AOV**, after Sample Count: the wall microseconds a worker spent on each texel, its mean time per sample times
+  the samples it took, so adaptive stops show. Wall time, so an interrupted worker or an efficiency core reads dearer. Its display is log time over the frame's range in the Turbo colormap.
+  - Its clock reads run only when it is shown or requested, costing 0.4-2.2% then.
+  - `PT_ABI_VERSION` is now 14, since Denoised's id moves.
+- feat: profile key `performanceMonitor.samplesPerSecond` (1000).
+- refactor: `-stats` and the terminal dashboard (`perf_dashboard`) are removed; the startup spec block is the System tab.
+  - Adaptive retire is timed apart from accumulate. `-bench` gains `pass_retire_ms` and `monitor_ms`.
+- test: zone nesting and restore, including a throw; sampled shares against a timed synthetic workload's own split; frame sums,
+  restarts and skips; bit-identical images with sampling on; Pixel Cost's lane, cost bound and display; the profile key.
+- Findings at the beauty preset (`results/performance_monitor/README.md`):
+  - Every shipped scene stops at the 64-sample cap.
+  - Cornell's frame is path guiding 19.1%, manifold NEE 14.3%, BSDF evaluation 13.9% and light sampling 12.3%.
+  - Cloud's is 43.6% shadow-ray volume transmittance and 12.2% idle cores.
+  - Sample setup is 29-40% of macbeth and 2AFC.
+  - For the fastest finished frame, two options hold time and noise everywhere: roulette from bounce 4 (cornell 0.958, noise 0.94x)
+    and cornell's sphere without its caster (0.694, noise unchanged). Neither is applied here.
+
 ## Pose overrides keep manifold casters
 
 A headless render that changed the root or a light's rotation rebuilt the scene and carried each instance's bound material across,

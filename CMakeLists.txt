@@ -171,8 +171,9 @@ add_library(pathtracer_core STATIC
     src/debug/histogram_curve.cpp
     src/debug/host_info.cpp
     src/debug/memory_tracker.cpp
-    src/debug/perf_dashboard.cpp
     src/debug/power_spectrum.cpp
+    src/debug/frame_profile.cpp
+    src/debug/profiler.cpp
     src/gfx/display_optics.cpp
     src/gfx/hdr_image.cpp
     src/gfx/ocio_cpu_transform.cpp
@@ -250,9 +251,11 @@ add_executable(pathtracer
     src/main.cpp
     src/platform/window.cpp
     src/platform/display_link.mm
+    src/platform/window_menu.mm
     src/scene/debug_camera_controller.cpp
     src/debug/gpu_timer.cpp
     src/debug/hud_overlay.cpp
+    src/debug/perf_monitor_window.cpp
     src/debug/system_info.cpp
     src/debug/spec_report.cpp
     $<TARGET_OBJECTS:vendored_imgui>)
@@ -261,7 +264,7 @@ target_compile_definitions(pathtracer PRIVATE ASSET_ROOT_DIR="${CMAKE_SOURCE_DIR
 # IPO is a free codegen speedup for the path tracer's hot loop (ray traversal, BSDF eval), no behaviour or quality change.
 pathtracer_target_defaults(pathtracer NATIVE IPO TIDY)
 target_link_libraries(pathtracer PRIVATE pathtracer_gl "-framework AppKit" "-framework QuartzCore")
-set_source_files_properties(src/platform/display_link.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+set_source_files_properties(src/platform/display_link.mm src/platform/window_menu.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 
 # Offline generator for display_dither_mask.inc: it produces a committed artifact rather than checking one, so it stays out of ctest.
 add_executable(bluenoise_mask tools/bluenoise_mask.cpp)

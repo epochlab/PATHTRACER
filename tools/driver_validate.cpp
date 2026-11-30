@@ -8,12 +8,14 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -23,6 +25,8 @@
 #include "fixtures.h"
 #include "stats.h"
 #include "pathtracer/debug/aov_filters.h"
+#include "pathtracer/debug/frame_profile.h"
+#include "pathtracer/debug/profiler.h"
 #include "pathtracer/scene/camera.h"
 #include "pathtracer/scene/embree_accel.h"
 #include "pathtracer/scene/environment_map.h"
@@ -1367,6 +1371,317 @@ PT_CHECK(offline_publishes_once_adaptive_stops_every_texel, Slow, Exact) {
     std::snprintf(detail, sizeof(detail), "published %d passes with %zu active, against a first checkpoint of %d",
                   published == nullptr ? -1 : published->samples, published == nullptr ? 0 : published->activeTexels, kAdaptiveMinSamples);
     PT_EXPECT(ctx, published != nullptr && published->samples == kAdaptiveMinSamples && published->activeTexels == 0, detail);
+}
+
+// --- Profiler ----------------------------------------------------------------------------------------------------
+
+namespace {
+
+using pathtracer::debug::ProfileTag;
+using pathtracer::debug::Zone;
+
+std::uint32_t tagPath(const ProfileTag& tag) {
+    return static_cast<std::uint32_t>(tag.word.load() & pathtracer::debug::kPathMask);
+}
+
+std::uint32_t tagOwner(const ProfileTag& tag) {
+    return static_cast<std::uint32_t>((tag.word.load() & pathtracer::debug::kOwnerMask) >> pathtracer::debug::kOwnerShift);
+}
+
+constexpr std::uint32_t pathOf(std::initializer_list<Zone> zones) {
+    std::uint32_t path = 0;
+    for (const Zone zone : zones) {
+        path = (path << 8U) | static_cast<std::uint32_t>(zone);
+    }
+    return path;
+}
+
+// The first row named `name` in a depth-first walk, or nullptr.
+const pathtracer::debug::ProfileRow* findRow(const pathtracer::debug::ProfileRow& row, std::string_view name) {
+    if (row.name == name) {
+        return &row;
+    }
+    for (const pathtracer::debug::ProfileRow& child : row.children) {
+        if (const pathtracer::debug::ProfileRow* found = findRow(child, name)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+// A zone pushes onto its caller's path and pops on any exit, a throw included; an owner set inside a zone outlives it.
+PT_CHECK(profile_scope_nests_and_restores, Fast, Exact) {
+    using pathtracer::debug::kFirstInstanceOwner;
+    ctx.plan(8);
+    ProfileTag tag;
+    pathtracer::debug::enterChunk(&tag);
+    PT_EXPECT(ctx, (tag.word.load() & pathtracer::debug::kBusyBit) != 0 && tagPath(tag) == 0 && tagOwner(tag) == pathtracer::debug::kCameraOwner,
+              "a chunk must start busy, at the empty path, owned by the camera");
+    {
+        const pathtracer::debug::ProfileScope outer(&tag, Zone::ManifoldNee);
+        {
+            const pathtracer::debug::ProfileScope inner(&tag, Zone::ShadowRays);
+            pathtracer::debug::setOwner(&tag, kFirstInstanceOwner + 3);
+            PT_EXPECT(ctx, tagPath(tag) == pathOf({Zone::ManifoldNee, Zone::ShadowRays}), "a nested zone must extend its caller's path");
+        }
+        PT_EXPECT(ctx, tagPath(tag) == pathOf({Zone::ManifoldNee}) && tagOwner(tag) == kFirstInstanceOwner + 3,
+                  "leaving a zone must restore the path and keep the owner set inside it");
+        const std::uint32_t inside = pathtracer::debug::profiled(&tag, Zone::PathRays, [&] { return tagPath(tag); });
+        PT_EXPECT(ctx, inside == pathOf({Zone::ManifoldNee, Zone::PathRays}) && tagPath(tag) == pathOf({Zone::ManifoldNee}),
+                  "profiled must run inside its zone and restore on return");
+        {
+            const pathtracer::debug::ProfileScope a(&tag, Zone::ManifoldChainLight);
+            const pathtracer::debug::ProfileScope b(&tag, Zone::ShadowRays);
+            const pathtracer::debug::ProfileScope c(&tag, Zone::VolumeTransmittance);
+            PT_EXPECT(ctx,
+                      tagPath(tag) == pathOf({Zone::ManifoldNee, Zone::ManifoldChainLight, Zone::ShadowRays, Zone::VolumeTransmittance}),
+                      "four zones must nest, the depth the manifold's shadow rays through media reach");
+        }
+        try {
+            const pathtracer::debug::ProfileScope thrown(&tag, Zone::BsdfSampling);
+            throw std::runtime_error("unwind");
+        } catch (const std::runtime_error&) {
+            PT_EXPECT(ctx, tagPath(tag) == pathOf({Zone::ManifoldNee}), "a throw out of a zone must restore its caller's path");
+        }
+        {
+            const pathtracer::debug::ProfileOwnerScope volume(&tag, pathtracer::debug::kVolumeOwner);
+            PT_EXPECT(ctx, tagOwner(tag) == pathtracer::debug::kVolumeOwner, "an owner scope must take the worker over");
+        }
+    }
+    pathtracer::debug::leaveChunk(&tag);
+    PT_EXPECT(ctx, tag.word.load() == 0, "leaving the chunk must read idle");
+}
+
+// Poisson instants estimate each zone's share of a dispatch: a timed synthetic workload's own split must lie in the estimate's band.
+PT_CHECK(profiler_shares_match_the_measured_work, Slow, Statistical) {
+    constexpr unsigned int kWorkers = 4;
+    constexpr double kSamplesPerSecond = 4000.0;
+    ctx.plan(4);
+    pathtracer::scene::ThreadPool pool(kWorkers);
+    pathtracer::debug::Profiler profiler(kWorkers, ctx.seed());
+    profiler.setSamplesPerSecond(kSamplesPerSecond);
+    using Clock = std::chrono::steady_clock;
+    const auto spin = [](double ms) {
+        const auto end = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(ms));
+        while (Clock::now() < end) {
+        }
+    };
+    const auto since = [](Clock::time_point start) { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); };
+    // Per task, the worker's own clock around each part: Path rays alone, Shadow rays inside it, and untagged logic.
+    std::array<std::array<double, 3>, kWorkers> measured{};
+    const bool sampling = profiler.beginDispatch();
+    const auto dispatchStart = Clock::now();
+    pool.parallelFor(static_cast<int>(kWorkers), [&](int task) {
+        ProfileTag* tag = profiler.tag(pathtracer::scene::ThreadPool::currentWorker());
+        pathtracer::debug::enterChunk(tag);
+        auto start = Clock::now();
+        spin(20.0 + (10.0 * task));
+        measured[static_cast<std::size_t>(task)][2] = since(start);
+        {
+            const pathtracer::debug::ProfileScope rays(tag, Zone::PathRays);
+            start = Clock::now();
+            spin(40.0);
+            measured[static_cast<std::size_t>(task)][0] = since(start);
+            const pathtracer::debug::ProfileScope shadow(tag, Zone::ShadowRays);
+            start = Clock::now();
+            spin(30.0 - (5.0 * task));
+            measured[static_cast<std::size_t>(task)][1] = since(start);
+        }
+        pathtracer::debug::leaveChunk(tag);
+    });
+    const double dispatchMs = since(dispatchStart);
+    pathtracer::debug::PassRecord record;
+    record.generation = 1;
+    record.passIndex = 1;
+    record.traceMs = dispatchMs;
+    record.dispatchMs = dispatchMs;
+    record.passMs = dispatchMs;
+    record.finished = Clock::now();
+    record.tally = sampling ? profiler.endDispatch() : nullptr;
+    pathtracer::debug::FrameProfile profile;
+    profile.add(record);
+    const pathtracer::debug::ProfileRow tree = profile.tree();
+    double logic = 0.0;
+    double rays = 0.0;
+    double shadow = 0.0;
+    for (const auto& task : measured) {
+        rays += task[0] + task[1];
+        shadow += task[1];
+        logic += task[2];
+    }
+    const auto expected = [&](double workerMs) { return workerMs / static_cast<double>(kWorkers); };
+    const double z = tools::stats::normalQuantile(1.0 - (ctx.alpha() / 2.0));
+    const std::array<std::pair<const char*, double>, 4> rows{{{"Path rays", expected(rays)},
+                                                              {"Shadow rays", expected(shadow)},
+                                                              {pathtracer::debug::kZoneNames[0], expected(logic)},
+                                                              {"Idle", dispatchMs - expected(rays + logic)}}};
+    for (const auto& [name, truth] : rows) {
+        const pathtracer::debug::ProfileRow* row = findRow(tree, name);
+        char detail[224];
+        std::snprintf(detail, sizeof(detail), "%s: sampled %.2f ms +/- %.2f against a measured %.2f ms over %.0f samples/s", name,
+                      row != nullptr ? row->totalMs : -1.0, row != nullptr ? row->errorMs : -1.0, truth, profile.samplesPerSecond());
+        PT_EXPECT(ctx, row != nullptr && std::fabs(row->totalMs - truth) <= z * row->errorMs, detail);
+    }
+}
+
+// The frame sums its sampled passes, restarts on a new generation, skips cancelled and unsampled passes, and names its finish.
+PT_CHECK(frame_profile_sums_restarts_and_skips, Fast, Exact) {
+    ctx.plan(9);
+    // Two workers read at four one-second instants: each count is then exactly 1 ms of an 8 ms dispatch.
+    auto tally = std::make_shared<pathtracer::debug::ProfileTally>();
+    tally->workers = 2;
+    tally->instants = 4;
+    tally->seconds = 4.0;
+    tally->secondSquares = 4.0;
+    const std::uint32_t rays = pathOf({Zone::PathRays});
+    const std::uint32_t shadow = pathOf({Zone::PathRays, Zone::ShadowRays});
+    tally->self = {{0, {2.0, 2.0, 2.0}}, {rays, {3.0, 5.0, 3.0}}, {shadow, {1.0, 1.0, 1.0}}};
+    tally->total = {{rays, {4.0, 6.0, 4.0}}, {shadow, {1.0, 1.0, 1.0}}};
+    tally->idle = {2.0, 2.0, 2.0};
+    tally->owners = {{6.0, 10.0, 6.0}};
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto pass = [&](std::uint64_t generation, int index, int finishedMs) {
+        pathtracer::debug::PassRecord record;
+        record.generation = generation;
+        record.passIndex = index;
+        record.traceMs = 10.0;
+        record.dispatchMs = 8.0;
+        record.trainMs = 1.0;
+        record.accumulateMs = 2.0;
+        record.retireMs = 1.0;
+        record.overRangeMs = 0.5;
+        record.publishMs = 0.5;
+        record.passMs = 15.0;
+        record.activeTexels = 5;
+        record.finished = t0 + std::chrono::milliseconds(finishedMs);
+        record.tally = tally;
+        return record;
+    };
+    pathtracer::debug::FrameProfile profile;
+    profile.add(pass(1, 1, 20));
+    pathtracer::debug::PassRecord cancelled = pass(1, 2, 30);
+    cancelled.cancelled = true;
+    profile.add(cancelled);
+    pathtracer::debug::PassRecord unsampled = pass(1, 2, 32);
+    unsampled.tally = nullptr;
+    profile.add(unsampled);
+    profile.add(pass(1, 3, 40));
+    const pathtracer::debug::ProfileRow tree = profile.tree();
+    const auto near = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
+    const pathtracer::debug::ProfileRow* raysRow = findRow(tree, "Path rays");
+    PT_EXPECT(ctx, raysRow != nullptr && near(raysRow->totalMs, 8.0) && near(raysRow->selfMs, 6.0),
+              "two passes of 4 and 3 counts at 1 ms each must read Path rays 8 ms total, 6 ms self");
+    const pathtracer::debug::ProfileRow* dispatch = findRow(tree, "Dispatch");
+    double children = 0.0;
+    for (const pathtracer::debug::ProfileRow& child : dispatch != nullptr ? dispatch->children : std::vector<pathtracer::debug::ProfileRow>{}) {
+        children += child.totalMs;
+    }
+    PT_EXPECT(ctx, dispatch != nullptr && near(children, 16.0), "the dispatch's rows, Idle included, must sum to its 16 ms");
+    PT_EXPECT(ctx, near(tree.totalMs, 35.0), "the frame must run from the first sampled pass's start to the last one's end");
+    const pathtracer::debug::ProfileRow* unaccounted = findRow(tree, "Unaccounted");
+    const pathtracer::debug::ProfileRow* setup = findRow(tree, "Trace setup");
+    PT_EXPECT(ctx, unaccounted != nullptr && near(unaccounted->totalMs, 35.0 - 28.0) && setup != nullptr && near(setup->totalMs, 2.0),
+              "the gaps and the cancelled pass must read as Unaccounted, and trace setup as the trace's untimed rest");
+    PT_EXPECT(ctx, profile.firstPass() == 1 && profile.lastPass() == 3 && !profile.partial(), "the frame must span passes 1 to 3");
+    PT_EXPECT(ctx, profile.finish(64) == pathtracer::debug::FrameFinish::Running && profile.finish(3) == pathtracer::debug::FrameFinish::SampleCap,
+              "a frame short of its cap runs; one at its cap is finished by it");
+    pathtracer::debug::PassRecord stopped = pass(1, 4, 50);
+    stopped.activeTexels = 0;
+    profile.add(stopped);
+    PT_EXPECT(ctx, profile.finish(64) == pathtracer::debug::FrameFinish::ErrorTarget, "no texel left sampling must read the error target");
+    profile.add(pass(2, 5, 60));
+    PT_EXPECT(ctx, profile.generation() == 2 && profile.firstPass() == 5 && profile.partial(),
+              "a new generation must restart the frame, partial when the monitor joined after its first pass");
+    profile.reset();
+    PT_EXPECT(ctx, profile.empty() && profile.owners().empty(), "reset must forget every pass");
+}
+
+// The monitor only reads: a driver sampled at a high rate renders every lane bit-identical to one never sampled, and tags its passes.
+PT_CHECK(profiling_leaves_images_bit_identical, Slow, Exact) {
+    constexpr int kPasses = 16;
+    ctx.plan(3);
+    std::unique_ptr<DriverFixture> plain = makeFixture(ctx.threads());
+    std::unique_ptr<DriverFixture> sampled = makeFixture(ctx.threads());
+    if (!plain->valid() || !sampled->valid()) {
+        for (int i = 0; i < 3; ++i) {
+            PT_EXPECT(ctx, false, "scene/driver construction failed");
+        }
+        return;
+    }
+    sampled->driver->setProfileRate(100000.0);
+    const PathTraceDriver::Request request = makeRequest(kPasses, makeCamera());
+    const std::shared_ptr<const PathTraceResult> a = waitForPublished(*plain->driver, plain->driver->requestTrace(request), kPasses);
+    const std::shared_ptr<const PathTraceResult> b = waitForPublished(*sampled->driver, sampled->driver->requestTrace(request), kPasses);
+    if (a == nullptr || b == nullptr) {
+        for (int i = 0; i < 3; ++i) {
+            PT_EXPECT(ctx, false, "a driver never published its last pass");
+        }
+        return;
+    }
+    std::size_t differing = 0;
+    for (const Lane& lane : kLanes) {
+        const std::vector<float>& x = ((*a).*lane.image).texels;
+        const std::vector<float>& y = ((*b).*lane.image).texels;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            differing += std::bit_cast<std::uint32_t>(x[i]) != std::bit_cast<std::uint32_t>(y[i]) ? 1 : 0;
+        }
+    }
+    PT_EXPECT(ctx, differing == 0 && a->replicateColour == b->replicateColour, std::to_string(differing) + " lane floats differ");
+    const auto tallied = [](PathTraceDriver& driver, bool expected) {
+        const std::vector<pathtracer::debug::PassRecord> records = driver.takePassRecords();
+        return !records.empty() && std::all_of(records.begin(), records.end(), [&](const pathtracer::debug::PassRecord& record) {
+            return record.cancelled || (record.tally != nullptr) == expected;
+        });
+    };
+    PT_EXPECT(ctx, tallied(*sampled->driver, true), "every completed pass of a sampled driver must carry a tally");
+    PT_EXPECT(ctx, tallied(*plain->driver, false), "no pass of an unsampled driver may carry a tally");
+}
+
+// Pixel Cost reads the clock only when asked: off, its lane stays 0 and every other lane is untouched; on, it fits in the dispatch.
+PT_CHECK(pixel_cost_lane_reads_only_when_asked, Slow, Exact) {
+    constexpr int kPasses = 8;
+    ctx.plan(3);
+    std::unique_ptr<DriverFixture> off = makeFixture(ctx.threads());
+    std::unique_ptr<DriverFixture> on = makeFixture(ctx.threads());
+    if (!off->valid() || !on->valid()) {
+        for (int i = 0; i < 3; ++i) {
+            PT_EXPECT(ctx, false, "scene/driver construction failed");
+        }
+        return;
+    }
+    PathTraceDriver::Request request = makeRequest(kPasses, makeCamera());
+    const std::shared_ptr<const PathTraceResult> a = waitForPublished(*off->driver, off->driver->requestTrace(request), kPasses);
+    request.settings.pixelCost = true;
+    const std::shared_ptr<const PathTraceResult> b = waitForPublished(*on->driver, on->driver->requestTrace(request), kPasses);
+    if (a == nullptr || b == nullptr) {
+        for (int i = 0; i < 3; ++i) {
+            PT_EXPECT(ctx, false, "a driver never published its last pass");
+        }
+        return;
+    }
+    const std::vector<float>& quiet = a->pixelCost.texels;
+    PT_EXPECT(ctx, std::all_of(quiet.begin(), quiet.end(), [](float v) { return v == 0.0F; }), "an unrequested Pixel Cost lane must read 0");
+    std::size_t differing = 0;
+    for (const Lane& lane : kLanes) {
+        differing += ((*a).*lane.image).texels != ((*b).*lane.image).texels ? 1 : 0;
+    }
+    PT_EXPECT(ctx, differing == 0, std::to_string(differing) + " lanes changed when Pixel Cost was requested");
+    // Texel time is worker time inside the dispatch, so all of it fits in the workers' share of every pass's dispatch wall time.
+    double texelMicroseconds = 0.0;
+    for (std::size_t texel = 0; texel < b->pixelCost.texels.size(); ++texel) {
+        texelMicroseconds += static_cast<double>(b->pixelCost.texels[texel]) * b->texelSamples[texel];
+    }
+    double dispatchMicroseconds = 0.0;
+    for (const pathtracer::debug::PassRecord& record : on->driver->takePassRecords()) {
+        dispatchMicroseconds += record.cancelled ? 0.0 : 1000.0 * record.dispatchMs;
+    }
+    const double workers = pathtracer::scene::ThreadPool::defaultThreadCount();
+    char detail[160];
+    std::snprintf(detail, sizeof(detail), "texels cost %.1f us against %.0f workers x %.1f us of dispatch", texelMicroseconds, workers,
+                  dispatchMicroseconds);
+    PT_EXPECT(ctx, texelMicroseconds > 0.0 && texelMicroseconds <= workers * dispatchMicroseconds, detail);
 }
 
 PT_CHECK_MAIN("driver")

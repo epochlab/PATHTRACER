@@ -10,11 +10,13 @@ namespace pathtracer::scene {
 namespace {
 
 // The media's transmittance over the whole shadow ray, exact: its interior's in closed form, the VDB media's by regular tracking.
-SampledSpectrum mediaTransmittance(const Ray& ray, const PassThroughScene& scene, const ShadowMedium& in, const SampledWavelengths& lambda) {
+SampledSpectrum mediaTransmittance(const Ray& ray, const PassThroughScene& scene, const ShadowMedium& in, const SampledWavelengths& lambda,
+                                   pathtracer::debug::ProfileTag* tag) {
     const SampledSpectrum interior = in.medium != nullptr ? transmittance(*in.medium, ray.tMax - ray.tMin) : SampledSpectrum(1.0F);
     if (scene.volumes.empty()) {
         return interior;
     }
+    const pathtracer::debug::ProfileScope scope(tag, pathtracer::debug::Zone::VolumeTransmittance);
     return interior * scene.volumes.transmittance(ray, ray.tMin, ray.tMax, lambda);
 }
 
@@ -60,9 +62,10 @@ NormalMappedBsdf closureAt(const Material& material, const ShadingTriangle& tria
 }
 
 SampledSpectrum transmittanceAlong(Ray ray, const PassThroughScene& scene, const SampledWavelengths& lambda, std::optional<int> heroLane,
-                                   const ShadowMedium& in, std::uint64_t& shadowRays) {
+                                   const ShadowMedium& in, std::uint64_t& shadowRays, pathtracer::debug::ProfileTag* tag) {
+    const pathtracer::debug::ProfileScope scope(tag, pathtracer::debug::Zone::ShadowRays);
     if (!scene.any) {
-        return scene.accel.occluded(ray) ? SampledSpectrum(0.0F) : mediaTransmittance(ray, scene, in, lambda);
+        return scene.accel.occluded(ray) ? SampledSpectrum(0.0F) : mediaTransmittance(ray, scene, in, lambda, tag);
     }
     const Ray whole = ray;
     SampledSpectrum transmittance(1.0F);
@@ -94,7 +97,7 @@ SampledSpectrum transmittanceAlong(Ray ray, const PassThroughScene& scene, const
         ray.tMin = std::nextafter(hit->t, std::numeric_limits<float>::infinity());
         ++shadowRays;
     }
-    return transmittance * mediaTransmittance(whole, scene, in, lambda);
+    return transmittance * mediaTransmittance(whole, scene, in, lambda, tag);
 }
 
 }  // namespace pathtracer::scene

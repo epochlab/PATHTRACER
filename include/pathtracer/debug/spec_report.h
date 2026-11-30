@@ -1,12 +1,15 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace pathtracer::debug {
 
 struct GpuInfo;
 
-// Everything the startup spec block reports that is not queryable from the host: the scene, its settings, and the cost of loading it.
+// Everything the System tab reports that is not queryable from the host: the scene, its settings, and the cost of loading it.
 struct EngineSpec {
     const char* scenePath;
     const char* hdriPath;
@@ -32,7 +35,13 @@ struct EngineSpec {
     double refreshHz;  // the window's display, measured by DisplayLink
 };
 
-// One-shot provenance block on stdout, after the GL context and scene exist. Plain text, no ANSI, so it survives being piped to a log.
-void printSpec(const EngineSpec& spec, const GpuInfo& gpu);
+// One titled block of label/value rows: BUILD, SYSTEM, SCENE or RENDER.
+struct SpecSection {
+    std::string name;
+    std::vector<std::pair<std::string, std::string>> rows;
+};
+
+// The provenance the monitor's System tab shows, built once the GL context and scene exist, so every field is real.
+[[nodiscard]] std::vector<SpecSection> engineSpec(const EngineSpec& spec, const GpuInfo& gpu);
 
 }  // namespace pathtracer::debug

@@ -35,6 +35,9 @@ public:
     // Worker count, for callers partitioning into per-worker buckets rather than one index per output element.
     [[nodiscard]] unsigned int threadCount() const { return static_cast<unsigned int>(workers_.size()); }
 
+    // The calling worker's index in [0, threadCount()) of the pool that runs it; meaningful only inside a parallelFor task.
+    [[nodiscard]] static unsigned int currentWorker();
+
     // The last parallelFor's summed worker CPU time over threadCount x its wall time: the share of the pool's cores it kept busy.
     [[nodiscard]] double lastCoreUse() const { return lastCoreUse_; }
 

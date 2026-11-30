@@ -20,7 +20,7 @@ cmake --build build
 ## Run
 
 ```
-./build/pathtracer [-scene path/to/scene.json] [-preset beauty|proxy|research] [-stats] [-bench log.jsonl] [-bench-aovs beauty,normal,...] [-size WxH] [-spp N]
+./build/pathtracer [-scene path/to/scene.json] [-preset beauty|proxy|research] [-bench log.jsonl] [-bench-aovs beauty,normal,...] [-size WxH] [-spp N]
 ```
 
 ## Presets
@@ -69,6 +69,9 @@ The `display_gl` tests open a hidden OpenGL window and report Not Run where none
 | `Cmd` + `-` / `=` | Zoom the image out / in by powers of two; it opens fitted to the window and never zooms past fit |
 | `Esc` | Quit |
 
+The View menu has **Toggle HUD** and **Performance Monitor**, a second window: live time by feature, object and material, with
+Start/Stop and Reset. The monitor samples only while it is open and Started.
+
 ## Python
 
 ```
@@ -112,6 +115,7 @@ frame["depth"]    # (64, 128, 1) float32, camera-space Z
 | Performance | Manifold solve cost | Manifold next event estimation costs 3.2x per pass on choppy water, 60% in Newton trials that find and count solutions. Specular polynomials (Fan et al. 2024) find every solution of a short chain in closed form, no trials, unbiased. | high | 6 h | ready |
 | Sampling | Bidirectional paths | Paths start only at the camera, so caustics are slow. Also traces from lights and joins both (Veach and Guibas 1995), for caustics off rough or textured surfaces that manifold next event estimation's casters exclude. | high | 8 h | ready |
 | Output | Upscaling | Outputs a larger image from a smaller render, spatial or temporal (Xiao et al. 2020). Never replaces the converged Beauty. | medium | 3 h | ready |
+| Viewer | Menu bar | The HUD carries every dropdown. Moves AOV, render mode, LUT, channel, zoom, lens, pixel grid and film back into the macOS menu bar; the HUD keeps sliders and readouts. | medium | 2 h | ready |
 | Geometry | Scene graph and instancing | Every copy of an object is stored in full. Stores each mesh once and places copies by transform in a hierarchy (Embree). | high | 5 h | ready |
 | Geometry | OpenUSD scenes | Reads OpenUSD, the industry scene format: meshes, transforms, instances, lights and OpenPBR materials. Waits for scene graph. | high | 6 h | blocked |
 | Geometry | Subdivision surfaces | Coarse meshes render faceted. Smooths them at load with OpenSubdiv, following USD's subdivision settings. Waits for OpenUSD. | high | 2 h | blocked |

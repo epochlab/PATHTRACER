@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -344,8 +345,8 @@ void drawChannelViewCorner(int channelView) {
 
 }  // namespace
 
-HudOverlay::HudOverlay(GLFWwindow* nativeHandle) {
-    ImGui::CreateContext();
+HudOverlay::HudOverlay(GLFWwindow* nativeHandle) : context_(ImGui::CreateContext()) {
+    ImGui::SetCurrentContext(context_);
     ImGui::GetIO().IniFilename = nullptr;  // no stray imgui.ini for a fixed debug panel
 
     ImGui::StyleColorsDark();
@@ -366,31 +367,31 @@ HudOverlay::HudOverlay(GLFWwindow* nativeHandle) {
 }
 
 HudOverlay::~HudOverlay() {
-    if (owns_) {
+    if (context_ != nullptr) {
+        ImGui::SetCurrentContext(context_);
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplGlfw_Shutdown();
-        ImGui::DestroyContext();
+        ImGui::DestroyContext(context_);
     }
 }
 
-HudOverlay::HudOverlay(HudOverlay&& other) noexcept : owns_(other.owns_) {
-    other.owns_ = false;
-}
+HudOverlay::HudOverlay(HudOverlay&& other) noexcept : context_(std::exchange(other.context_, nullptr)) {}
 
 HudOverlay& HudOverlay::operator=(HudOverlay&& other) noexcept {
     if (this != &other) {
-        if (owns_) {
+        if (context_ != nullptr) {
+            ImGui::SetCurrentContext(context_);
             ImGui_ImplOpenGL3_Shutdown();
             ImGui_ImplGlfw_Shutdown();
-            ImGui::DestroyContext();
+            ImGui::DestroyContext(context_);
         }
-        owns_ = other.owns_;
-        other.owns_ = false;
+        context_ = std::exchange(other.context_, nullptr);
     }
     return *this;
 }
 
 void HudOverlay::beginFrame() const {
+    ImGui::SetCurrentContext(context_);
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
@@ -402,6 +403,7 @@ void HudOverlay::draw(const HudFrameData& frame, int& renderMode, int& aov, floa
                        float& acceptanceAngleDegrees, bool& showSky, bool& envLightEnabled, int& envRotationDegrees, float& envExposureStops,
                        float& aberrationStrength, float& bloomStrength, const FramingOverlayState& framing,
                        const PixelProbeSample& pixelProbe) const {
+    ImGui::SetCurrentContext(context_);
     ImGui::SetNextWindowPos(ImVec2(8, 8), ImGuiCond_Always);
     constexpr ImGuiWindowFlags flags =
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -435,11 +437,13 @@ void HudOverlay::draw(const HudFrameData& frame, int& renderMode, int& aov, floa
 }
 
 void HudOverlay::render() const {
+    ImGui::SetCurrentContext(context_);
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 
 bool HudOverlay::wantsCaptureMouse() const {
+    ImGui::SetCurrentContext(context_);
     return ImGui::GetIO().WantCaptureMouse;
 }
 

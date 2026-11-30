@@ -16,13 +16,23 @@ std::int64_t threadCpuNs() {
     return (static_cast<std::int64_t>(now.tv_sec) * 1'000'000'000) + now.tv_nsec;
 }
 
+// The calling worker's index in its pool, set once as it starts; the profiler's tags are indexed by it.
+thread_local unsigned int tWorkerIndex = 0;
+
 }  // namespace
+
+unsigned int ThreadPool::currentWorker() {
+    return tWorkerIndex;
+}
 
 ThreadPool::ThreadPool(unsigned int threadCount) {
     const unsigned int count = std::max(1U, threadCount);
     workers_.reserve(count);
     for (unsigned int i = 0; i < count; ++i) {
-        workers_.emplace_back([this] { workerLoop(); });
+        workers_.emplace_back([this, i] {
+            tWorkerIndex = i;
+            workerLoop();
+        });
     }
 }
 

@@ -57,5 +57,8 @@
         "enabled": true,
         "quality": "fast",
         "prefilterAuxiliary": false
+    },
+    "performanceMonitor": {
+        "samplesPerSecond": 1000.0
     }
 }

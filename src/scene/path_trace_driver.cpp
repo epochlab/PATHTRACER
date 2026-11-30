@@ -28,9 +28,11 @@ constexpr std::chrono::milliseconds kBufferRetryInterval{5};
 
 // Incremental running mean computed in the fresh pass buffer, so the published set is only read and publish is a pointer swap.
 void accumulateMean(PathTraceResult& sample, const PathTraceResult& previousMean, int n, std::span<const std::uint32_t> texels,
-                     ThreadPool& threadPool) {
+                     bool pixelCost, ThreadPool& threadPool) {
     const float invN = 1.0F / static_cast<float>(n);
-    const std::span<const pathtracer::debug::PathTracedLane> lanes = pathtracer::debug::pathTracedLanes();
+    // Pixel Cost's lane is last and holds the trace's zeros unless asked for, so a render without it folds nothing more than before.
+    const std::span<const pathtracer::debug::PathTracedLane> all = pathtracer::debug::pathTracedLanes();
+    const std::span<const pathtracer::debug::PathTracedLane> lanes = pixelCost ? all : all.first(all.size() - 1);
     const auto width = static_cast<std::uint32_t>(sample.beauty.width);
     const auto beautyChannels = static_cast<std::size_t>(sample.beauty.channels);
     const int replicates = sample.replicates;
@@ -502,6 +504,10 @@ void PathTraceDriver::setSuspended(bool suspended) {
     wakeCv_.notify_all();
 }
 
+void PathTraceDriver::setProfileRate(double samplesPerSecond) {
+    profiler_.setSamplesPerSecond(samplesPerSecond);
+}
+
 void PathTraceDriver::setPublishesFinalOnly(bool finalOnly) {
     publishesFinalOnly_.store(finalOnly, std::memory_order_relaxed);
 }
@@ -544,24 +550,29 @@ std::vector<pathtracer::debug::PassRecord> PathTraceDriver::takePassRecords() {
 
 // Driver-thread-only. passStats_ and activeTexels_ are read here so the completed and cancelled call sites share one PassRecord.
 void PathTraceDriver::publishPassRecord(std::uint64_t generation, int passIndex, int width,
-                                         int height, double traceMs, double accumulateMs,
+                                         int height, double traceMs, double accumulateMs, double retireMs,
                                          double overRangeMs, double publishMs, double passMs,
                                          bool cancelled) {
-    const pathtracer::debug::PassRecord record{generation,
-                                            passIndex,
-                                            width,
-                                            height,
-                                            traceMs,
-                                            accumulateMs,
-                                            overRangeMs,
-                                            publishMs,
-                                            passMs,
-                                            passStats_.rays(),
-                                            passStats_.chunksCompleted(),
-                                            passStats_.chunksCancelled(),
-                                            passStats_.coreUse(),
-                                            activeTexels_.size(),
-                                            cancelled};
+    const pathtracer::debug::PassRecord record{.generation = generation,
+                                               .passIndex = passIndex,
+                                               .width = width,
+                                               .height = height,
+                                               .traceMs = traceMs,
+                                               .dispatchMs = passStats_.dispatchMs(),
+                                               .trainMs = passStats_.trainMs(),
+                                               .accumulateMs = accumulateMs,
+                                               .retireMs = retireMs,
+                                               .overRangeMs = overRangeMs,
+                                               .publishMs = publishMs,
+                                               .passMs = passMs,
+                                               .rays = passStats_.rays(),
+                                               .chunksCompleted = passStats_.chunksCompleted(),
+                                               .chunksCancelled = passStats_.chunksCancelled(),
+                                               .coreUse = passStats_.coreUse(),
+                                               .activeTexels = activeTexels_.size(),
+                                               .cancelled = cancelled,
+                                               .finished = std::chrono::steady_clock::now(),
+                                               .tally = passStats_.tally()};
     const std::lock_guard<std::mutex> lock(statsMutex_);
     lastPass_ = record;
     untakenPasses_.push_back(record);
@@ -592,7 +603,7 @@ void PathTraceDriver::finishPass(const std::shared_ptr<PathTraceResult>& pass, s
     // passIndex == 1 leaves the pass as rendered: the running mean of one sample is that sample, and no previous mean exists.
     const auto accumulateStart = std::chrono::steady_clock::now();
     if (passIndex > 1) {
-        accumulateMean(*pass, *currentMean, passIndex, activeTexels_, threadPool_);
+        accumulateMean(*pass, *currentMean, passIndex, activeTexels_, settings.pixelCost, threadPool_);
     } else {
         // Replicate 0's first pass is its mean; the rest start at exactly zero, not at whatever the reused slot held, and are not read yet.
         std::fill(pass->replicateColour.begin(), pass->replicateColour.end(), 0.0F);
@@ -602,12 +613,14 @@ void PathTraceDriver::finishPass(const std::shared_ptr<PathTraceResult>& pass, s
                                /*replicate=*/0, /*invCount=*/1.0F);
         std::fill(pass->texelSamples.begin(), pass->texelSamples.end(), 1);
     }
+    const double accumulateMs = millisecondsSince(accumulateStart);
+    const auto retireStart = std::chrono::steady_clock::now();
     if (adaptiveCheckpoint(passIndex, settings)) {
         const FoveatedThreshold fovea(request.camera, pass->beauty.width, pass->beauty.height, settings.adaptive.marSlope);
         retireConvergedTexels(activeTexels_, *pass, settings, request.camera.exposureGain(), fovea, threadPool_);
     }
     pass->activeTexels = activeTexels_.size();
-    const double accumulateMs = millisecondsSince(accumulateStart);
+    const double retireMs = millisecondsSince(retireStart);
     pass->generation = generation;
     pass->samples = passIndex;
     currentMean = pass;
@@ -631,7 +644,7 @@ void PathTraceDriver::finishPass(const std::shared_ptr<PathTraceResult>& pass, s
     }
 
     publishPassRecord(generation, passIndex, pass->beauty.width, pass->beauty.height, traceMs,
-                      accumulateMs, overRangeMs, publishMs, millisecondsSince(passStart),
+                      accumulateMs, retireMs, overRangeMs, publishMs, millisecondsSince(passStart),
                       /*cancelled=*/false);
 }
 
@@ -690,7 +703,7 @@ void PathTraceDriver::driverLoop(const std::stop_token& stopToken) {
         if (generation_.load(std::memory_order_relaxed) != activeGeneration) {
             // Published before the discard, not skipped: a camera drag cancels passes continuously, and their rays were still paid for.
             publishPassRecord(activeGeneration, passIndex, pass->beauty.width, pass->beauty.height,
-                               traceMs, 0.0, 0.0, 0.0, millisecondsSince(passStart),
+                               traceMs, 0.0, 0.0, 0.0, 0.0, millisecondsSince(passStart),
                                /*cancelled=*/true);
             continue;  // superseded mid-pass -- discard, next iteration picks up the new request
         }

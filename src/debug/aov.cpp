@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -38,6 +39,7 @@ AovSource aovSource(AovId aov) {
         case AovId::SNR:
         case AovId::SampleCount:
         case AovId::Shadow:
+        case AovId::PixelCost:
         case AovId::Denoised:
             return AovSource::BeautyFilter;
 
@@ -71,6 +73,7 @@ int aovChannels(AovId aov) {
         case AovId::IOR:
         case AovId::AO:
         case AovId::Shadow:
+        case AovId::PixelCost:
         case AovId::BounceCount:
         case AovId::SNR:
         case AovId::SampleCount:
@@ -148,6 +151,7 @@ bool aovCarriesRadiance(AovId aov) {
         case AovId::SNR:
         case AovId::SampleCount:
         case AovId::Shadow:
+        case AovId::PixelCost:
         case AovId::Count:
             return false;
     }
@@ -197,6 +201,7 @@ bool aovIsColour(AovId aov) {
         case AovId::SNR:
         case AovId::SampleCount:
         case AovId::Shadow:
+        case AovId::PixelCost:
         case AovId::Count:
             return false;
     }
@@ -261,6 +266,34 @@ void mapCountForDisplay(const pathtracer::gfx::HdrImage& counts, float ceiling, 
     }
 }
 
+// Pixel Cost spans decades between a sky texel and a caustic one, so log time over the frame's own traced range, the count colours.
+void mapCostForDisplay(const pathtracer::gfx::HdrImage& cost, pathtracer::gfx::HdrImage& out) {
+    float lowest = std::numeric_limits<float>::max();
+    float highest = 0.0F;
+    for (const float value : cost.texels) {
+        if (value > 0.0F) {
+            lowest = std::min(lowest, value);
+            highest = std::max(highest, value);
+        }
+    }
+    out = pathtracer::gfx::makeImage(cost.width, cost.height, pathtracer::gfx::kRgbChannels);
+    if (!(highest > lowest)) {
+        return;
+    }
+    const float logLowest = std::log(lowest);
+    // A division, not a reciprocal's product: the dearest texel then reads exactly 1, the colormap's top, not a rounding below it.
+    const float span = std::log(highest) - logLowest;
+    for (std::size_t pixel = 0; pixel < cost.texels.size(); ++pixel) {
+        const float value = cost.texels[pixel];
+        // An untraced texel, outside a fisheye's circle, cost nothing measurable and stays black rather than the scale's floor.
+        const glm::vec3 mapped = value > 0.0F ? turbo((std::log(value) - logLowest) / span) : glm::vec3(0.0F);
+        float* texel = out.texels.data() + (pixel * pathtracer::gfx::kRgbChannels);
+        texel[0] = mapped.r;
+        texel[1] = mapped.g;
+        texel[2] = mapped.b;
+    }
+}
+
 }  // namespace
 
 AovDisplay aovDisplay(AovId aov, const pathtracer::gfx::HdrImage& image, const AovDisplayContext& context) {
@@ -284,6 +317,9 @@ AovDisplay aovDisplay(AovId aov, const pathtracer::gfx::HdrImage& image, const A
             if (context.samples >= 1) {
                 mapCountForDisplay(image, static_cast<float>(context.samples), display.mapped);
             }
+            return display;
+        case AovId::PixelCost:
+            mapCostForDisplay(image, display.mapped);
             return display;
         // dx and dy share the pixel, so one pooled range keeps the direction; the swizzle's zero third lane stays black.
         case AovId::MotionVector: {
@@ -361,6 +397,7 @@ std::span<const PathTracedLane> pathTracedLanes() {
         std::vector<PathTracedLane> all = collectLanes(&pathTracedLane);
         all.insert(all.end(), kDenoiseFeatureLanes.begin(), kDenoiseFeatureLanes.end());
         all.insert(all.end(), kShadowLanes.begin(), kShadowLanes.end());
+        all.push_back(kPixelCostLane);  // last: the driver's fold drops it by length when an accumulation does not time its texels
         return all;
     }();
     return lanes;
@@ -413,6 +450,7 @@ bool aovSupportsLattice(AovId aov, pathtracer::gfx::PixelLattice lattice) {
         case AovId::DirectSubsurface:
         case AovId::IndirectSubsurface:
         case AovId::Shadow:
+        case AovId::PixelCost:
         case AovId::Count:
             break;
     }

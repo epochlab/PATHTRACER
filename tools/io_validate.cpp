@@ -1417,6 +1417,43 @@ PT_CHECK(profile_config_ao_max_distance, Fast, Exact) {
     }
 }
 
+// The profiler's mean rate sets each exponential gap between its instants, so it must be positive.
+PT_CHECK(profile_config_monitor_samples_per_second, Fast, Exact) {
+    struct Case {
+        std::string name;
+        nlohmann::json value;  // null = key removed
+        bool accepted;
+    };
+    std::vector<Case> cases{{"samplesPerSecond 250", 250.0, true}};
+    for (const nlohmann::json& bad : {nlohmann::json(0.0), nlohmann::json(-1000.0), nlohmann::json("1000"), nlohmann::json(nullptr)}) {
+        cases.push_back({"samplesPerSecond " + (bad.is_null() ? std::string("missing") : bad.dump()), bad, false});
+    }
+    const std::filesystem::path shippedPath = std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json";
+    std::ifstream shippedFile(shippedPath);
+    const nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    ctx.plan(static_cast<int>(cases.size()) + 1);
+    const std::optional<pathtracer::config::ProfileConfig> shippedConfig = pathtracer::config::loadProfileConfig(shippedPath.string());
+    PT_EXPECT(ctx, shippedConfig.has_value() && shippedConfig->performanceMonitor.samplesPerSecond > 0.0F,
+              "the shipped profile does not load a positive rate, so no row below means anything");
+    for (const Case& testCase : cases) {
+        nlohmann::json edited = shipped;
+        if (testCase.value.is_null()) {
+            edited["performanceMonitor"].erase("samplesPerSecond");
+        } else {
+            edited["performanceMonitor"]["samplesPerSecond"] = testCase.value;
+        }
+        const std::filesystem::path path = writeJson("engine_io_profile_monitor_rate.json", edited.dump());
+        const std::optional<pathtracer::config::ProfileConfig> loaded = pathtracer::config::loadProfileConfig(path.string());
+        std::filesystem::remove(path);
+        if (testCase.accepted) {
+            PT_EXPECT(ctx, loaded.has_value() && loaded->performanceMonitor.samplesPerSecond == testCase.value.get<float>(),
+                      "loadProfileConfig rejected or mis-mapped " + testCase.name);
+        } else {
+            PT_EXPECT(ctx, !loaded.has_value(), "loadProfileConfig accepted " + testCase.name);
+        }
+    }
+}
+
 // The integer counts nothing downstream re-checks, each at its floor, under it, and missing.
 PT_CHECK(profile_config_integer_counts, Fast, Exact) {
     struct Case {
@@ -1759,7 +1796,8 @@ PT_CHECK(json_float_reads_refuse_float_overflow, Fast, Exact) {
          {"/camera/position/0", "/camera/rotation/0", "/camera/rotation/2", "/camera/focalLengthMm", "/camera/nearClip",
           "/camera/farClip", "/camera/aperture", "/camera/shutterSeconds", "/camera/iso", "/camera/lens/radialCoefficients/3",
           "/camera/lens/maxFieldOfViewDegrees", "/controls/flySpeedMetersPerSecond", "/controls/orbitSensitivityDegPerPixel",
-          "/render/renderScale", "/render/interactiveRenderScale", "/render/bloomStrength", "/pathTracer/aoMaxDistance"}},
+          "/render/renderScale", "/render/interactiveRenderScale", "/render/bloomStrength", "/pathTracer/aoMaxDistance",
+          "/performanceMonitor/samplesPerSecond"}},
         {"loadFilmBackPresets", nlohmann::json::array({{{"name", "gate"}, {"widthMm", 36.0}, {"heightMm", 24.0}}}),
          [](const std::string& path) { return pathtracer::config::loadFilmBackPresets(path).has_value(); },
          {"/0/widthMm", "/0/heightMm"}},

@@ -365,7 +365,7 @@ SampledSpectrum segment(Walker& walker, const glm::vec3& origin, const glm::vec3
     const ShadowMedium in{here != nullptr ? &here->medium : nullptr, indexOf(here, walker.heroNm())};
     ++walker.rays.shadow;
     return transmittanceAlong(Ray{origin, dir, 0.0F, distance * (1.0F - kShadowDistanceEpsilon)}, walker.context.scene, walker.context.lambda,
-                              walker.lane, in, walker.rays.shadow);
+                              walker.lane, in, walker.rays.shadow, walker.context.tag);
 }
 
 // A solved chain's light at the start, and what its MIS weight against BSDF sampling needs.
@@ -488,6 +488,7 @@ CasterSet buildCasterSet(const std::vector<ShadingTriangle>& triangles, const st
 }
 
 bool throughCaster(const ManifoldContext& context, const ManifoldStart& start, const LightPoint& light, pathtracer::debug::RayCounts& rays) {
+    const pathtracer::debug::ProfileScope scope(context.tag, pathtracer::debug::Zone::ManifoldCasterTest);
     const glm::vec3 toward = towardLight(start, light);
     const float length = glm::length(toward);
     if (!(length > 0.0F)) {
@@ -526,11 +527,14 @@ std::optional<ManifoldLight> sampleManifoldLight(const ManifoldContext& context,
         laneWeight = sum / throughput[*lane];
     }
     Walker walker{context, start, media, scratch.media, lane, maxVertices, rays};
-    const std::optional<Solution> solution = trial(walker, *light, sampler, scratch.solution, scratch.step);
+    using pathtracer::debug::Zone;
+    const std::optional<Solution> solution = pathtracer::debug::profiled(
+        context.tag, Zone::ManifoldFirstSolution, [&] { return trial(walker, *light, sampler, scratch.solution, scratch.step); });
     if (!solution) {
         return std::nullopt;
     }
-    const ChainLight chain = evaluate(walker, scratch.solution, solution->end, *light, solution->d0);
+    const ChainLight chain = pathtracer::debug::profiled(
+        context.tag, Zone::ManifoldChainLight, [&] { return evaluate(walker, scratch.solution, solution->end, *light, solution->d0); });
     SampledSpectrum radiance = chain.radiance * chain.geometry;
     // A caustic fold's determinant is 0, its density infinite on a set of measure zero: no finite estimate exists there.
     if (isBlack(radiance) || !std::isfinite(channelSum(radiance))) {
@@ -538,6 +542,7 @@ std::optional<ManifoldLight> sampleManifoldLight(const ManifoldContext& context,
     }
     // SMS's Bernoulli trials (Zeltner et al. 2020 sec. 4.3): the count of fresh trials until this solution recurs is 1/p unbiasedly.
     int trials = 1;
+    const pathtracer::debug::ProfileScope trialScope(context.tag, Zone::ManifoldTrials);
     for (std::optional<Solution> again = trial(walker, *light, sampler, scratch.trial, scratch.step);
          !again || !sameSolution(walker, *solution, scratch.solution, *again, scratch.trial); again = trial(walker, *light, sampler, scratch.trial, scratch.step)) {
         ++trials;
@@ -555,6 +560,7 @@ std::optional<ManifoldLight> sampleManifoldLight(const ManifoldContext& context,
 float manifoldDensity(const ManifoldContext& context, const ManifoldStart& start, const std::vector<MediumEntry>& media,
                       const std::vector<ManifoldScratch::Vertex>& chain, const glm::vec3& d0, const LightPoint& reached, std::optional<int> lane,
                       ManifoldScratch& scratch, pathtracer::debug::RayCounts& rays) {
+    const pathtracer::debug::ProfileScope scope(context.tag, pathtracer::debug::Zone::ManifoldDensity);
     Walker walker{context, start, media, scratch.media, lane, static_cast<int>(chain.size()), rays};
     const std::optional<Endpoint> end = walker.trace(d0, scratch.step, &chain, nullptr);
     if (!end) {

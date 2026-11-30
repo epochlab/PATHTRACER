@@ -28,10 +28,11 @@
 #include "pathtracer/debug/aov_routing.h"
 #include "pathtracer/debug/aov_filters.h"
 #include "pathtracer/debug/bench_log.h"
+#include "pathtracer/debug/frame_profile.h"
 #include "pathtracer/debug/frame_stats.h"
 #include "pathtracer/debug/gpu_timer.h"
 #include "pathtracer/debug/histogram.h"
-#include "pathtracer/debug/perf_dashboard.h"
+#include "pathtracer/debug/perf_monitor_window.h"
 #include "pathtracer/debug/render_stats.h"
 #include "pathtracer/debug/spec_report.h"
 #include "pathtracer/debug/hud_overlay.h"
@@ -49,6 +50,7 @@
 #include "pathtracer/gfx/viewport.h"
 #include "pathtracer/platform/display_link.h"
 #include "pathtracer/platform/window.h"
+#include "pathtracer/platform/window_menu.h"
 #include "pathtracer/scene/camera.h"
 #include "pathtracer/scene/debug_camera_controller.h"
 #include "pathtracer/scene/embree_accel.h"
@@ -113,6 +115,7 @@ struct PathTraceInputState {
 struct PathTraceTriggerState {
     PathTraceInputState input;
     float renderScale = 0.0F;  // sentinel, never a real value: profile_config.h bounds it to (0,1]
+    bool pixelCost = false;  // the accumulation times its texels for Pixel Cost
 
     bool operator==(const PathTraceTriggerState&) const = default;
 };
@@ -226,7 +229,6 @@ struct AppResources {
     pathtracer::debug::Histogram histogram{};
     // Zeroed at the top of every frame -- see FrameStageTimes.
     pathtracer::debug::FrameStageTimes stages{};
-    pathtracer::debug::PerfDashboard dashboard{};
     // Companion to histogram: that bins the post-transform, post-clamp framebuffer and cannot tell 1.01 from 100.0, both saturating 255.
     float overRangeFraction = 0.0F;
     float overRangePeakMultiple = 0.0F;
@@ -254,7 +256,6 @@ struct AppResources {
     int envRotationDegrees = 0;
     float envExposureStops = 0.0F;  // HDRI Exposure slider in stops, not a multiplier; requestPathTrace does exp2()
     bool invert = false;  // 1.0 - colour, applied to the final display-referred image -- the 'I' debug toggle
-    bool statsEnabled;  // -stats: the live terminal dashboard. The instrumentation behind it always runs; this only gates the drawing.
     // 'H' toggle; gates HudOverlay::draw only -- beginFrame/render stay unconditional so ImGui's frame pairing holds.
     bool showHud = true;
     bool vsync;  // profile.json: pace each frame to the vblank, or run uncapped
@@ -320,6 +321,14 @@ struct AppResources {
     std::optional<BenchCapture> bench{};  // engaged by -bench
     GLsync frameFence = nullptr;  // the last presented frame's GPU completion, waited on before the next frame begins
     double refreshHz;   // 1 / DisplayLink::refreshPeriodSeconds, refreshed each frame so it follows the window across displays
+
+    // The performance monitor, built hidden once the driver exists: it samples exactly while shown and Started.
+    std::unique_ptr<pathtracer::debug::PerfMonitorWindow> monitor{};
+    std::unique_ptr<pathtracer::platform::WindowMenu> windowMenu{};
+    pathtracer::debug::FrameProfile frameProfile{};
+    bool monitorSampling = true;  // Start/Stop, back to Start whenever the window opens
+    bool restartRequested = false;  // the monitor's Reset, consumed by the next requestPathTraceIfTriggerChanged
+    double monitorSamplesPerSecond = 0.0;  // profile.json performanceMonitor.samplesPerSecond
 };
 
 // sensor.json's film-back presets, the profile's default located by name, and the .c_str() list ImGui::Combo indexes.
@@ -410,8 +419,26 @@ std::optional<AppScene> loadAppScene(const pathtracer::config::SceneConfig& scen
                     std::move(geometry->instanceBounds), totalTriangles, loadMs, geometry->accelBuildMs};
 }
 
-// Printed at the end of startup, not where each value becomes known: every number is real by now, and one block survives being piped.
-void printStartupSpec(const AppScene& scene, const pathtracer::config::SceneConfig& sceneConfig,
+// Each instance's node name, or a stand-in, and the material file or the light group the Objects tab files it under.
+pathtracer::debug::MonitorOwners monitorOwners(const pathtracer::config::SceneConfig& sceneConfig, const AppScene& scene) {
+    pathtracer::debug::MonitorOwners owners;
+    for (std::size_t i = 0; i < scene.model.instances.size(); ++i) {
+        const std::string& name = scene.model.instances[i].name;
+        const int light = scene.instanceLightIndex[i];
+        owners.instanceNames.push_back(!name.empty() ? name : light >= 0 ? "light " + std::to_string(light) : "#" + std::to_string(i));
+        if (light >= 0) {
+            owners.instanceGroups.emplace_back("Lights");
+            continue;
+        }
+        const auto bound = sceneConfig.materialOverrides.find(name);
+        const std::string path = bound != sceneConfig.materialOverrides.end() ? bound->second : sceneConfig.materialPath.value_or("");
+        owners.instanceGroups.push_back(std::filesystem::path(path).stem().string());
+    }
+    return owners;
+}
+
+// Built at the end of startup, not where each value becomes known: every number is real by now.
+std::vector<pathtracer::debug::SpecSection> startupSpec(const AppScene& scene, const pathtracer::config::SceneConfig& sceneConfig,
                       const pathtracer::config::ProfileConfig& profileConfig, const std::string& scenePath, double refreshHz,
                       const pathtracer::debug::GpuInfo& gpuInfo) {
     const pathtracer::debug::EngineSpec spec{
@@ -439,15 +466,14 @@ void printStartupSpec(const AppScene& scene, const pathtracer::config::SceneConf
         pathtracer::debug::gpuTimerQueryAvailable(),
         refreshHz,
     };
-    pathtracer::debug::printSpec(spec, gpuInfo);
+    return pathtracer::debug::engineSpec(spec, gpuInfo);
 }
 
 // All one-time startup work: camera, model, OCIO and environment loading, and the Embree build.
 std::optional<AppResources> initializeApp(const pathtracer::config::SceneConfig& sceneConfig,
                                            const pathtracer::config::ProfileConfig& profileConfig,
                                            const pathtracer::platform::Window& window,
-                                           const std::string& scenePath, bool statsEnabled,
-                                           double refreshHz) {
+                                           const std::string& scenePath, double refreshHz) {
     const pathtracer::debug::GpuInfo gpuInfo = pathtracer::debug::queryGpuInfo();
     std::optional<FilmBackCatalogue> filmBacks = loadFilmBackCatalogue(profileConfig);
     if (!filmBacks) {
@@ -474,7 +500,6 @@ std::optional<AppResources> initializeApp(const pathtracer::config::SceneConfig&
         std::cerr << "main: bloom shader setup failed, aborting startup\n";
         return std::nullopt;
     }
-    printStartupSpec(*scene, sceneConfig, profileConfig, scenePath, refreshHz, gpuInfo);
 
     return AppResources{
         .ocioTransform = std::move(*ocioTransform),
@@ -490,7 +515,6 @@ std::optional<AppResources> initializeApp(const pathtracer::config::SceneConfig&
         .filmBackPresetIndex = filmBacks->defaultIndex,
         .userLut = profileConfig.render.defaultLut,
         .envLightEnabled = sceneConfig.environment.lightEnabled,
-        .statsEnabled = statsEnabled,
         .vsync = profileConfig.render.vsync,
         .bloomStrength = profileConfig.render.bloomStrength,
         .pixelProbeReadout = profileConfig.render.pixelProbe,
@@ -504,7 +528,16 @@ std::optional<AppResources> initializeApp(const pathtracer::config::SceneConfig&
         .renderMode = profileConfig.render.renderMode,
         .sceneName = std::filesystem::path(scenePath).filename().string(),
         .refreshHz = refreshHz,
+        .monitorSamplesPerSecond = profileConfig.performanceMonitor.samplesPerSecond,
     };
+}
+
+// The one way the monitor opens or closes, from the View menu or its close button: it samples exactly while shown.
+void setMonitorOpen(AppResources& app, bool open) {
+    app.monitor->setVisible(open);
+    app.frameProfile.reset();
+    app.monitorSampling = true;
+    app.pathTraceDriver->setProfileRate(open ? app.monitorSamplesPerSecond : 0.0);
 }
 
 // Ends an orbit and releases the cursor lock resolveOrbitPick took; the only place the orbit flag and the lock are cleared.
@@ -643,7 +676,7 @@ const pathtracer::gfx::HdrImage* ensureFilterImage(
         aov,
         pathtracer::debug::FilterInput{snapshot->beauty, snapshot->replicateColour.data(), snapshot->replicates, snapshot->samples,
                                        snapshot->texelSamples.data(), &snapshot->denoiseAlbedo, &snapshot->denoiseNormal,
-                                       app.denoiser.get(), &snapshot->shadowLost, &snapshot->shadowUnoccluded},
+                                       app.denoiser.get(), &snapshot->shadowLost, &snapshot->shadowUnoccluded, &snapshot->pixelCost},
         *app.gbufferThreadPool);
     cache.aov = aov;
     cache.generation = snapshot->generation;
@@ -811,10 +844,12 @@ void presentFrame(AppResources& app,
 
 // Non-blocking: hands a fresh request to PathTraceDriver, which restarts accumulation at this pose and size on its own thread.
 std::uint64_t requestPathTrace(AppResources& app, const pathtracer::scene::Camera& camera, int traceWidth,
-                               int traceHeight) {
+                               int traceHeight, bool pixelCost) {
+    pathtracer::scene::PathTraceSettings settings = app.scene.baseSettings;
+    settings.pixelCost = pixelCost;
     return app.pathTraceDriver->requestTrace(pathtracer::scene::PathTraceDriver::Request{
         camera, traceWidth, traceHeight, glm::vec3(0.0F, static_cast<float>(app.envRotationDegrees), 0.0F),
-        app.showSky, app.envLightEnabled, std::exp2(app.envExposureStops), app.scene.baseSettings,
+        app.showSky, app.envLightEnabled, std::exp2(app.envExposureStops), settings,
         app.samplesPerPixel});
 }
 
@@ -846,9 +881,13 @@ void requestPathTraceIfTriggerChanged(AppResources& app, const pathtracer::scene
     app.pathTraceDriver->setSuspended(!needsLightTransport);
     app.pathTraceDriver->setPublishesFinalOnly(offline);
 
-    const PathTraceTriggerState pathTrace{input, renderScale};
-    if (pathTrace != app.lastPathTraceTrigger) {
-        const std::uint64_t generation = requestPathTrace(app, camera, traceWidth, traceHeight);
+    // Selecting Pixel Cost restarts with its clock reads; leaving it keeps them until the next restart, which a view change makes anyway.
+    const bool pixelCost = app.aov == static_cast<int>(pathtracer::debug::AovId::PixelCost) ||
+                           (app.lastPathTraceTrigger.pixelCost && input == app.lastPathTraceTrigger.input);
+    const PathTraceTriggerState pathTrace{input, renderScale, pixelCost};
+    // Reset in the monitor retraces the unchanged view at its current scale, so the frame it profiles starts from its first pass.
+    if (std::exchange(app.restartRequested, false) || pathTrace != app.lastPathTraceTrigger) {
+        const std::uint64_t generation = requestPathTrace(app, camera, traceWidth, traceHeight, pixelCost);
         // A settle promotion re-traces the same pose, so readiness still runs from the input change that moved it.
         app.traceGeneration = generation;
         app.readyMs.reset();
@@ -1026,47 +1065,6 @@ void sampleDisplayedFrame(AppResources& app,
     }
 }
 
-// Assembles one DashboardFrame and hands it over; the dashboard decides whether to redraw. Split so renderFrame stays readable.
-void updateDashboard(AppResources& app,
-                     const std::shared_ptr<const pathtracer::scene::PathTraceResult>& pathTraceSnapshot, float frameMs,
-                     int viewportWidth, int viewportHeight) {
-    const pathtracer::debug::PassRecord pass =
-        app.pathTraceDriver != nullptr ? app.pathTraceDriver->lastPassRecord()
-                                        : pathtracer::debug::PassRecord{};
-    const bool interactive = app.lastPathTraceTrigger.renderScale == app.interactiveRenderScale;
-    const pathtracer::debug::DashboardFrame frame{
-        app.frameStats,
-        app.stages,
-        pass,
-        frameMs,
-        app.postTimer.millisecondsElapsed(),
-        pathTraceSnapshot != nullptr ? pathTraceSnapshot->samples : 0,
-        app.samplesPerPixel,
-        !aovNeedsLightTransport(static_cast<pathtracer::debug::AovId>(app.aov)),
-        app.ramBytes,
-        pathtracer::debug::gpuAllocatedBytes(),
-        app.bvhBytes,
-        app.systemAvailableBytes,
-        app.systemTotalBytes,
-        pathtracer::debug::kAovNames[app.aov],
-        app.sceneName.c_str(),
-        static_cast<int>(app.scene.model.instances.size()),
-        static_cast<int>(app.scene.lights.size()),
-        static_cast<int>(app.scene.totalTriangles),
-        app.imageWidth,
-        app.imageHeight,
-        pass.width,
-        pass.height,
-        viewportWidth,
-        viewportHeight,
-        app.lastPathTraceTrigger.renderScale,
-        interactive,
-        app.refreshHz,
-        app.vsync,
-    };
-    app.dashboard.update(frame);
-}
-
 // True once the selected AOV's producer has nothing left to do: a G-buffer AOV is finished as soon as a G-buffer exists.
 bool stageComplete(const AppResources& app, const BenchCapture& bench) {
     if (!aovNeedsLightTransport(static_cast<pathtracer::debug::AovId>(app.aov))) {
@@ -1214,10 +1212,12 @@ nlohmann::json benchSamples(const BenchCapture& bench) {
             {"probe_ms", frameColumn(&Stages::probeMs)},
             {"hud_ms", frameColumn(&Stages::hudMs)},
             {"hud_render_ms", frameColumn(&Stages::hudRenderMs)},
+            {"monitor_ms", frameColumn(&Stages::monitorMs)},
             {"swap_ms", frameColumn(&Stages::swapMs)},
             {"ready_ms", bench.readyMs},
             {"pass_trace_ms", passColumn(&Pass::traceMs)},
             {"pass_accumulate_ms", passColumn(&Pass::accumulateMs)},
+            {"pass_retire_ms", passColumn(&Pass::retireMs)},
             {"pass_over_range_ms", passColumn(&Pass::overRangeMs)},
             {"pass_publish_ms", passColumn(&Pass::publishMs)},
             {"pass_ms", passColumn(&Pass::passMs)},
@@ -1313,6 +1313,39 @@ void recordReadiness(AppResources& app, const std::shared_ptr<const pathtracer::
     app.readyMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - app.lastInputChange).count();
 }
 
+// After the viewer's swap: the frame's finished passes into the profile, then the monitor's own draw and its buttons.
+void updateMonitor(AppResources& app, const std::vector<pathtracer::debug::PassRecord>& finishedPasses, float frameMs) {
+    if (app.monitor->takeCloseRequest()) {
+        setMonitorOpen(app, false);
+    }
+    app.windowMenu->setTicks(app.showHud, app.monitor->visible());
+    if (!app.monitor->visible()) {
+        return;
+    }
+    for (const pathtracer::debug::PassRecord& pass : finishedPasses) {
+        app.frameProfile.add(pass);
+    }
+    pathtracer::debug::MonitorActions actions;
+    {
+        const pathtracer::debug::ScopedCpuTimer monitorTimer(app.stages.monitorMs);
+        actions = app.monitor->draw({app.frameProfile, app.samplesPerPixel, app.monitorSampling, app.monitorSamplesPerSecond, app.stages,
+                                     app.frameStats, frameMs, app.postTimer.millisecondsElapsed(), app.refreshHz, app.vsync, app.ramBytes,
+                                     pathtracer::debug::gpuAllocatedBytes(), app.bvhBytes, app.systemAvailableBytes, app.systemTotalBytes});
+    }
+    // Stop keeps the figures on screen; Start begins a fresh frame, since the passes run while stopped were never sampled.
+    if (actions.toggleSampling) {
+        app.monitorSampling = !app.monitorSampling;
+        if (app.monitorSampling) {
+            app.frameProfile.reset();
+        }
+        app.pathTraceDriver->setProfileRate(app.monitorSampling ? app.monitorSamplesPerSecond : 0.0);
+    }
+    if (actions.restartRender) {
+        app.restartRequested = true;
+        app.frameProfile.reset();
+    }
+}
+
 // One frame: vblank -> previous GPU completion -> poll -> camera -> retrace if changed -> orbit-pick -> blit -> swap.
 void renderFrame(pathtracer::platform::Window& window, pathtracer::platform::DisplayLink& displayLink, AppResources& app) {
     const float dtSeconds = beginFrame(window, displayLink, app);
@@ -1363,11 +1396,7 @@ void renderFrame(pathtracer::platform::Window& window, pathtracer::platform::Dis
     }
     GL_CALL(app.frameFence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
     recordReadiness(app, pathTraceSnapshot);
-
-    if (app.statsEnabled) {
-        // After swapBuffers, so the dashboard's write(2) lands in the frame's slack. It times its own draw, the stages being zeroed first.
-        updateDashboard(app, pathTraceSnapshot, dtSeconds * 1000.0F, viewportWidth, viewportHeight);
-    }
+    updateMonitor(app, finishedPasses, dtSeconds * 1000.0F);
     if (app.bench) {
         captureBenchFrame(window, app, *app.bench, finishedPasses, pathTraceSnapshot, dtSeconds * 1000.0F, frameNow);
     }
@@ -1377,8 +1406,6 @@ struct Options {
     std::string scenePath = ASSET_ROOT_DIR "/scenes/cornell.json";
     // -preset NAME: config/presets/NAME.json over profile.json; beauty, or proxy (the benchmark workload) under -bench.
     std::optional<std::string> preset;
-    // Off by default: the live dashboard redraws in place, wrong for anything scripted. Always compiled in, so -stats measures what ships.
-    bool stats = false;
     // -bench PATH: run one accumulation at the profile's size and samples, append it to this benchmark log (bench_log.h), exit.
     std::string benchLogPath;
     // -bench-aovs A,B,C: AovId sequence the run walks, one stage per entry. Empty = today's single-stage capture.
@@ -1450,8 +1477,6 @@ std::optional<Options> parseOptions(int argc, char** argv) {
                 return std::nullopt;
             }
             options.preset = argv[++i];
-        } else if (std::strcmp(argv[i], "-stats") == 0) {
-            options.stats = true;
         } else if (std::strcmp(argv[i], "-bench") == 0) {
             if (i + 1 >= argc) {
                 std::cerr << "pathtracer: -bench expects a value\n";
@@ -1487,7 +1512,7 @@ std::optional<Options> parseOptions(int argc, char** argv) {
             ++i;
         } else {
             std::cerr << "pathtracer: unknown flag " << argv[i]
-                       << "\n  usage: pathtracer [-scene path/to/scene.json] [-preset beauty|proxy|research] [-stats] [-bench log.jsonl]"
+                       << "\n  usage: pathtracer [-scene path/to/scene.json] [-preset beauty|proxy|research] [-bench log.jsonl]"
                        << " [-bench-aovs beauty,normal,...] [-size WxH] [-spp N]\n";
             return std::nullopt;
         }
@@ -1561,7 +1586,7 @@ int runApp(const Options& options, const pathtracer::config::SceneConfig& sceneC
     glfwSwapInterval(0);
     pathtracer::platform::DisplayLink displayLink(window);
 
-    std::optional<AppResources> app = initializeApp(sceneConfig, profileConfig, window, options.scenePath, options.stats,
+    std::optional<AppResources> app = initializeApp(sceneConfig, profileConfig, window, options.scenePath,
                                                     1.0 / displayLink.refreshPeriodSeconds());
     if (!app) {
         return EXIT_FAILURE;
@@ -1571,6 +1596,12 @@ int runApp(const Options& options, const pathtracer::config::SceneConfig& sceneC
         app->scene.accel, app->scene.model.shadingTriangles, app->scene.model.instances, app->scene.instanceLightIndex,
         app->scene.environmentMap, app->scene.lights, app->scene.volumes);
 
+    // Built hidden while the viewer's context is current; the View menu below is what shows it.
+    app->monitor = std::make_unique<pathtracer::debug::PerfMonitorWindow>(
+        monitorOwners(sceneConfig, app->scene),
+        startupSpec(app->scene, sceneConfig, profileConfig, options.scenePath, app->refreshHz, app->gpuInfo));
+    app->windowMenu = std::make_unique<pathtracer::platform::WindowMenu>([&app = *app] { app.showHud = !app.showHud; },
+                                                                         [&app = *app] { setMonitorOpen(app, !app.monitor->visible()); });
     wireCallbacks(window, *app);
     if (!options.benchLogPath.empty()) {
         configureBench(*app, options, argc, argv);

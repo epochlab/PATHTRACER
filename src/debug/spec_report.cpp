@@ -1,5 +1,6 @@
 #include "pathtracer/debug/spec_report.h"
 
+#include <array>
 #include <cstdarg>
 #include <cstdio>
 #include <filesystem>
@@ -15,17 +16,15 @@ namespace {
 constexpr double kMiB = 1024.0 * 1024.0;
 constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
 
-// printf, not iostream: a fixed label column on the 78-column grid; each row owns its format, an empty label continues the previous.
-__attribute__((format(printf, 2, 3))) void row(const char* label, const char* format, ...) {
-    std::printf("  %-12s", label);
+// One value cell, printf-formatted, as each row owns its format.
+__attribute__((format(printf, 1, 2))) std::string format(const char* pattern, ...) {
+    std::array<char, 256> buffer{};
     std::va_list args;
-    va_start(args, format);
-    std::vprintf(format, args);
+    va_start(args, pattern);
+    std::vsnprintf(buffer.data(), buffer.size(), pattern, args);
     va_end(args);
-    std::putchar('\n');
+    return buffer.data();
 }
-
-void section(const char* name) { std::printf("\n%s\n", name); }
 
 // The error_code overload: relative() throws on a filesystem error, and shortening a path for display must not abort startup.
 std::string displayPath(const char* path) {
@@ -39,72 +38,59 @@ std::string displayPath(const char* path) {
 }
 
 // Two levels reported separately: E-cores are several times slower, so a pool sized to hw.logicalcpu is not N equal workers.
-void printHost(const HostInfo& host) {
-    row("os", "macOS %s (build %s)", host.osProductVersion.c_str(), host.osBuild.c_str());
+void addHost(SpecSection& section, const HostInfo& host) {
+    section.rows.emplace_back("os", format("macOS %s (build %s)", host.osProductVersion.c_str(), host.osBuild.c_str()));
     if (!host.perfLevel1Name.empty()) {
-        row("cpu", "%d logical cores", host.logicalCpuTotal);
-        row("", "%d %s (L2 %.1f MiB) + %d %s (L2 %.1f MiB)", host.perfLevel0LogicalCpu,
-            host.perfLevel0Name.c_str(), static_cast<double>(host.perfLevel0L2Bytes) / kMiB,
-            host.perfLevel1LogicalCpu, host.perfLevel1Name.c_str(),
-            static_cast<double>(host.perfLevel1L2Bytes) / kMiB);
+        section.rows.emplace_back("cpu", format("%d logical cores: %d %s (L2 %.1f MiB) + %d %s (L2 %.1f MiB)", host.logicalCpuTotal,
+                                                host.perfLevel0LogicalCpu, host.perfLevel0Name.c_str(),
+                                                static_cast<double>(host.perfLevel0L2Bytes) / kMiB, host.perfLevel1LogicalCpu,
+                                                host.perfLevel1Name.c_str(), static_cast<double>(host.perfLevel1L2Bytes) / kMiB));
     } else {
-        row("cpu", "%d logical cores (L2 %.1f MiB)", host.logicalCpuTotal,
-            static_cast<double>(host.perfLevel0L2Bytes) / kMiB);
+        section.rows.emplace_back("cpu", format("%d logical cores (L2 %.1f MiB)", host.logicalCpuTotal,
+                                                static_cast<double>(host.perfLevel0L2Bytes) / kMiB));
     }
-    row("memory", "%.2f GiB  %d B cache line", static_cast<double>(totalSystemBytes()) / kGiB,
-        host.cacheLineBytes);
-}
-
-// Compiler alone on its row because __VERSION__ is long and unbounded; the flags and the SHA they applied to stay together.
-void printBuild(const BuildInfo& build, const LibraryVersions& libs) {
-    row("compiler", "%s", build.compiler);
-    row("flags", "-march=%s  IPO %s", build.march, build.ipo ? "on" : "off");
-    row("libraries", "embree %s  oiio %s  ocio %s  glew %s  glm %s", libs.embree.c_str(),
-        libs.oiio.c_str(), libs.ocio.c_str(), libs.glew.c_str(), libs.glm.c_str());
-    // glfw last and alone: glfwGetVersionString appends its backend list, making this field ~50 columns where the others are ~12.
-    row("glfw", "%s", libs.glfw.c_str());
+    section.rows.emplace_back("memory", format("%.2f GiB  %d B cache line", static_cast<double>(totalSystemBytes()) / kGiB,
+                                               host.cacheLineBytes));
 }
 
 }  // namespace
 
-void printSpec(const EngineSpec& spec, const GpuInfo& gpu) {
+std::vector<SpecSection> engineSpec(const EngineSpec& spec, const GpuInfo& gpu) {
     const BuildInfo build = buildInfo();
-    std::printf("pathtracer  %s  %s\n", build.buildType, build.gitSha);
+    const LibraryVersions libs = queryLibraryVersions();
+    SpecSection buildSection{"BUILD", {}};
+    buildSection.rows.emplace_back("version", format("%s  %s", build.buildType, build.gitSha));
+    buildSection.rows.emplace_back("compiler", build.compiler);
+    buildSection.rows.emplace_back("flags", format("-march=%s  IPO %s", build.march, build.ipo ? "on" : "off"));
+    buildSection.rows.emplace_back("libraries", format("embree %s  oiio %s  ocio %s  glew %s  glm %s", libs.embree.c_str(), libs.oiio.c_str(),
+                                                       libs.ocio.c_str(), libs.glew.c_str(), libs.glm.c_str()));
+    buildSection.rows.emplace_back("glfw", libs.glfw);
 
-    section("BUILD");
-    printBuild(build, queryLibraryVersions());
-
-    section("SYSTEM");
-    printHost(queryHostInfo());
+    SpecSection system{"SYSTEM", {}};
+    addHost(system, queryHostInfo());
     // GL_RENDERER leads the gpu row: on a unified-memory part it names the machine as well as the GPU, hence no CPU brand row above.
-    row("gpu", "%s  %s  %.2f Hz", gpu.renderer.c_str(), gpu.version.c_str(), spec.refreshHz);
-    row("extensions", "GL_KHR_debug %s  GL_ARB_timer_query %s", spec.khrDebugAvailable ? "yes" : "no",
-        spec.gpuTimerAvailable ? "yes" : "no");
+    system.rows.emplace_back("gpu", format("%s  %s  %.2f Hz", gpu.renderer.c_str(), gpu.version.c_str(), spec.refreshHz));
+    system.rows.emplace_back("extensions", format("GL_KHR_debug %s  GL_ARB_timer_query %s", spec.khrDebugAvailable ? "yes" : "no",
+                                                  spec.gpuTimerAvailable ? "yes" : "no"));
 
-    section("SCENE");
-    // Paths stay alone on their rows: both are unbounded, so packing either beside a fixed field is what makes the block wrap.
-    row("file", "%s", displayPath(spec.scenePath).c_str());
-    row("geometry", "%d instances (%d light)  %d triangles", spec.instanceCount, spec.lightCount,
-        spec.triangleCount);
-    row("hdri", "%s", spec.hdriPath);
-    row("load", "model %.1f ms  bvh %.1f ms  bvh %.1f MiB", spec.modelLoadMs, spec.bvhBuildMs,
-        static_cast<double>(spec.bvhBytes) / kMiB);
+    SpecSection scene{"SCENE", {}};
+    scene.rows.emplace_back("file", displayPath(spec.scenePath));
+    scene.rows.emplace_back("geometry", format("%d instances (%d light)  %d triangles", spec.instanceCount, spec.lightCount, spec.triangleCount));
+    scene.rows.emplace_back("hdri", spec.hdriPath);
+    scene.rows.emplace_back("load", format("model %.1f ms  bvh %.1f ms  bvh %.1f MiB", spec.modelLoadMs, spec.bvhBuildMs,
+                                           static_cast<double>(spec.bvhBytes) / kMiB));
 
-    section("RENDER");
-    row("resolution", "%dx%d  scale %.2f (interactive %.2f)  aov %s", spec.imageWidth,
-        spec.imageHeight, spec.renderScale, spec.interactiveRenderScale, spec.aovName);
-    row("path trace", "%u threads  %d bounces  RR@%d",
-        spec.pathTraceThreads, spec.maxBounces,
-        spec.russianRouletteStartBounce);
-    if (spec.samplesPerPixel > 0) {
-        row("sampling", "%d spp  ao range %.2f", spec.samplesPerPixel,
-            static_cast<double>(spec.aoMaxDistance));
-    } else {
-        row("sampling", "unlimited samples  ao range %.2f", static_cast<double>(spec.aoMaxDistance));
-    }
-    row("gbuffer", "%u threads", spec.gbufferThreads);
-
-    std::fflush(stdout);
+    SpecSection render{"RENDER", {}};
+    render.rows.emplace_back("resolution", format("%dx%d  scale %.2f (interactive %.2f)  aov %s", spec.imageWidth, spec.imageHeight,
+                                                  static_cast<double>(spec.renderScale), static_cast<double>(spec.interactiveRenderScale),
+                                                  spec.aovName));
+    render.rows.emplace_back("path trace", format("%u threads  %d bounces  RR@%d", spec.pathTraceThreads, spec.maxBounces,
+                                                  spec.russianRouletteStartBounce));
+    render.rows.emplace_back("sampling", spec.samplesPerPixel > 0
+                                             ? format("%d spp  ao range %.2f", spec.samplesPerPixel, static_cast<double>(spec.aoMaxDistance))
+                                             : format("unlimited samples  ao range %.2f", static_cast<double>(spec.aoMaxDistance)));
+    render.rows.emplace_back("gbuffer", format("%u threads", spec.gbufferThreads));
+    return {std::move(buildSection), std::move(system), std::move(scene), std::move(render)};
 }
 
 }  // namespace pathtracer::debug
