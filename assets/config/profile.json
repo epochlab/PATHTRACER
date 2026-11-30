@@ -39,7 +39,7 @@
     "pathTracer": {
         "samplesPerPixel": 64,
         "maxBounces": 8,
-        "russianRouletteStartBounce": 3,
+        "russianRouletteStartBounce": 4,
         "aoMaxDistance": 1.0,
         "replicates": 4,
         "guideProbability": 0.5,

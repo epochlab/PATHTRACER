@@ -3,6 +3,14 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Roulette from bounce 4
+
+Russian roulette now starts at bounce 4 instead of 3 (`pathTracer.russianRouletteStartBounce`), chosen with the performance monitor
+for the fastest finished frame. Evidence is in `results/performance_monitor/sweep`.
+
+- perf: cornell finishes in 0.958x the time [0.953, 0.961] over 20 paired rounds; macbeth, stump, cloud and 2AFC are not resolved.
+- perf: noise (relMSE over 4 seeds) is 0.94x on cornell and 0.95x on cloud, and unchanged on the other three.
+
 ## Performance monitor
 
 A live performance monitor shows where a frame's time goes: by feature, by object and material, and per pixel. Open it from
