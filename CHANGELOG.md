@@ -6,7 +6,7 @@ their own sequence; every entry above them is standalone, most recent first.
 ## Roulette from bounce 4
 
 Russian roulette now starts at bounce 4 instead of 3 (`pathTracer.russianRouletteStartBounce`), chosen with the performance monitor
-for the fastest finished frame. Evidence is in `results/performance_monitor/sweep`.
+for the fastest finished frame.
 
 - perf: cornell finishes in 0.958x the time [0.953, 0.961] over 20 paired rounds; macbeth, stump, cloud and 2AFC are not resolved.
 - perf: noise (relMSE over 4 seeds) is 0.94x on cornell and 0.95x on cloud, and unchanged on the other three.
@@ -14,7 +14,7 @@ for the fastest finished frame. Evidence is in `results/performance_monitor/swee
 ## Performance monitor
 
 A live performance monitor shows where a frame's time goes: by feature, by object and material, and per pixel. Open it from
-**View > Performance Monitor**. The terminal now prints errors only. Evidence is in `results/performance_monitor`.
+**View > Performance Monitor**. The terminal now prints errors only.
 
 - feat: **sampling profiler** (`debug/profiler`).
   - Each pool worker holds a cache-line-aligned tag: up to four nested zones (Path rays, Light sampling, Manifold NEE > trials, ...)
@@ -45,7 +45,7 @@ A live performance monitor shows where a frame's time goes: by feature, by objec
   - Adaptive retire is timed apart from accumulate. `-bench` gains `pass_retire_ms` and `monitor_ms`.
 - test: zone nesting and restore, including a throw; sampled shares against a timed synthetic workload's own split; frame sums,
   restarts and skips; bit-identical images with sampling on; Pixel Cost's lane, cost bound and display; the profile key.
-- Findings at the beauty preset (`results/performance_monitor/README.md`):
+- Findings at the beauty preset:
   - Every shipped scene stops at the 64-sample cap.
   - Cornell's frame is path guiding 19.1%, manifold NEE 14.3%, BSDF evaluation 13.9% and light sampling 12.3%.
   - Cloud's is 43.6% shadow-ray volume transmittance and 12.2% idle cores.
@@ -65,8 +65,7 @@ pose no longer reproduced its image. The rebuild now carries the mark too. Corne
 Russian roulette now reads basic radiance. A camera path crossing into a medium of index n carries radiance compressed by
 (n_from/n_to)^2 (Veach 1997 sec. 5.2), and the albedo rule read that throughput: inside N-BK7 its odds fell to about 0.43 of the light
 the path carries. Each bulk crossing now divides a path's eta scale by the square of the index ratio its lobe bent by, and roulette's
-odds multiply by it, as pbrt-v4's `etaScale` and Mitsuba 3 do. Manifold NEE's firing odds read the same rule and follow. Evidence in
-`results/roulette_eta`.
+odds multiply by it, as pbrt-v4's `etaScale` and Mitsuba 3 do. Manifold NEE's firing odds read the same rule and follow.
 
 - Unbiased. Paths that cross no bulk boundary are untouched: macbeth, stump and cloud are bit-identical to main over 12 renders each.
 - With roulette from bounce 3, few paths are still inside the glass or water when it acts. Cornell's glass sphere and the ocean's water
@@ -83,7 +82,7 @@ Efficiency-aware Russian roulette and splitting (Rath et al. 2022) was built, me
 f sqrt(w^2 E[L^2]/c) for roulette and f sqrt(w^2 Var[L]/c) for splitting, learnt in Rath's octree. The pixel weights came from the
 adaptive sampler's error metric at an OIDN-denoised estimate. It was unbiased, and the albedo rule's renders stayed bit-identical where
 nothing was learnt. It was less efficient at equal time on every scene: 0.60-0.97x on cornell, cloud, stump and macbeth (512x256, 64
-passes, 2 seeds). Evidence and the patch are in `results/efficiency_splitting`.
+passes, 2 seeds).
 
 - The learnt roulette costs more error than it saves time. Alone it took cloud to relMSE 1.89x at 0.60x time and cornell to 1.15x at
   0.97x. Its derivation assumes independent samples; the renderer's scrambled Sobol samples stratify the first bounces, and ending
@@ -102,7 +101,6 @@ solution weighted by SMS's unbiased trial count (Zeltner et al. 2020). It runs o
 `casters` key, so a scene that lists none renders bit-identical to main (35 scene and AOV pairs) at unchanged speed (1.006x,
 interval [0.999, 1.013], unresolved). On the new choppy ocean it has 0.32-0.55x main's relMSE at equal samples, but costs 2.9-3.5x
 per pass, so it is 0.62-0.88x as efficient at equal time; 4096-pass references from both agree (0.99985, -0.20 standard errors).
-Evidence in `results/manifold_nee_production`.
 
 - feat: scene key `casters`, a list of node names; load refuses an unknown name or a caster that is not smooth, all-delta and
   untextured in its index, weight, metalness and dispersion.
@@ -123,7 +121,7 @@ Evidence in `results/manifold_nee_production`.
 
 Adjoint-driven Russian roulette and splitting (Vorba and Křivánek 2016) was built on Open PGL's radiance caches and OIDN-denoised
 pixel estimates, measured and reverted. It was unbiased, but less efficient at equal time on all six evidence scenes (0.43-0.97x,
-512x256, 16-256 passes, 4 seeds). Evidence and the patch are in `results/roulette_splitting`.
+512x256, 16-256 passes, 4 seeds).
 
 - Its roulette ends direct-lit paths too early: NEE has already taken the first vertex's direct light, so the continuation expects
   only the pixel's indirect share. Cornell fell from 1.6 to 1.1 bounces per path, and relMSE rose 1.4-2.1x.
@@ -142,11 +140,11 @@ vector code. Each op keeps glm's per-lane rounding and order: every render is bi
 sqrt, max, clamp, mix, select and the sigmoid to glm's bit for bit over signed zeros, subnormals, infinities and NaN (the lane max and
 min skip a NaN lane, where glm's fold kept the first). Pass time 2.0-4.2% lower on cornell, stump, cloud, cornell_sss,
 2AFC and a thin-film and coat scene (20 paired rounds, resolved; macbeth unresolved). Vector exp/log/pow/cos/atan2 from
-`<simd/math.h>` (1-3 ulp from libm) measured slower on cornell_sss and were not kept. Evidence in `results/wavelength_simd`.
+`<simd/math.h>` (1-3 ulp from libm) measured slower on cornell_sss and were not kept.
 
 ## CPU profile: wavelength SIMD in, packets and pool wake-up out
 
-Three CPU speedups were profiled on main before any roadmap row. Evidence is in `results/cpu_profile`.
+Three CPU speedups were profiled on main before any roadmap row.
 
 - Wavelength SIMD: 12-25% of the floating-point ops in the hot spectral functions are vector ops; per-lane divides, square
   roots and signs run one lane at a time. Storing `SampledSpectrum` as a native 4-wide vector alone gave pass time B/A 0.968 on
@@ -166,8 +164,7 @@ Three CPU speedups were profiled on main before any roadmap row. Evidence is in 
 
 Path guiding through Open PGL v0.7.1, integrated as production renderers do (Herholz et al., SIGGRAPH 2025 course; Blender Cycles),
 unbiased and deterministic, on by default at `pathTracer.guideProbability` 0.5 (0 turns it off). The ceiling-lit cornell is 1.69x as
-efficient at 256 spp; cornell (0.78-0.90x) and stump (0.86-0.93x) pay its per-vertex cost at equal time. Evidence and a cost profile
-are in `results/path_guiding_production`.
+efficient at 256 spp; cornell (0.78-0.90x) and stump (0.86-0.93x) pay its per-vertex cost at equal time.
 
 - feat: **guided continuation (Vorba et al. 2014; Muller et al. 2017; Open PGL, Ruppert et al. 2020).** Open PGL learns each region's
   incident light and the guide draws from it times the cosine (or the Henyey-Greenstein phase in a volume). Where the BSDF's
@@ -194,7 +191,7 @@ are in `results/path_guiding_production`.
 ## Guide-table inversion rejected
 
 A guide table (Chen and Asau 1974) for the wavelength and pixel-filter CDF inversions was built, measured and reverted: images
-were bit-identical, but nothing got faster. Evidence is in `results/guide_table`.
+were bit-identical, but nothing got faster.
 
 - Pass time B/A, 20 interleaved paired rounds: 11 of 12 scene and size pairs unresolved, macbeth and 2AFC among them at both
   sizes (macbeth interactive 0.993 [0.981, 1.006]). Proxy cloud's 0.946 [0.904, 1.000] is background load, not the change:
@@ -207,8 +204,7 @@ were bit-identical, but nothing got faster. Evidence is in `results/guide_table`
 
 ## Pass scheduling
 
-Each pass now keeps every core busy to its end, and reports how busy the cores were. Images are bit-identical. Evidence is in
-`results/pass_scheduling`.
+Each pass now keeps every core busy to its end, and reports how busy the cores were. Images are bit-identical.
 
 - perf: **factoring split (Hummel, Schonberg and Flynn 1992).** A pass's texel list was cut into 16 equal chunks for 8 workers,
   so a pass ended when its slowest chunk did: 14.7% of each trace dispatch was that tail at the interactive scale (205x115).
@@ -232,7 +228,7 @@ Each pass now keeps every core busy to its end, and reports how busy the cores w
 ## Blue noise beyond one dimension
 
 The sampler now spreads error as blue noise in every dimension at the final sample count, not one translated scalar mask that
-faded past 1 spp (Heitz et al. 2019 Sec. 1). Evidence is in `results/blue_noise_sampling`.
+faded past 1 spp (Heitz et al. 2019 Sec. 1).
 
 - feat: **Z-order Sobol (Ahmed and Wonka 2020), as pbrt-v4's ZSobolSampler and Cycles' Blue-Noise pattern.** Each pixel takes an
   aligned block of one Owen-scrambled Sobol sequence at its base-4-scrambled Morton rank, so every aligned 2^k x 2^k pixel square
@@ -272,7 +268,7 @@ Measured on cornell, macbeth and stump at 512x256, 4 seeds, against a 4096-pass 
 
 ## Walk proxy support
 
-The rough dielectric walk's MIS density could be zero where the BSDF has value. Evidence is in `results/walk_proxy_support`.
+The rough dielectric walk's MIS density could be zero where the BSDF has value.
 
 - fix: **the 2+ order density covers both sides.** `walkProxyPdf` split the 2+ orders' cosine lobe by the escape table's energy
   per side. In 675 of 131072 cells, smooth dense interfaces past the critical angle, none of the table's walks transmitted, so
@@ -286,7 +282,7 @@ The rough dielectric walk's MIS density could be zero where the BSDF has value. 
 ## A/B tuning
 
 Three local speed-ups found by profiling were measured on the proxy preset. Each run was 20 interleaved paired rounds of
-`bench_compare`, and each candidate had to keep its output bit-identical. Evidence is in `results/ab_tuning`.
+`bench_compare`, and each candidate had to keep its output bit-identical.
 
 - perf: **branch-free CDF inversion.** `invertCdf` searches by branch-free halving (Khuong and Morin 2017) instead of
   `std::upper_bound`. It returns the same bin and fraction, so renders are bit-identical. Every CDF inversion uses it: hero
@@ -307,7 +303,7 @@ Three local speed-ups found by profiling were measured on the proxy preset. Each
 
 Every render setting and physical constant is now checked against Manuka (Fascione et al. 2018) and the PhysLight specification
 (Langlands and Fascione 2020; wetadigital/physlight v1.3). One mismatch is fixed: the camera's exposure constant. Every other
-setting matches or differs for a stated reason. Evidence is in `results/physlight_audit`.
+setting matches or differs for a stated reason.
 
 - fix: **exposure follows PhysLight's imaging constant.** The display gain on luminance is pi t S / (C N^2) with C = 312.5
   (v1.3 eq 2.6-2.8). A grey card of albedo rho lit at E_v = C N^2 / (t S) now renders at rho.
@@ -360,8 +356,7 @@ Adaptive sampling judged every texel's relative error alike and alone. Following
 2018), each texel's error is now weighed by a luminance range taken from the camera's exposure, and its stop is checked against
 the pooled variance of its neighbourhood and the filter supports of texels still sampling. Where the old rule stopped texels on
 lucky spreads, low-frequency (16 px) error halves (macbeth and stump at threshold 0.05: 2.6-4.9x efficiency on it). Elsewhere the
-pooling is conservative across material boundaries and costs 25-77% more samples for unchanged error. Evidence is in
-`results/adaptive_refinements`.
+pooling is conservative across material boundaries and costs 25-77% more samples for unchanged error.
 
 - feat: **luminance window**. Each channel's variance of the mean is divided by (l^2 + f^2)(1 + mu_c^2) in exposed units, where l
   is the mean channel level, mu_c the channel's mean, the clip at exposed 1 (`1 / exposureGain`, the over-range readout's point)
@@ -405,7 +400,7 @@ Metals were RGB F82 fits, glass dispersed by a two-term Cauchy fit through its A
 texture, so every one reached the path's wavelengths through RGB upsampling. Measured data now drives them directly, tabulated on
 the CIE 1 nm grid and read at the path's wavelengths. Under CIE FL11 the chart's patch chromaticity error against
 reflectance x lamp x CIE 1931 drops from a mean 0.0055 du'v' (worst 0.018) to 0.00025, Monte Carlo noise; under daylight both
-were already exact. Evidence is in `results/spectral_data`.
+were already exact.
 
 - feat: **measured bindings** in material files, beside `randomChecker`:
   - `{"spectrum": "<csv>"}` on base_color, specular_color or transmission_color: `nm,value` rows in [0, 1], extended at the
@@ -436,7 +431,7 @@ were already exact. Evidence is in `results/spectral_data`.
 
 Lights were a kelvin or an RGB colour. Each light now takes a real lamp's spectrum: CIE 015:2018's tabulated lamps, a measured
 spectral power distribution, and an optional filter, following PhysLight's emitter times tint (Langlands and Fascione 2020).
-The shipped cornell scenes use LED-B3 and 2AFC uses LED-B5. Evidence is in `results/emission_spectra`.
+The shipped cornell scenes use LED-B3 and 2AFC uses LED-B5.
 
 - feat: **CIE lamps** by `"illuminant"`: FL1-FL12, FL3.1-FL3.15, LED-B1-B5, LED-BH1, LED-RGB1, LED-V1, LED-V2 (CIE's 1 nm
   tables) and HP1-HP5 (5 nm). The CSVs are copied verbatim from CIE's datasets (DOIs and sha256 in each `.inc` header).
@@ -471,8 +466,7 @@ data are reframed. The ColorChecker (macbeth scene) is the colour, luminance and
 
 Each MIS weight was computed inside its technique while the path was traced. Now techniques only append to a per-path acyclic
 graph that caches their unweighted values and densities, and every weight is applied after construction, as Manuka does (Fascione
-et al. 2018 sec. 3.3). A new technique then adds a node rather than re-deriving another's weight. Evidence is in
-`results/path_vertex_graph`.
+et al. 2018 sec. 3.3). A new technique then adds a node rather than re-deriving another's weight.
 
 - refactor: **path vertex graph** (`path_graph.h`).
   - `tracePath` appends scattering vertices (the camera, surface vertices, volume scatterings and walk collisions) and light nodes:
@@ -622,7 +616,7 @@ duplicated logic and invariant work. Output is byte-identical apart from the two
   images are byte-identical; the rest are exactly the two changes above.
   - Every paired timing interval contains 1: render_beauty cornell 1.003 and stump 1.009, viewer trace 1.003, G-buffer 1.011.
   - The viewer, render_beauty, libpathtracer_c and pathtracer_core are 4-8 KB smaller.
-  - Evidence is in `results/codebase_review`.
+  -
 
 ## Normal-map noise
 
@@ -646,7 +640,7 @@ A later vertex's glossy peak toward the light was then weighted by neither strat
   - Passes seeds 1-40 and `--calibrate`.
 - note: on a close-up of the stump at roughness 0.25, per-pixel variance falls 3.0x on average and 11x at its 99.9th percentile. The
   mean moves +0.03% (0.18 standard errors). The shipped stump (roughness 0.78-1.0) is unchanged within noise, and paired pass time is
-  1.005-1.011x. Evidence is in `results/normal_map_noise`.
+  1.005-1.011x.
 
 ## Smith-exact dielectric multiple scattering
 
@@ -679,7 +673,7 @@ directional. Every rough interface now scatters by a random walk on its Smith mi
     varied in one pass of eight.
 - note: renders move within seed noise (rough glass, cornell, stump, macbeth, cornell_sss), and the share's spread over mu reaches 0.40.
   - Cost: NEE evaluates every rough dielectric's 2+ orders with two walks. Paired pass time is 1.37x on rough-glass cornell, 1.23x on
-    cornell (rough plastic walls) and 1.04x on the stump. Evidence is in `results/smith_exact_transmission`.
+    cornell (rough plastic walls) and 1.04x on the stump.
 - note: below roughness 0.3, order-2 reflections off facets met from below make uniform-in-bin evaluation heavy-tailed. The check
   sweeps 0.3 and up; at 0.15 the evaluation converges to the draws at 1e7 evaluations per bin.
 
@@ -723,9 +717,6 @@ triangle, which separated three causes.
 - note: `bsdf.normal_map_sampling_matches_evaluation` fails identically on `main`; it is the open "Normal-map noise" item.
 - docs: roadmap regrouped, with an "On hold" table.
 
-Evidence is in `results/displacement_bounds`: before/after mosaics, `evidence_*.json`, `mutations.sh`, `bench_*.txt` and
-`diagnose.py`.
-
 ## Kelvin light keys and CIE daylight
 
 Scene lights are now authored in units, as the environment's `lux` and the lights' `lumens` already were: `temperature` is
@@ -743,7 +734,6 @@ the CIE daylight locus instead, which lies just green of the Planckian one, so d
   `colour.daylight_has_unit_luminance_and_refuses_outside_its_range`; io rows for the retired keys, an illuminant beside `color`,
   an unknown illuminant and daylight at 3999 and 25001 K; `test_light_kelvins_keep_each_lights_illuminant`.
 - note: cornell, cornell_sss, cornell_research, macbeth and stump render pixel-identical to `main`; render cost is unchanged.
-  Evidence in `results/kelvin_light_keys`.
 
 ## Research camera pose moves to cornell_research.json
 
@@ -794,7 +784,7 @@ tighter bands found a renderer error the old ones hid, an OpenPBR limitation, an
   - `normal_map_sampling_matches_evaluation` fails on any seed. It passed only on its fixed one. Its roadmap row,
     Normal-map noise, stands.
   - Calibration: 34 UNDERIVED before; 0 UNDERIVED or UNSEEDED after. A 0.5% BSDF energy gain fails 8 of 9 furnaces (old: 0).
-    A 1% quad-light gain fails the irradiance and window tests (old: neither). Evidence is in `results/derived_tolerances`.
+    A 1% quad-light gain fails the irradiance and window tests (old: neither).
 
 ## Hexagonal cropping
 
@@ -820,7 +810,6 @@ taller than wide. A hexagonal pinhole frame no longer sees 15% more horizontal f
   - `c_abi.lattice_rows_size_the_outputs`.
   - The hexagonal API and ABI checks allocate and verify `width x rows`.
   - pytest pins 37 rows on the 64x32 lat-long.
-- note: evidence is in `results/hexagonal_cropping`.
   - Square output is byte-identical.
   - At a matched 64x37 buffer, the old and new builds compute bit-identical work at equal cost (`render_beauty` B/A 0.9967
     [0.9765, 1.0097]).
@@ -860,7 +849,6 @@ cone-opponent space, so both are removed with them.
   - `display_premap_applies_to_exactly_three_aovs` replaces the four-AOV check.
   - `io.profile_config_ao_max_distance` replaces `profile_config_scene_scale_distances`.
   - pytest expects 33 AOVs.
-- note: evidence is in `results/remove_analysis_aovs`.
   - All 33 surviving AOVs are byte-identical to `main` on cornell and macbeth (proxy) and on cornell (research, hexagonal).
   - Timing B/A for the G-buffer, `render_beauty` and the viewer is 1.002, 0.991 and 0.995, and every confidence interval contains 1.
   - The binaries are 73-194 KB smaller.
@@ -889,7 +877,7 @@ file in `config/presets/` is a named preset and an RFC 7396 merge patch over it:
   - `io.profile_config_override_replaces_only_named_keys` and `io.profile_config_override_rejects_malformed`.
   - `api.open_takes_the_named_preset`, `c_abi.open_takes_the_named_preset`.
   - The pytest fixture opens proxy. New pytest tests: `test_named_preset_overrides_profile_json` and `test_unknown_preset_raises`.
-- note: in `results/render_presets`, at 512x256 @ 16, these runs trace the same rays and produce the same floats as before:
+- note: at 512x256 @ 16, these runs trace the same rays and produce the same floats as before:
   - `-preset research`, against the old `profile.json`, in `render_beauty` and the viewer bench;
   - `render_beauty`'s default, against `kBench*`;
   - the viewer's `-bench` default, when compared at the same interactive scale. Beauty's 0.1 adds a launch generation, which moves
@@ -900,7 +888,7 @@ file in `config/presets/` is a named preset and an RFC 7396 merge patch over it:
 - fix: HUD FPS is now the path tracer's pass rate (`debug::PassRate`): finished passes per second over the accumulation shown, restarting
   on a new generation and skipping cancelled passes. It used to read 60 because it counted the vsync-paced display loop, which runs apart
   from the driver thread. At 256x128 @ 16 it reads 22.5 on cornell (44.4 ms) and 204.7 on macbeth (4.9 ms). Both lie within the spread of
-  the bench's per-run mean `pass_ms`: 27.1-49.4 ms and 4.4-4.6 ms (`results/hud_pass_rate`).
+  the bench's per-run mean `pass_ms`: 27.1-49.4 ms and 4.4-4.6 ms.
 - The display loop keeps its own `Display` line, sparkline and min/max. The `s/pass` readout is removed, because it showed only the last
   pass and the FPS line now gives the mean pass time. The `ready N ms` line is removed from the HUD; the bench still logs `ready_ms`.
   The bench shows no cost change: `pass_ms` and `frame_ms` B/A are within noise.
@@ -929,8 +917,7 @@ scale and Contrast Sensitivity uses its octave cascade.
 `pathTracer.samplesPerPixel` is now the total samples per pixel of a finished frame, and `maxSamples` is removed. Before, the viewer
 ran `maxSamples` (16) passes of `samplesPerPixel` (3) = 48 spp, its HUD counted passes, and Python ran `samples` passes of 1 spp, so
 one profile meant different images. Every pass is now one sample in every path, so the cap, replicate rounds and adaptive checkpoints
-all count samples. The shipped value is 64, the first cap on the checkpoint ladder (4 x 2^k) above the old 48. Evidence is in
-`results/sampling_budget`.
+all count samples. The shipped value is 64, the first cap on the checkpoint ladder (4 x 2^k) above the old 48.
 - **Profile (breaking):** `samplesPerPixel` >= 0, 0 being unbounded (progressive only), and a multiple of `replicates`, so each
   replicate gets an equal share. 1 spp therefore needs `replicates` 1 and adaptive off. A stale `maxSamples` key is ignored.
 - **Viewer:** `-max-samples N` is now `-spp N`. The HUD reads "64 / 64 samples" in true spp, and the startup spec drops "spp/pass".
@@ -957,7 +944,7 @@ all count samples. The shipped value is 64, the first cap on the checkpoint ladd
 ## Foveated sampling
 
 Adaptive sampling now loosens each texel's noise target with its angle from the frame centre, so the periphery stops sooner. The new
-profile key is `pathTracer.adaptive.foveation.marSlope` (shipped 0.022; 0 is off). Evidence is in `results/foveated_sampling`.
+profile key is `pathTracer.adaptive.foveation.marSlope` (shipped 0.022; 0 is off).
 - **Observer:** stands at the camera and fixates the frame centre, as for the Contrast Sensitivity AOV. Camera rays give each texel's
   eccentricity and solid angle directly, so no viewing distance is needed and every lens and lattice is covered.
 - **Model:** the minimum angle of resolution grows linearly, w(e) = w0 + m e with w0 = 1/48 deg (Guenter et al. 2012, whose study
@@ -981,8 +968,7 @@ profile key is `pathTracer.adaptive.foveation.marSlope` (shipped 0.022; 0 is off
 
 ## Render mode: progressive or offline
 
-New HUD dropdown in the Frame section, starting from `render.renderMode` (`"progressive"` or `"offline"`). Evidence is in
-`results/render_mode`.
+New HUD dropdown in the Frame section, starting from `render.renderMode` (`"progressive"` or `"offline"`).
 - **Offline:** every pass still folds into the running mean, but the driver reduces and publishes only a finished accumulation: at the
   pass cap, or once adaptive sampling has stopped every texel. The screen holds the last finished frame until the next one is ready.
   The display upload, filters, OIDN and bloom therefore run once per accumulation instead of once per pass. The trace always runs at
@@ -1011,7 +997,7 @@ New HUD dropdown in the Frame section, starting from `render.renderMode` (`"prog
 ## Display window and zoom
 
 The window has its own size, `render.displayWidth`/`displayHeight` in framebuffer pixels. It no longer takes the size of the render, so a
-1024x512 render now opens in the shipped 2048x1152 window. Evidence is in `results/display_window`.
+1024x512 render now opens in the shipped 2048x1152 window.
 - **Zoom:** the image opens fitted to the window. Cmd- and Cmd+ step it through powers of two strictly below the fit scale, so nearest
   magnification gives uniform blocks and 1:2 is an exact 2x2 box. Stepping in past fit returns to fit, and so does a window shrink that
   outgrows the current level. The image never leaves the window, so it needs no panning, and the probe, histogram and dither keep their
@@ -1031,7 +1017,7 @@ The window has its own size, `render.displayWidth`/`displayHeight` in framebuffe
 ## Contrast sensitivity AOV
 
 New AOV `contrastSensitivity` (Contrast Sensitivity), after Colour Opponent. Each texel holds its local contrast in multiples of the human
-detection threshold, for an observer standing at the camera: 1 is just visible, 0 invisible. Evidence is in `results/contrast_sensitivity`.
+detection threshold, for an observer standing at the camera: 1 is just visible, 0 invisible.
 - **Bands:** octaves of the discrete scale space, t_k = t0 4^k under a highpass band from t = 0. t0 = ln4 / (3 a(boundary/2)) puts band 0's
   peak at half the row axis' zone boundary on either lattice. Each band's frequency is the exact peak of its discrete transfer, and its gain at
   that peak normalises a grating to its amplitude. Bands whose window outreaches the frame are dropped, as DoG's rule does.
@@ -1057,7 +1043,7 @@ detection threshold, for an observer standing at the camera: 1 is just visible, 
 
 Texture lookups after the first bounce read the full-resolution image at a point, so they shimmered and pulled 4K tiles off disk
 from all over the map. Every path now carries a ray cone, so the colour lookups and the sky after a bounce read the MIP level
-their sample covers. Evidence is in `results/texture_lookup_cost`.
+their sample covers.
 - **The cone (Amanatides 1984):** a width at the ray's origin and a spread, spread^2 being one sample's solid angle. It starts as
   the camera stratum's (bounce 0 keeps its anisotropic differentials and is bit-identical), widens by spread x distance, and at a
   hit gives |width| across the ray, moved onto the triangle and into uv as the primary footprint is (`coneHitFootprint`).
@@ -1163,7 +1149,7 @@ off). `confidence` is the expected share of stopped texels that truly meet it. `
   set a cap that split a replicate round. Shipped: threshold 0.02, confidence 0.95, minSamples 8 at K = 4.
 - **`snrAov`** now reads `replicateEstimate`, the stopping rule's own estimate, so the AOV shows exactly the error texels retire by;
   its output is bit-identical.
-- **Measured** (256x128, 16 passes, 6 seeds, `results/adaptive_sampling`):
+- **Measured** (256x128, 16 passes, 6 seeds):
   - Threshold 0 is bit-identical to `main` (12 of 12: cornell, macbeth, stump, cornell_sss x Beauty, AO, Alpha).
   - At 16 passes almost no texel is truly within 2-10%, so few stop: 0% on cornell and stump, 1-1.8% on macbeth's flat chart
     patches. The trace time is unchanged within noise.
@@ -1214,7 +1200,7 @@ the Cornell box's left sphere beside the clay one. Scenes without these material
   a ratio to the enclosing medium's (Schmidt and Budge 2002). Shadow rays from inside a medium are attenuated by it.
 - **AOVs:** `directSubsurface` and `indirectSubsurface` (37 AOVs) isolate light that took a walk; Beauty still sums every bucket.
 - **Measured** (256x128, 16 passes, 3 paired rounds; noise floor 2%): cornell, stump and cloud within noise; macbeth 4% (0.2 ms/pass).
-  At 64 passes the walk's exit lighting is visibly noisier than the thin sheet's; Denoised resolves it. See `results/subsurface/`.
+  At 64 passes the walk's exit lighting is visibly noisier than the thin sheet's; Denoised resolves it.
 - **Tests:**
   - `integrator_validate`: a white furnace closed sphere renders 1; a half-space matches Chandrasekhar's exact albedo
     `1 - sqrt(1 - alpha) H(mu)`; nested absorbers multiply exactly; an object in a medium of its own index vanishes; the bucket partition.
@@ -1478,8 +1464,6 @@ curvature-scaled offset on transmission are gone, and the README row is closed.
 - **Cost:** a spawn takes 28 ns against 13.8 ns. CPU time per cornell render is +2.4% (2.00 to 2.05 s). The pass-time ratio is 1.05
   on cornell and 1.04 on rough glass over 3 paired rounds, too few rounds to give an interval.
 
-Evidence is in `results/curved_transmissive_epsilons`.
-
 ## Random checker
 
 A procedural random binary checker, the aliasing test asset: fair, independent black/white square cells `cellSize` wide in UV, after the
@@ -1506,8 +1490,6 @@ random checkerboards of Bertrand, Lindemann & Egelhaaf 2015 (PLoS Comput Biol 11
   material parsing and eight refusals, the vertexColor default, opt-out and type, and the untinted loader. `image.random_checker` renders
   the scene end to end.
 
-Evidence is in `results/random_checker`.
-
 ## Display optics in the API
 
 Bloom and colour fringing are no longer viewer-only. `render(..., bloom_strength=k, aberration=a)`, `PtRenderRequest.bloom_strength`
@@ -1528,8 +1510,6 @@ frame at one texel per pixel: (1 - k) A(I) + k (I * P) in scene-linear, before e
 - **Tests:** `display_validate` checks bloom against a double-precision transcription of the shader passes at odd, degenerate and
   wrapped sizes, the lat-long seam bit for bit, the fringe cell by cell on both lattices, and off as the identity. `api_validate` and
   the Python suite check picture-only, once per AOV, the defaults and each refusal by name.
-
-Evidence is in `results/display_optics`.
 
 ## Grazing transmission
 
@@ -1554,8 +1534,6 @@ cap, not light the glass loses: the renderer is unchanged, and the README row is
 - **Tests:** the radial check runs 16 one-sample scrambles (16 samples per pixel in all) with a Student-t band per bin. Capping it at
   16 bounces fails it, and so does dropping the transmitted multiple-scattering lobe, which also fails 33 BSDF rows.
 
-Evidence is in `results/grazing_transmission`.
-
 ## Shadow matte
 
 The Shadow AOV is now a luminance shadow matte: `1 - direct luminance / unoccluded direct luminance` at the primary vertex, one
@@ -1575,8 +1553,6 @@ below the shading hemisphere, an emission-only surface.
   behind the floor and no light; a (0.1, 0.9, 0.1) window's lit share is the luminance mix of grey 0.1 and 0.9 windows (0.578, a
   channel mean reads 0.325). `shadow_matte_penumbra`: a half-hidden light against the Lambert polygon form factor, small far and large
   near. Restoring the 1 or a channel mean fails them; an MIS weight in `u` moves Shadow by at most 0.2%, below the band.
-
-Evidence is in `results/shadow_matte`.
 
 ## Microsurface to all orders
 
@@ -1599,8 +1575,6 @@ bounce to escape: a white diffuse facet tilted 69 degrees kept 36% of its albedo
   evaluation bin by bin, with each draw's pdf exactly the first scattering's; the white furnace by draws and by evaluation; the mapped
   plane against the sky. `ctest` 367/367.
 
-Evidence is in `results/microsurface_all_orders`.
-
 ## ACEScg scene space
 
 The renderer now works in ACEScg (AP1 primaries, ACES white) instead of linear Rec.709, so measured gold fits OpenPBR's unit-range `base_color`.
@@ -1621,8 +1595,6 @@ The renderer now works in ACEScg (AP1 primaries, ACES white) instead of linear R
   1.79 to 0.88 at 4000 K and from 0.42 to 0.29 at 6504 K; the worst patch at 2856 K from 12.6 to 4.3. The neutral row's worst rises from
   0.42 to 0.77 at 2856 K, the adaptation's own cost. No resolved render cost. `ctest` 367/367 (was 365).
 
-Evidence is in `results/out_of_gamut_metals`.
-
 ## Kelvin light temperature
 
 A quad light can now be authored by colour temperature: its colour is the Planckian radiator's, at unit luminance.
@@ -1642,8 +1614,6 @@ A quad light can now be authored by colour temperature: its colour is the Planck
   CIEDE2000 is 0.42 at 6504 K and 4.05 at 2856 K (neutral row at most 0.42): that is RGB transport's own error
   away from D65, not the light's. Shipped renders are byte-identical, with no resolved cost. `ctest` 365/365 (was 362).
 
-Evidence is in `results/kelvin_light`.
-
 ## Depth display range from the G-buffer pass
 
 The Depth AOV's display range is now reduced inside the G-buffer pass. The render thread no longer scans the frame for it.
@@ -1657,8 +1627,6 @@ The Depth AOV's display range is now reduced inside the G-buffer pass. The rende
 - **Measured:** no resolved change to the G-buffer pass at n = 3. On the Depth stage, the viewer's upload median fell from 0.220 ms
   to 0.177 ms. `ctest` 362/362 (was 361), including the new check `depth_max_is_the_depth_lanes_maximum`.
 
-Evidence is in `results/depth_range`.
-
 ## Python binding in ctest
 
 The pytest suite now runs as the ctest entry `api.python` (labels `api;fast;exact`), so the binding is gated with every
@@ -1671,8 +1639,6 @@ other check.
   missing. Configure with `-DPython3_EXECUTABLE` set to the `host-dev` env.
 - **Bytecode:** five committed `__pycache__/*.pyc` files, already gitignored, are untracked; a ctest run rewrote one.
 - **Measured:** 65 passed, 0 skipped, 2.3 s. `ctest` 361/361 (was 360).
-
-Evidence is in `results/python_ctest`.
 
 ## OpenVDB volumes
 
@@ -1732,8 +1698,6 @@ The camera can now render a hexagonal sensor: `camera.pixelLattice` in profile.j
   are independent (neighbour noise correlation within 0.04 of zero) and agree with square ones over one view-plane
   window (|z| <= 0.85). Cost per pass is the same within scene framing (0.93-1.10x).
 
-Evidence is in `results/hex_pixels`.
-
 ## Energy-conserving bloom
 
 The viewer can now mix a glare PSF into the picture in scene-linear, before the display transform:
@@ -1747,8 +1711,6 @@ The viewer can now mix a glare PSF into the picture in scene-linear, before the 
 - **Measured:** a numpy transcription of the passes conserves energy (0.99997) and follows 1/r^2 between 4 and 16 px.
   At k = 0 the viewer image is byte-identical to before. Data AOVs are never bloomed.
 - **Cost:** about 0.67 ms per rebuild at 256x128, and 0.01-0.02 ms per frame for the composite.
-
-Evidence is in `results/display_bloom`.
 
 - feat: `BloomPass` keeps one texture and framebuffer per octave. It always holds a complete result, so the display
   shaders' bloom sampler is valid whether bloom is on or off.
@@ -1766,7 +1728,7 @@ marginal becomes TPDF on (-1, 1) codes (Gjøl 2016). The amplitude and the momen
 1992) are unchanged: error RMS stays 0.50 codes. What changes is where the error power sits. The share below
 Nyquist/8 falls from 1.17% (white) to 0.03%, and the error left after a 2-pixel Gaussian falls 5.3x. The viewer's dither
 pattern changes accordingly. A 256x128 `display_encode` takes 0.54 ms instead of 0.94 ms; viewer GPU present is within
-noise. Evidence is in `results/display_dither`.
+noise.
 
 - feat: `displayDitherMask()` builds the table once. `encodeForDisplay` reads it per row, and the display shaders read
   the same floats from an R32F texture through `texelFetch`.
@@ -1792,7 +1754,7 @@ records the one-sample directional albedo E[f cos / pdf] and the shading normal,
 Converged Beauty stays the validation target: every existing lane is bit-identical (42/42), and integrator cost is
 within noise (B/A 1.00-1.03 enabled; disabled runs, which do no extra work, spread 0.95-1.05). The profile ships `fast`
 without prefiltering: at 256x128 and 16 spp it removes 66-90% of the noise variance at 8-15 ms per pass on an M1. `high`
-with prefiltering removes 79-94% at 122-139 ms. Evidence is in `results/oidn_denoise`.
+with prefiltering removes 79-94% at 122-139 ms.
 
 - feat: the Denoised AOV, appended last so `defaultAOV` indices hold.
   - Denoised is a Beauty filter.
@@ -1850,12 +1812,12 @@ with prefiltering removes 79-94% at 122-139 ms. Evidence is in `results/oidn_den
 
 The film splatted every sample with the 1.5 px Blackman-Harris filter onto a 3x3 neighbourhood, so each pixel's noise
 was a weighted mix of its neighbours' samples: lag-1 noise correlation +0.15-0.25, power moved out of the top octave
-into the mid bands. OIDN's documentation states splatting "causes the denoising to fail", and measurement agreed
-(`results/oidn_denoise/wip/splat_vs_denoised.png`). The film now importance-samples the filter (Ernst et al. 2006, as in
+into the mid bands. OIDN's documentation states splatting "causes the denoising to fail", and measurement agreed.
+The film now importance-samples the filter (Ernst et al. 2006, as in
 pbrt-v4): each pixel traces its own samples at centre + offset, the offset drawn from the filter, every weight 1. The
 expected image is unchanged in the interior (agreement 1.02-1.11, 1 = equal). Pixel noise is independent (correlation
 within +/-0.03) and white in the top octave. Per-pixel RMS at equal samples rises by the splat's averaging gain,
-(∫f)²/∫f² = 1.497 per axis, measured 1.45-1.61. Passes are 2-8% faster. Evidence is in `results/film_fis`.
+(∫f)²/∫f² = 1.497 per axis, measured 1.45-1.61. Passes are 2-8% faster.
 
 - fix: filter importance sampling replaces the splat.
   - The half-filter CDF is built once from the window's closed-form integral at 64 knots, exact at each and linear
@@ -1889,8 +1851,7 @@ Measured at 256x128 and 16 passes, it overstated SE² by 1.24-2.61x, so SNR read
 iid formula is not even a bound for scrambled nets. The fix is replicated RQMC (Owen 1997; L'Ecuyer & Lemieux 2002):
 K independent scrambles interleaved by pass, with the SE taken from the spread of their means. That estimate is
 calibrated to within six-seed noise (0.87-1.08). It costs Beauty some stratification: at fixed samples, the K = 4
-default raises Beauty RMSE by 5-7% on cornell and stump and 29% on macbeth. K = 1 is bit-identical to before. Evidence
-is in `results/snr_replicates`.
+default raises Beauty RMSE by 5-7% on cornell and stump and 29% on macbeth. K = 1 is bit-identical to before.
 
 - feat: `profile.json` `pathTracer.replicates`, the number of independent scrambles.
   - Pass p draws from replicate p mod K at sequence position p div K, under `replicateSeed(seed, r)`. That is the
@@ -1932,8 +1893,7 @@ average normal is the interpolated one. The paper's default model is used: the s
 evaluated exactly. Light no longer leaks through the surface or reflects below it, and transport is reciprocal for a
 reciprocal facet BSDF. Unmapped meshes are bit-identical. The bumped stump is 8-9% darker: Eq. 23 stops at the second
 bounce, so light the facet sends into the wall that needs a third bounce to escape is dropped. A white diffuse facet tilted
-17 degrees keeps 84-93% of its albedo, and at 46 degrees about half. Stump bench 1.02, the others unchanged. Evidence is
-in `results/openpbr/pr10`.
+17 degrees keeps 84-93% of its albedo, and at 46 degrees about half. Stump bench 1.02, the others unchanged.
 
 - feat: `NormalMappedBsdf` wraps the layered closure as the facet BSDF.
   - lambda_p, lambda_t, the masking G1 and the wall come from eq. 8, 9 and 13, over the interpolated normal.
@@ -1959,7 +1919,7 @@ in `results/openpbr/pr10`.
 The last two OpenPBR 1.1.1 inputs. `geometry_opacity` is the surface's presence, the spec's mix with the ambient
 (eq. 23). `geometry_thin_walled` makes the base a sheet with no interior: the same from either face, transmitting
 undeviated, with a translucent subsurface. Shipped scenes stay within rounding of PR8 (RMSE <= 5e-9 against seed noise
-1e-3 to 1e-1) and bench 1.00-1.02. Evidence, a demo and Adobe's departures are in `results/openpbr/pr9`.
+1e-3 to 1e-1) and bench 1.00-1.02.
 
 - feat: `geometry_opacity`, a filtered unit input.
   - A path takes one presence draw per surface. An absent surface continues the same ray with no bounce and no
@@ -2002,8 +1962,8 @@ undeviated, with a translucent subsurface. Shipped scenes stay within rounding o
 
 An audit of the OpenPBR stack against Adobe's openpbr-bsdf (c91aad1), used as a numerical oracle and never linked into the
 renderer. Every primitive both implement exactly agrees to float rounding. Where they differ, the specification or the
-physics decides, and Adobe's heuristics are measured in `results/openpbr/pr8/adobe_comparison.md`. Shipped scenes move
-below seed noise except rough diffuse, which is 3-4% darker. Evidence and benchmarks are in `results/openpbr/pr8`.
+physics decides, and Adobe's heuristics were measured separately. Shipped scenes move
+below seed noise except rough diffuse, which is 3-4% darker.
 
 - test: `openpbr_reference_validate`.
   - Fresnel, F82, the specular_weight IOR, anisotropic alpha, the VNDF density, Cauchy dispersion, Gulbrandsen, EON,
@@ -2058,7 +2018,7 @@ below seed noise except rough diffuse, which is 3-4% darker. Evidence and benchm
 
 OpenPBR's `specular_roughness_anisotropy` and `coat_roughness_anisotropy`: two-axis GGX along a shading tangent, with
 energy compensation from tables carrying the anisotropy and the view's azimuth. Isotropic scenes match the previous build
-to float rounding. Evidence, with brushed chrome and an anisotropic coat on cornell's spheres, is in `results/openpbr/pr7`.
+to float rounding.
 
 - feat: `specular_roughness_anisotropy` and `coat_roughness_anisotropy`, listed in `principled.json`, point-sampled.
   `alpha_t = r^2 sqrt(2/(1 + (1-a)^2))`, `alpha_b = (1-a) alpha_t`, so `alpha_t^2 + alpha_b^2 = 2 r^4` at every `a`.
@@ -2079,8 +2039,7 @@ to float rounding. Evidence, with brushed chrome and an anisotropic coat on corn
 
 OpenPBR's thin film: Belcour & Barla 2017's Airy reflectance in the metal's and the dielectric's Fresnel, mixed in by
 `thin_film_weight`, with its spectrum integrated exactly against the CIE 1931 observer under D65. Unfilmed shipped scenes
-match the previous build to float rounding (beauty RMSE at most 1.3e-8). Evidence, with oil on chrome and a soap film on
-glass, is in `results/openpbr/pr6`.
+match the previous build to float rounding (beauty RMSE at most 1.3e-8).
 
 - feat: `thin_film_weight`, `thin_film_thickness` (micrometres) and `thin_film_ior`, listed in `principled.json`; a zero
   thickness is no film. The film's ambient side is the statistical mix the specification states, ambient and coat by C.
@@ -2101,8 +2060,7 @@ glass, is in `results/openpbr/pr6`.
 ## OpenPBR fuzz
 
 OpenPBR's fuzz layer: the volumetric SGGX sheen, fitted by linearly transformed cosines (Zeltner, Burley and Chiang 2022),
-over the coated base. With `fuzz_weight` 0 every shipped scene is bit-identical. Evidence, with white, red-velvet and
-coated fuzz over cornell's clay, is in `results/openpbr/pr5`.
+over the coated base. With `fuzz_weight` 0 every shipped scene is bit-identical.
 
 - feat: `fuzz_weight`, `fuzz_color` and `fuzz_roughness`, listed in `principled.json` at their defaults; weight and colour
   are footprint-filtered, roughness point-sampled.
@@ -2118,8 +2076,7 @@ coated fuzz over cornell's clay, is in `results/openpbr/pr5`.
 ## OpenPBR coat
 
 OpenPBR's coat layer: a GGX dielectric over the whole base, `layer(coat, base)`, with the specification's absorption,
-darkening, base roughening and Fresnel shift. With `coat_weight` 0 every shipped scene is bit-identical. Evidence, with a
-clear, tinted and rough coat over cornell's clay, is in `results/openpbr/pr4`.
+darkening, base roughening and Fresnel shift. With `coat_weight` 0 every shipped scene is bit-identical.
 
 - feat: `coat_weight`, `coat_color`, `coat_roughness`, `coat_ior`, `coat_darkening`, and `geometry_coat_normal` (a normal
   map, a bump, or both, as `geometry_normal`; unbound, the coat follows the interpolated normal). `principled.json` lists
@@ -2143,8 +2100,7 @@ clear, tinted and rough coat over cornell's clay, is in `results/openpbr/pr4`.
 
 The BSDF kept the previous pipeline's structure: one flat state struct with named per-strategy masses, a `BsdfParams` layer
 between inputs and lobes, and two multiple-scattering models for one dielectric interface. It is now OpenPBR's own graph,
-`mix(layer(diffuse, interface) | translucent, metal, base_metalness)`, built from self-contained slabs. Evidence is in
-`results/openpbr/pr3`.
+`mix(layer(diffuse, interface) | translucent, metal, base_metalness)`, built from self-contained slabs.
 
 - refactor!: `makeBsdfClosure(inputs, wo, heroChannel)` builds the closure from the resolved OpenPBR inputs; `BsdfParams`
   and `bsdfParamsOf` are gone, and `modulatedIor` moves to `bsdf.h`. The conductor and dielectric-interface slabs live in
@@ -2166,7 +2122,7 @@ between inputs and lobes, and two multiple-scattering models for one dielectric 
 
 A roughness floor (alpha >= 4e-4) made a mirror a very narrow GGX lobe, and only transmission became a delta below a fixed
 alpha of 1e-3. Alpha is now exactly roughness^2, and a surface is smooth where GGX's peak denominator pi*alpha^4 underflows
-a normal float: in practice roughness 0, the specification's smooth limit. Evidence is in `results/openpbr/pr2`.
+a normal float: in practice roughness 0, the specification's smooth limit.
 
 - feat!: smooth reflection, metal and dielectric alike, samples the mirror direction at pdf 0 carrying the reflection
   Fresnel over its selection mass; the continuous lobe and NEE see no value there. `BsdfSample::delta` marks every delta
@@ -2184,7 +2140,7 @@ a normal float: in practice roughness 0, the specification's smooth limit. Evide
 
 The surface was a hybrid of glTF metallic-roughness, a Gulbrandsen conductor and per-instance `PathTraceSettings`
 multipliers. It is now OpenPBR Surface v1.1.1: one set of inputs under their specification names, a base substrate that
-mixes complete metal and dielectric bases, and emission. Evidence is in `results/openpbr/pr1`.
+mixes complete metal and dielectric bases, and emission.
 
 - feat!: material JSON holds OpenPBR inputs by their specification names (`base_color`, `specular_roughness`, ...), each
   at its specification default when omitted. Unknown keys are refused, so a pre-OpenPBR file fails loudly. Every constant
@@ -2219,8 +2175,7 @@ mixes complete metal and dielectric bases, and emission. Evidence is in `results
 ## MIP-filtered primary hits from ray differentials
 
 Every lookup read MIP level 0 at a point, so a texture minified far below a pixel aliased in the G-buffer's single
-pixel-centre sample and cost the Beauty samples many level-0 tiles. Bounce 0 now filters by its footprint. Evidence is in
-`results/oiio`.
+pixel-centre sample and cost the Beauty samples many level-0 tiles. Bounce 0 now filters by its footprint.
 
 - feat: `primaryHitFootprint` transfers the camera ray's direction differential onto the hit plane (Igehy 1999) and into
   uv through the triangle's edges, by a Gram solve that needs no dP/duv inverse.
@@ -2244,7 +2199,6 @@ pixel-centre sample and cost the Beauty samples many level-0 tiles. Bounce 0 now
 Material textures and the environment were CPU arrays at `profile.json textureBitDepth`, filtered by a hand-written
 bilinear and assumed linear Rec.709. At 16 a float32 HDRI with a texel above 65504, an unclipped sun, overflowed to
 infinity and was rejected. Every texture now goes through one OpenImageIO TextureSystem, still from linear EXR only.
-Evidence is in `results/oiio`.
 
 - feat!: `openTexture` opens a linear EXR's leading channels into the TextureSystem; any other format is refused.
   - Colour slots (base colour, specular, environment) take the file's colour space from its tag or from a scene override,
@@ -2276,7 +2230,7 @@ Evidence is in `results/oiio`.
 Images were read and written by hand: OpenEXR assumed linear Rec.709 (chromaticities only warned on), and `render_beauty`
 carried its own zlib PNG codec, 8-bit RGB only. OpenImageIO now does both. Linear OpenEXR stays the pipeline's one image
 format; PNG is a capture output, never read back as scene data. Colour goes through the pinned ACES OCIO config the display
-already uses. Evidence is in `results/oiio`.
+already uses.
 
 - feat!: `loadImage(path, ImageRole)` replaces `loadExr`. It reads a linear EXR's leading R, RG or RGB as float.
   - `Colour` converts from the file's colour space into the working space (`Linear Rec.709 (sRGB)`) through OCIO. The
@@ -2305,7 +2259,7 @@ already uses. Evidence is in `results/oiio`.
 `bumpStrength` multiplied the height difference across two texels along the glTF tangent frame. It was not a slope, so
 the tilt fell as texture resolution rose and changed with model size (the stump needed about 10). Its v term was also
 inverted on every glTF asset: the bitangent `cross(n, t) * w` points image-up (-dP/dv, `gltf_loader.cpp`), while the
-height difference was taken along +v. Evidence is in `results/bump_scale`.
+height difference was taken along +v.
 
 - fix!: `bumpStrength` is the world-space height (metres) per unit of bump texture value, h = bumpStrength * H.
   `buildShadingFrame` takes the hit triangle and tilts by Mikkelsen's surface gradient (Mikkelsen 2010, 2020), using the
@@ -2346,7 +2300,7 @@ height difference was taken along +v. Evidence is in `results/bump_scale`.
 The camera was a yaw and a pitch about a fixed world up. It could not roll, and its basis `cross(forward, up)` was
 singular at the poles, so pitch had to stay strictly inside (-90, 90) and the orbit clamped at 89. The camera now turns by
 the scene's own XYZ rotation (`Rz * Ry * Rx`, X first), through profile JSON, the C ABI, Python and the orbit
-controller. Evidence is in `results/camera_rotation`.
+controller.
 
 - feat!: `Camera(position, rotationDegrees, ...)` replaces `(position, yawDegrees, pitchDegrees, ...)`. The basis is the
   rotation's columns: right +X, up +Y, forward -Z.
@@ -2387,7 +2341,7 @@ controller. Evidence is in `results/camera_rotation`.
 
 Scene JSON placed the model root and each light by XYZ degrees (`Rz * Ry * Rx`, X first), but nothing else could. The
 environment turned about Y only, from the viewer's slider, and headless fixed it at 0. All three are now per-request
-fields of both APIs, on the scene's one convention. Evidence is in `results/object_rotation`.
+fields of both APIs, on the scene's one convention.
 
 - feat: `scene/rotation.h` holds `rotationXyz(degrees)`, the composition `placementTransform` already used, now shared by
   the root, every light and the environment.
@@ -2462,7 +2416,7 @@ were 127 of the 164 s of summed test time; the rest of the suite is already unde
 
 A third projection images the whole sphere. Each pixel's longitude and latitude give its ray in closed form, on the
 environment map's own chart, so the sphere is seen unwrapped at 2:1. The fisheye reaches 360 degrees only as an image
-circle. Evidence is in `results/omnidirectional_lens`.
+circle.
 
 - fix!: **the environment map was mirrored.** Its `u` grew towards +X, which is the viewer's left when facing +Z, so every
   HDRI rendered as its mirror image. `scene/lat_long.h` is now the one plate carree chart (Snyder 1987) on a
@@ -2519,7 +2473,7 @@ circle. Evidence is in `results/omnidirectional_lens`.
 
 The display texture re-uploads on every published pass. The render thread packed RGB float into an RGBA half vector, then
 `glTexSubImage2D` copied it from client memory. Three candidates were built and measured against the pinning tip
-(`de129ca`). Evidence is in `results/display_upload`.
+(`de129ca`).
 
 - perf: `Texture::upload` packs directly into a mapped `GL_PIXEL_UNPACK_BUFFER`, orphaned on each map with
   `GL_MAP_INVALIDATE_BUFFER_BIT` (Hrabcak & Masserann, *OpenGL Insights* ch. 28, 2012), and `glTexSubImage2D` reads from offset 0.
@@ -2539,8 +2493,7 @@ The display texture re-uploads on every published pass. The render thread packed
 ## Buffer pinning: value cache keys and a 3-slot pool
 
 The viewer's display texture and filter cache held `shared_ptr` refs to published results, only to use them as cache keys.
-After a filter AOV was left, its ref pinned one of the driver's 4 pool slots indefinitely. Evidence is in
-`results/buffer_pinning`.
+After a filter AOV was left, its ref pinned one of the driver's 4 pool slots indefinitely.
 
 - fix: `DisplayedAovSource` is a value key `{image, generation, samples}` with a defaulted `==`, and it is also the record of
   what the display texture holds (`pathTraceDisplayed`, replacing three members and a strong ref). A published mean keys on
@@ -2559,8 +2512,7 @@ After a filter AOV was left, its ref pinned one of the driver's 4 pool slots ind
 ## Viewer benchmark sizing: `-size`, `-max-samples`, and no lost pass records
 
 A viewer `-bench` at the authored 2048x1152 and 64 samples takes about 93 s per run, so a 7-round A/B took about 22 minutes. The
-run is now sized from argv; the review benchmark is `-size 512x256 -max-samples 32`, **3.9 s per run**. Evidence is in
-`results/viewer_size`.
+run is now sized from argv; the review benchmark is `-size 512x256 -max-samples 32`, **3.9 s per run**.
 
 - feat: `-size WxH` and `-max-samples N` replace `render.width/height` and `pathTracer.maxSamples` after the profile loads.
   They are parsed whole at the argv boundary with the profile's own bounds (extents >= 1, samples >= 0). The bench config
@@ -2578,7 +2530,7 @@ run is now sized from argv; the review benchmark is `-size 512x256 -max-samples 
 
 `pt_display_encode` re-parsed the builtin OCIO config and rebuilt its processor on every call. It encoded into a full-frame float
 copy and a full-frame byte vector, then copied the bytes into the caller's buffer. Measured against `main` with an interleaved
-process-per-round harness, 11 rounds. Evidence is in `results/display_encode`.
+process-per-round harness, 11 rounds.
 
 - perf: the sRGB and Rec.1886 CPU processors are each built once on first use, as thread-safe statics, in `ocio_cpu_transform.cpp`.
   `applyOcioDisplayTransform` takes a `Lut`, and Raw is the identity. The viewer's Beauty probe uses it, which deletes
@@ -2601,7 +2553,7 @@ process-per-round harness, 11 rounds. Evidence is in `results/display_encode`.
 ## C ABI coverage: a validator that calls only the exported ABI
 
 `api_validate` drives `HeadlessRenderer` in C++, so nothing in `ctest` crossed the C ABI that Python and other foreign
-callers bind to. Evidence is in `results/c_abi_validate`.
+callers bind to.
 
 - test: `c_abi_validate` links only the shared `pathtracer_c` and includes only `pathtracer_c.h`. It has 9 checks:
   - the library's `pt_abi_version` matches the `PT_ABI_VERSION` a C caller compiles
@@ -2622,7 +2574,7 @@ callers bind to. Evidence is in `results/c_abi_validate`.
 ## Sky default: hidden in the viewer and headless alike
 
 The viewer hid the sky by default and headless showed it, so the same scene, camera and seed gave two backgrounds depending
-on the caller. Both now hide it, from one definition. Evidence is in `results/sky_default`.
+on the caller. Both now hide it, from one definition.
 
 - fix!: `kDefaultShowSky = false` (`path_tracer.h`) is the default for `PathTraceDriver::Request::showSky`, the viewer's HUD
   checkbox and `HeadlessRenderer::Request::showSky` when unset. Through the C ABI (`show_sky = PT_DEFAULT`) and Python
@@ -2643,8 +2595,6 @@ Three loader gaps are closed:
   the shading normal.
 - A primitive without TANGENT failed the whole load.
 - A point, line, strip or fan primitive failed the whole load, although the log said "skipping".
-
-Evidence is in `results/geometry_loader`.
 
 - fix: under a negative global determinant, the loader swaps v1 and v2 of every triangle (glTF 2.0 3.7.2.1) and multiplies
   `tangent.w` by `sign(det M)`, because sign det[M^-T N, M T, M B] = sign(det M).
@@ -2682,7 +2632,7 @@ Evidence is in `results/geometry_loader`.
   - `gltf_points_and_lines_are_skipped_not_fatal`
   - `gltf_generated_tangent_follows_the_gltf_convention`
   - `gltf_generated_tangents_agree_with_authored_mikktspace`
-  Each fails under the matching mutation (see `results/geometry_loader/break_tests.txt`).
+  Each fails under the matching mutation.
 - Shipped scenes are unaffected: all 32 AOVs on cornell, macbeth and stump are byte-identical before and after. Render
   `pass_ms` B/A = 1.0217 [0.9932, 1.0634], not resolved.
 
@@ -2690,7 +2640,7 @@ Evidence is in `results/geometry_loader`.
 
 The viewer averaged passes with an incremental running mean. Headless summed them in float and divided once at the end. Both
 produce a mean, but they round differently, so the comments calling the two bit-identical were false. Headless now uses the
-viewer's arithmetic. Evidence is in `results/accumulation_arithmetic`.
+viewer's arithmetic.
 
 - fix: `foldRunningMean` and `foldLuminanceM2` (`path_trace_driver.h`) are the driver's two inner loops, lifted verbatim:
   - `foldRunningMean` is m_n = m_{n-1} + (x_n - m_{n-1}) / n
@@ -2724,8 +2674,7 @@ viewer's arithmetic. Evidence is in `results/accumulation_arithmetic`.
 
 The C ABI checked only the lens, so pose, focal length, aperture, shutter, ISO, film back and clips went through unchecked.
 `profile.json` checked four of them with `<= 0`, which lets `inf` through, and no path checked the clips or pitch. A camera's
-invariants are now defined once and checked wherever a camera is built from outside input. Evidence is in
-`results/camera_validation`.
+invariants are now defined once and checked wherever a camera is built from outside input.
 
 - feat: `Camera::validate(error)` holds every rule, and its error names the first bad field and its value:
   - position and yaw must be finite
@@ -2755,7 +2704,7 @@ invariants are now defined once and checked wherever a camera is built from outs
 
 An orbit is two pieces of state: the controller's orbit flag and the window's disabled cursor. The LMB release cleared both, but
 `resetToDefault()` cleared only the flag. Pressing `0` mid-orbit therefore left the cursor hidden and its motion detached from the
-pointer, and the later release saw no orbit and never unlocked it. Evidence is in `results/reset_during_orbit`.
+pointer, and the later release saw no orbit and never unlocked it.
 
 - fix: `endOrbit(window, app)` (`main.cpp`) is the one place the orbit flag and the cursor lock are cleared. The LMB release and
   the `0` key both call it, so the reset first ends any orbit in progress, whose pivot was picked from the pose being discarded
@@ -2769,7 +2718,7 @@ pointer, and the later release saw no orbit and never unlocked it. Evidence is i
 
 The 15 G-buffer AOVs came from a scan converter that projects by a perspective divide, so a fisheye refused them all. Each pixel
 now casts one unjittered pixel-centre camera ray through the path tracer's own accel and bounce-0 sampling calls, which is correct
-for any projection by construction. Nothing else used the rasterizer, so it is deleted. Evidence is in `results/primary_ray_gbuffer`.
+for any projection by construction. Nothing else used the rasterizer, so it is deleted.
 
 - **breaking**: `depth` is the distance along the primary ray to the first hit, not planar view z: the one depth a fisheye past
   90 degrees off-axis still defines. `lookahead` ramps on that distance. Rectilinear depth grows by `1/cos` of the off-axis angle
@@ -2811,7 +2760,7 @@ for any projection by construction. Nothing else used the rasterizer, so it is d
 A quad light was authored as a corner `origin` plus two edge vectors, so cornell's panel read as offset by half its size
 (`origin [-0.15, 0.49, -0.15]`) while centred on `(0, 0.49, 0)`. A light now places a unit quad centred on its own origin with the
 same translate-then-Euler convention as the model root, so `position` is the panel's centre and perpendicular edges hold by
-construction. Evidence is in `results/quad_light_placement`.
+construction.
 
 - **breaking**: `lights[]` keys `origin`, `edge0` and `edge1` are replaced by `position` (centre), `rotation` (degrees,
   `Rz * Ry * Rx`, X first, as `model.rotation`) and `size` (`[w, h]`). At rest the quad lies in local XY and emits along local -Z.
@@ -2843,7 +2792,7 @@ construction. Evidence is in `results/quad_light_placement`.
 clang-tidy's `readability-function-size` (60 lines, `.clang-tidy`) flagged 14 functions in `src/`. All 14 are now inside it, plus
 `buildSphericalRectangle` and `readExrChannels`, which sat at the edge. `tracePath` and `renderPathTraced` stay whole for the GPU
 port and are the only two left. Every split moves whole statements, so no expression is re-associated, and output is unchanged
-apart from the environment rotation below. Evidence is in `results/function_size`.
+apart from the environment rotation below.
 
 - refactor: `ShadingFrame` is `glm::mat3`, its columns tangent, bitangent and normal. `frame * v` is local to world and
   `v * frame`, the transpose, is world to local. glm 1.0.3 evaluates both in the operand order `toWorld`/`toLocal` used, so every
@@ -2896,7 +2845,6 @@ apart from the environment rotation below. Evidence is in `results/function_size
 Optic Flow estimated motion from Luminance pixels, so it was coarse, noise-driven, the prior wherever texture was missing, and
 not zero for a static view. `motionVector` is the geometric motion field instead: the displacement of the point each pixel sees,
 reprojected through the previous camera (reverse reprojection, Nehab et al. 2007). It is exact, dense and zero when nothing moves.
-Evidence is in `results/motion_vector`.
 
 - **breaking**: Optic Flow is removed, with `opticFlow.source` in profile.json, `AovSource::Derived`, `optic_flow.{h,cpp}`,
   `flow_validate`, `luminanceMeanVariance` and the scale-space octave API (`octaveLevel`, `octaveLevelCount`, `addExpanded`,
@@ -2960,7 +2908,7 @@ stacks three standard pieces:
 - per-texel intersection of constraints across orientations and source channels (Simoncelli & Heeger 1998);
 - a Bayesian coarse-to-fine posterior from a slow-speed prior (Simoncelli 1999; Weiss, Simoncelli & Adelson 2002).
 
-It is evidenced by `results/optic_flow`: 62 before/after EXRs, paired benches, and real renders scored against the exact motion field.
+It is evidenced by 62 before/after EXRs, paired benches, and real renders scored against the exact motion field.
 
 - feat: `AovId::OpticFlow` (after `ColourOpponent`, so later ids shift by one), 3 channels: `(dx, dy)` in current-frame pixels,
   `current(x) ~ previous(x - d)`, and sigma, the posterior std along the least-determined axis. A view with no same-size
@@ -3016,7 +2964,7 @@ It is evidenced by `results/optic_flow`: 62 before/after EXRs, paired benches, a
 An unbound `Material` slot was a 1x1 identity texture, bilinear-filtered at every shading vertex, and its bump slot cost four
 more taps whose difference was zero by construction. Each slot now holds a constant or a bound texture, so only bound maps are
 filtered: constant folding of unconnected shader parameters (Gritz et al., *Open Shading Language*, runtime optimisation).
-Measured against `main` (3b06993) with `bench_compare run`, 11 interleaved rounds, `results/constant_inputs`.
+Measured against `main` (3b06993) with `bench_compare run`, 11 interleaved rounds.
 
 - perf: `MaterialInput<T> = std::variant<T, TextureHandle>`; `Material`'s slots are `baseColor`, `normal` (vec3), `bump`,
   `roughness` (float) and `specular` (vec3), and default member initializers state the neutral constants, so `Material{}`
@@ -3040,8 +2988,7 @@ Measured against `main` (3b06993) with `bench_compare run`, 11 interleaved round
 ## Framebuffer memory: every AOV stored at its declared channel count
 
 Each AOV image holds the 1-3 channels `aovChannels` declares rather than four floats, and the display texture is uploaded
-in its own storage type. Measured against `main` (96ccd41) with `bench_compare run`, 7 interleaved rounds,
-`results/framebuffer_memory`.
+in its own storage type. Measured against `main` (96ccd41) with `bench_compare run`, 7 interleaved rounds.
 
 - perf: `HdrImage` is `{width, height, channels, texels}`. `makePathTraceResult` and the G-buffer allocate every lane from
   `aovChannels` through `pathTracedLane`/`gbufferLane`; the new `pathTracedLanes()`/`gbufferLanes()` replace the
@@ -3073,7 +3020,7 @@ in its own storage type. Measured against `main` (96ccd41) with `bench_compare r
 ## Texture pipeline: geometry-only glTF, per-slot channel count, shared decodes
 
 The scene JSON is now the only texture source, each map stores only the channels its reader takes, and one decode serves every
-binding. Measured against `main` (3b960ee) with `bench_compare run`, 11 interleaved rounds, `results/texture_pipeline`.
+binding. Measured against `main` (3b960ee) with `bench_compare run`, 11 interleaved rounds.
 
 - refactor: `Material::aoTexture` removed: AO is ray-traced, and the map was loaded, stored and read by nothing
 - refactor: `loadGltf` reads geometry only. The core and `extras` texture slots, the hand-parsed `extras` JSON scan,
@@ -3326,7 +3273,7 @@ the preview was pooling two axes that have no common unit, and painting a lane t
   With a scalar gain and a zero offset the two orders agree exactly, so no non-bipolar preview moves
 - test: `bipolar_lanes_range_independently` and `bipolar_absent_lanes_render_black` are new; the two existing bipolar checks move
   to the collapsed entry point. Every non-bipolar preview is byte-identical against binaries built from the previous commit
-- fix: `results/log-signed-bipolar/after-DoG.png` was stale — captured mid-wave, before the Cramér range landed, and it does not
+- fix: the log-signed bipolar `after-DoG.png` preview was stale — captured mid-wave, before the Cramér range landed, and it does not
   reproduce from its own commit. A fresh render of that commit is byte-identical to this one's, so `DoG`'s preview is unchanged
 
 ## LoG as a signed operator, and a bipolar preview for signed AOVs
@@ -3393,7 +3340,7 @@ changes the AOV's output and its unit, which is why it was held back as its own 
 - perf: 16.0 -> 100.0 ms at 2048x1152, 8 threads. The envelope is 2.06x wider in each axis and there is one more orientation,
   and the operator is exact rather than a 5x5 approximation of it; it now sits between CLAHE (58) and Retinex (119)
 - fix: **the old bank was largely a noise detector.** Its passband sat near pixel Nyquist, so on an unconverged frame most of
-  what it reported was Monte Carlo noise, not scene structure — visible directly in `results/wave-morlet-gabor/`. The unit
+  what it reported was Monte Carlo noise, not scene structure — visible directly in its previews. The unit
   changed with it: the envelope has unit DC gain, so the magnitude is the oriented component's amplitude in radiance units,
   comparable against Luminance, where the old unnormalised weights ran about 43x higher with no unit attached
 - test: `gabor_bank_rejects_dc` is replaced by `morlet_bank_is_admissible_and_covers_every_orientation`, which reads the
@@ -3575,7 +3522,7 @@ nothing else; the rest are tracked in [ROADMAP](ROADMAP.md).
   8 threads, DoG 46.9 -> 36.4 and LoG 74.8 -> 55.5. The naive form re-streams the accumulator and the centre once per tap, 20
   bytes per tap-pair against 8 -- 5.1 GB against 2.0 GB per pyramid. `__restrict` and a precomputed fold table in place of a
   per-tap modulo were worth a further 4%, so aliasing was never the bottleneck. Output is **bit-identical** either way
-  (`--compare-exr` reports RMSE 0): only the memory access pattern moved, not the accumulation order. `results/wave-perceptual-aovs`
+  (`--compare-exr` reports RMSE 0): only the memory access pattern moved, not the accumulation order.
 - fix: **the GLSL clamp to `[0,1]` is gone, and it was discarding real signal.** On `cornell.json` at 512x288, Sobel reached
   51.04 with **5.92% of texels clamped**, Gabor 43.42 with 2.84%, Luminance 13.01 with 1.22%. A 51:1 highlight edge read exactly
   1.0 on screen and through the probe; it now reads its true value, so the light panel's border stops saturating to a flat band
@@ -3711,7 +3658,7 @@ already existed as `std::optional<bool>` on the C++ Request but was pinned to `n
   and its goldens; env rotation and env exposure stops stay hardcoded at `headless_renderer.cpp`
   188-189 with no headless equivalent of the viewer's sliders; and `aperture`/`shutter_seconds`/`iso`
   remain inert headlessly, `ev100()` being read only by the GUI and only as a delta against the
-  profile defaults. Full write-up and artifacts in `results/HEADLESS_DISPLAY_PARITY.md`
+  profile defaults.
 
 ## Render resolution unified: `profile.json` authors it, the window is only a viewport
 
@@ -3752,8 +3699,7 @@ Measured first: a `-bench` baseline at 2048x1152 put `pass_trace_ms` at **98.4%*
 `accumulate_ms` at 1.44% and the frame loop with 12.6 ms/frame of vsync slack -- so this wave is entirely
 in the integrator, the interactive tile split and startup, and not in the display or accumulate paths the
 plan had ranked higher before measuring. A `sample` profile then named the hotspots; three of the top five
-turned out to be closure constants recomputed per evaluation. Full numbers in the local capture set
-(`results/WAVE1.md`, gitignored like `results/wave7`).
+turned out to be closure constants recomputed per evaluation.
 
 - perf: **`evaluateContinuousLobes` evaluated `directionalAlbedo(wi.z, roughness)` twice** -- once for the specular energy compensation, once inside `diffuseKdAt` -- for one bilinear pair over two 256 KB tables. Resolved once in the caller and passed to both lobes
 - perf: **the Kulla-Conty tint was rebuilt on every evaluation** from `fresnelAvg` and `albedoAvg`, both closure constants `computeLobeProbabilities` had already combined for `msReflectEnergy`. Now carried on `LobeProbabilities` as `multiScatterFms` and consumed by both
@@ -3837,12 +3783,12 @@ The repo was never an engine: it is a CPU path tracer, and the README has been t
 - chore: `project(Engine)` -> `project(Pathtracer)`, `add_executable(engine)` -> `pathtracer`, and the 7 `target_*`/`set_target_properties` lines that name it. The binary is `./build/pathtracer`. `engine_git_sha`, `engine_check` and the `ENGINE_*` cache variables are build machinery, not branding, and keep their names
 - chore: user-visible strings in `main.cpp`: the GLFW window title, the `usage:` line and the 7 `std::cerr` diagnostic prefixes
 - chore: both of `perf_dashboard.cpp`'s branded lines -- the TTY frame header and `drawNonTty`'s `engine perf:` stdout prefix. `ENGINE` -> `PATHTRACER` is 4 columns wider, so the header's fill drops 50 `=` to 46 and the block stays on the 78-column grid it shares with `spec_report.cpp`
-- note: **benchmark log schema change.** `-bench` records now carry `"tool": "pathtracer"`. Records logged before this say `"engine"`, so `bench_compare history` needs `--tool engine` to read them and will not group the two halves together. Nothing in `results/` is affected
+- note: **benchmark log schema change.** `-bench` records now carry `"tool": "pathtracer"`. Records logged before this say `"engine"`, so `bench_compare history` needs `--tool engine` to read them and will not group the two halves together.
 - note: history above is left as written. Entries naming `engine::` symbols and `include/engine/` paths describe the API as it was at those commits, and it has not changed
 
 ## Wave 5, item: vsync toggle, display bit depth and the scene-texture data type in profile.json
 
-The frame cap, the display texture's storage format and the storage precision of the scene's input images were all fixed in code. All three are now `profile.json` settings, validated at load like every other field, and measured before and after (`results/wave7`). The scene setting is the first step of a data type carried through the system: `engine::gfx::ScalarType` is its vocabulary.
+The frame cap, the display texture's storage format and the storage precision of the scene's input images were all fixed in code. All three are now `profile.json` settings, validated at load like every other field, and measured before and after. The scene setting is the first step of a data type carried through the system: `engine::gfx::ScalarType` is its vocabulary.
 
 - feat: `render.vsync` (bool). `false` skips `DisplayLink::waitForNextVblank()`; the one-frame-in-flight fence still bounds the GPU queue, and `DisplayLink` keeps running on its own thread, so `refreshHz` stays live. `pace_ms` is still timed and reads 0 uncapped. HUD `Cap vsync`/`off`, dashboard budget line `vsync`/`uncapped`
 - feat: `render.displayBitDepth` (16 | 32) -> `engine::gfx::ScalarType` `Float16`/`Float32` (`scalar_type.h`), mapped to `GL_RGBA16F`/`GL_RGBA32F`. The GL internal format and bytes per texel both derive from the enum, replacing the hardcoded `GL_RGBA16F` and the `* 8` byte count. 8-bit is not offered: UNORM clamps scene-referred data to [0,1] before exposure. Non-integer values (16.5 would truncate to 16 through `get<int>`) and any other depth are rejected. Closes the README §5 Wave 5 "Texture bit depth (16/32) via JSON" item
@@ -3881,7 +3827,7 @@ The frame cap, the display texture's storage format and the storage precision of
 README §5's open item named the `sqrt(mu)` axis warp and a 7.1e-3 first `mu` bin as the next levers. Both numbers came from an ad-hoc measurement no code reproduced, so the first move was to build the instrument -- and the instrument corrected the premise before any table changed.
 
 - test: `albedo_table_interpolation` reports **four worsts separately** -- each axis with the other held on exact nodes, the first `mu` cell split from the rest of its axis, and `Eavg`'s own 1-D lerp -- plus a **control row** on exact nodes where no interpolation happens at all. A single combined worst would hide which lever moved; the control exists so the instrument's own error is a printed number rather than an assumption. Needs `directionalAlbedoSplit`/`averageAlbedoSplit` and the grid accessors exported, under the rule that already exports the average-Fresnel pair for `checkAverageFresnel`
-- fix: **the control immediately read 5.2e-3, and the fault was the reference, not the table.** A convergence probe (`results/wave6/probes/reference_convergence.cpp`) settled it: Simpson converges *toward* the committed value as panels rise, and Gauss-Legendre at 96 nodes matches it to 2.7e-9. `referenceDirectionalAlbedo`'s `psi` substitution flattens the NDF peak but compresses the other end -- `wi.z` falls from O(1) to 0 over an O(1) span of `theta_h`, which maps to a span of `psi` narrower by `~alpha*mu` -- so at `mu = 1/127` the horizon layer is ~1e-3 wide against a 96-panel width of 1.6e-2. Measured convergence order **~1.2**, with the **entire** error of a 96-panel Simpson in its last panel pair; 3072 panels still leave 3.6e-5. Gauss-Legendre puts its outermost node `O(1/n^2)` from the endpoint, inside the layer: **5.2e-3 -> 1.5e-7** at 192 nodes. No closed-form breakpoint substitutes -- the natural candidate, `wi.z = mu`, lands at an eighth of the layer's width
+- fix: **the control immediately read 5.2e-3, and the fault was the reference, not the table.** A convergence probe settled it: Simpson converges *toward* the committed value as panels rise, and Gauss-Legendre at 96 nodes matches it to 2.7e-9. `referenceDirectionalAlbedo`'s `psi` substitution flattens the NDF peak but compresses the other end -- `wi.z` falls from O(1) to 0 over an O(1) span of `theta_h`, which maps to a span of `psi` narrower by `~alpha*mu` -- so at `mu = 1/127` the horizon layer is ~1e-3 wide against a 96-panel width of 1.6e-2. Measured convergence order **~1.2**, with the **entire** error of a 96-panel Simpson in its last panel pair; 3072 panels still leave 3.6e-5. Gauss-Legendre puts its outermost node `O(1/n^2)` from the endpoint, inside the layer: **5.2e-3 -> 1.5e-7** at 192 nodes. No closed-form breakpoint substitutes -- the natural candidate, `wi.z = mu`, lands at an eighth of the layer's width
 - fix: the reference also divided by `mu` to recover `E` from an integral proportional to it, amplifying relative error by `1/mu`. Unusable once the warped axis reaches 6.2e-5 and catastrophic at the 2.5e-6 the first cell is sampled at -- it read `E` as **37.4**. Folded into the closed `G2/cosO` form, which also removes a `max(cos^2, 1e-8)` clamp and makes `E(0) = 1` directly evaluable
 - note: the recorded numbers were wrong twice over. The first `mu` cell was **4.2e-2**, not 7.1e-3; and the "3.2e-5 away from it" was the **roughness** axis, not `mu`, which is ~1e-5 there
 - fix: reflect side **128x128 uniform -> 256x256**, `mu` uniform in `sqrt(mu)` as `escapeMu` already was one axis down. `kAlbedoRes` splits into `kAlbedoRoughnessRes`/`kAlbedoMuRes`/`kMsReflectMuRes`, the last deliberately its own constant so a later warp-resolution change cannot silently resize a sampling density
@@ -4017,7 +3963,7 @@ README §5 Wave 1: `msTransmit`'s selection was gated on `1 - escapeAvg > kMinDe
 
 ## Frame pacing: the swap tail attributed to WindowServer
 
-README §5 Wave 0: `flushBuffer` blocked 14-26 ms at swap interval 0 on a few frames per convergence, cause unmeasured. System Trace needs Developer Mode, which is off on this host, so a scratch in-process probe (`results/wave0/swap_probe`, not committed) recorded every swap's wall and render-thread CPU time and sampled the render thread every 1 ms during swaps over a quarter period: Mach run state, CPU progress and a frame-pointer backtrace.
+README §5 Wave 0: `flushBuffer` blocked 14-26 ms at swap interval 0 on a few frames per convergence, cause unmeasured. System Trace needs Developer Mode, which is off on this host, so a scratch in-process probe (not committed) recorded every swap's wall and render-thread CPU time and sampled the render thread every 1 ms during swaps over a quarter period: Mach run state, CPU progress and a frame-pointer backtrace.
 
 - note: **blocked on WindowServer, not waiting for a core and not working.** 808 of the 827 samples that found the render thread blocked were in a synchronous WindowServer query inside NSOpenGL's flush, `-[NSOpenGLContext flushBuffer]` -> `SLSFlushSurfaceWithOptionsAndIndex` -> `_CGSWindowIsOrderedIn` -> `mach_msg`; none found it runnable-waiting; swaps over half a period were 96-98% off-CPU. Not drawable back-pressure: no sample waits on a drawable
 - note: the render thread already runs at user-interactive QoS (measured 0x21 on the main thread of a shell-launched process); the 8 trace workers and the driver thread are default (0x15). Dropping those nine threads to utility QoS, interleaved 3 against 3 convergences (~37.6k frames each), left the tail unchanged: 13 vs 9 swaps over half a period, exact conditional binomial P = 0.52; `swap_ms` p99.9 7.1-7.7 ms in both arms. The engine's own CPU load does not drive it
