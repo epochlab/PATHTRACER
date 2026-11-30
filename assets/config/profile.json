@@ -23,7 +23,7 @@
     },
     "render": {
         "width": 2048,
-        "height": 1152,
+        "height": 1024,
         "displayWidth": 2048,
         "displayHeight": 1152,
         "renderScale": 1.0,
@@ -42,7 +42,7 @@
         "russianRouletteStartBounce": 4,
         "aoMaxDistance": 1.0,
         "replicates": 4,
-        "guideProbability": 0.5,
+        "guideProbability": 0.0,
         "adaptive": {
             "threshold": 0.02,
             "confidence": 0.95,
