@@ -389,6 +389,12 @@ std::optional<ProfileConfig> loadProfileConfig(const std::string& path, const st
         renderConfig->defaultAov = render.at("defaultAOV").get<int>();
         renderConfig->vsync = render.at("vsync").get<bool>();
         const PathTracerConfig pathTracerConfig = parsePathTracer(pathTracer);
+        const PerformanceMonitorConfig monitorConfig{toFloat(j->at("performanceMonitor").at("samplesPerSecond"))};
+        // At or below zero there is no exponential gap to wait; toFloat has already refused an overflow to infinity.
+        if (!(monitorConfig.samplesPerSecond > 0.0F)) {
+            std::cerr << "loadProfileConfig: " << source << " has a performanceMonitor.samplesPerSecond outside (0, inf)\n";
+            return std::nullopt;
+        }
 
         if (!validRender(*renderConfig, source) ||
             !validPathTracer(pathTracerConfig, source) || !validCounts(*renderConfig, pathTracerConfig, source)) {
@@ -397,7 +403,7 @@ std::optional<ProfileConfig> loadProfileConfig(const std::string& path, const st
         if (!servedDefaultAov(renderConfig->defaultAov, *denoiserConfig, *cameraConfig, source)) {
             return std::nullopt;
         }
-        return ProfileConfig{*cameraConfig, controlsConfig, *renderConfig, pathTracerConfig, *denoiserConfig};
+        return ProfileConfig{*cameraConfig, controlsConfig, *renderConfig, pathTracerConfig, *denoiserConfig, monitorConfig};
     } catch (const nlohmann::json::exception& e) {
         std::cerr << "loadProfileConfig: " << source << ": " << e.what() << '\n';
         return std::nullopt;

@@ -10,6 +10,7 @@
 #include "pathtracer/debug/scene_stats.h"
 
 struct GLFWwindow;
+struct ImGuiContext;
 
 namespace pathtracer::scene {
 class Camera;
@@ -120,7 +121,8 @@ public:
     [[nodiscard]] bool wantsCaptureMouse() const;
 
 private:
-    bool owns_ = true;  // false on a moved-from instance; guards shutdown
+    // Made current by every call: the performance monitor keeps a second ImGui context for its own window.
+    ImGuiContext* context_ = nullptr;  // null on a moved-from instance; guards shutdown
 };
 
 }  // namespace pathtracer::debug

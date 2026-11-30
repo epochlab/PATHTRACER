@@ -6,6 +6,7 @@
 
 #include <glm/glm.hpp>
 
+#include "pathtracer/debug/profiler.h"
 #include "pathtracer/debug/render_stats.h"
 #include "pathtracer/scene/light.h"
 #include "pathtracer/scene/sampler.h"
@@ -73,6 +74,7 @@ struct ManifoldContext {
     const CasterSet& casters;
     const LightSet& lights;
     const SampledWavelengths& lambda;
+    pathtracer::debug::ProfileTag* tag;  // the worker's profiler tag, null unless the monitor samples
 };
 
 // The partition manifold NEE owns: pairs whose straight segment from the start first meets a caster, Hanika et al. 2015's seed test.

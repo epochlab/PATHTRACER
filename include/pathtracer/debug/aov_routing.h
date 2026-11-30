@@ -28,7 +28,10 @@ inline constexpr std::array<PathTracedLane, 2> kDenoiseFeatureLanes{&pathtracer:
 inline constexpr std::array<PathTracedLane, 2> kShadowLanes{&pathtracer::scene::PathTraceResult::shadowLost,
                                                             &pathtracer::scene::PathTraceResult::shadowUnoccluded};
 
-// Every lane of each producer in AovId order, then kDenoiseFeatureLanes and kShadowLanes, so a loop over a buffer's lanes misses none.
+// Pixel Cost's per-sample time: a mean like any lane, scaled by each texel's sample count after accumulation.
+inline constexpr PathTracedLane kPixelCostLane = &pathtracer::scene::PathTraceResult::pixelCost;
+
+// Every lane of each producer in AovId order, then the denoise, shadow and pixel cost lanes, so a loop over a buffer's lanes misses none.
 [[nodiscard]] std::span<const PathTracedLane> pathTracedLanes();
 [[nodiscard]] std::span<const GBufferLane> gbufferLanes();
 

@@ -125,6 +125,19 @@ HdrImage shadowAov(const HdrImage& lost, const HdrImage& unoccluded, ThreadPool&
     return out;
 }
 
+// Mean microseconds per sample times the samples taken: each texel's whole cost, so adaptive sampling's stops show as cheap texels.
+HdrImage pixelCostAov(const HdrImage& perSample, const int* texelSamples, ThreadPool& threadPool) {
+    HdrImage out = makeAovImage(AovId::PixelCost, perSample.width, perSample.height);
+    threadPool.parallelFor(perSample.height, [&](int y) {
+        for (int x = 0; x < perSample.width; ++x) {
+            const std::size_t pixel =
+                (static_cast<std::size_t>(y) * static_cast<std::size_t>(perSample.width)) + static_cast<std::size_t>(x);
+            writeTexel(out, x, y, perSample.texels[pixel] * static_cast<float>(texelSamples[pixel]));
+        }
+    });
+    return out;
+}
+
 }  // namespace
 
 HdrImage evaluateFilterAov(AovId aov, const FilterInput& input, ThreadPool& threadPool) {
@@ -145,6 +158,11 @@ HdrImage evaluateFilterAov(AovId aov, const FilterInput& input, ThreadPool& thre
                 throw std::invalid_argument("shadow: needs the shadowLost and shadowUnoccluded lanes");
             }
             return shadowAov(*input.shadowLost, *input.shadowUnoccluded, threadPool);
+        case AovId::PixelCost:
+            if (input.pixelCost == nullptr || input.texelSamples == nullptr) {
+                throw std::invalid_argument("pixelCost: needs the pixelCost lane and texelSamples");
+            }
+            return pixelCostAov(*input.pixelCost, input.texelSamples, threadPool);
 
         // The lanes their own producers write. No default arm: -Werror then makes an unrouted new filter a compile error.
         case AovId::Beauty:

@@ -83,6 +83,8 @@ struct PathTraceSettings {
     bool denoiseFeatures = false;
     // The learned light's weight: RIS's target share, one-sample MIS's draw odds (0.5, Herholz et al. 2025); 0 neither guides nor trains.
     float guideProbability = 0.0F;
+    // Pixel Cost's lane: one clock read per texel, so only when its AOV is shown or requested; off, nothing writes or folds it.
+    bool pixelCost = false;
     AdaptiveSampling adaptive;
 };
 
@@ -155,6 +157,9 @@ struct PathTraceResult {
     pathtracer::gfx::HdrImage denoiseAlbedo;
     pathtracer::gfx::HdrImage denoiseNormal;
 
+    // Pixel Cost's per-sample worker time in microseconds, a mean like every lane; the AOV scales it by texelSamples.
+    pathtracer::gfx::HdrImage pixelCost;
+
     // Running mean of each replicate's per-pass scene RGB, replicateStride floats per texel, pixel-major: the SNR's error estimate.
     std::vector<float> replicateColour;
     int replicates = 1;
@@ -170,7 +175,7 @@ struct PathTraceResult {
     int samples = 0;  // passes averaged in, stamped with generation so image and count publish as one snapshot
 };
 
-// The 14 AOV lanes at their aovChannels counts, the 2 RGB denoise features, the 2 shadow means, replicate means and counts, zeroed.
+// The 14 AOV lanes at their aovChannels counts, the 2 RGB denoise features, the 2 shadow means, pixel cost, replicates and counts, zeroed.
 [[nodiscard]] PathTraceResult makePathTraceResult(int width, int height, int replicates);
 
 // Whether a primary ray that misses returns environment radiance when nothing overrides it; viewer, driver and headless share it.

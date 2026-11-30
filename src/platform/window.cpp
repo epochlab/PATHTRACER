@@ -8,7 +8,7 @@
 
 namespace pathtracer::platform {
 
-Window::Window(int framebufferWidth, int framebufferHeight, const std::string& title) {
+Window::Window(int framebufferWidth, int framebufferHeight, const std::string& title, bool visible) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -31,7 +31,9 @@ Window::Window(int framebufferWidth, int framebufferHeight, const std::string& t
     glfwGetWindowContentScale(window_, &xscale, &yscale);
     glfwSetWindowSize(window_, static_cast<int>(std::lround(static_cast<double>(framebufferWidth) / xscale)),
                       static_cast<int>(std::lround(static_cast<double>(framebufferHeight) / yscale)));
-    glfwShowWindow(window_);
+    if (visible) {
+        glfwShowWindow(window_);
+    }
 
     glfwMakeContextCurrent(window_);
     glfwSetWindowUserPointer(window_, this);

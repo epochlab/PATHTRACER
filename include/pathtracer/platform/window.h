@@ -12,8 +12,8 @@ namespace pathtracer::platform {
 // Owns one GLFWwindow and its OpenGL 4.1 core forward-compatible context. glfwInit/glfwTerminate remain the caller's responsibility.
 class Window {
 public:
-    // Sizes the framebuffer, in pixels: the window opens at that many pixels on the display it lands on, and is freely resizable after.
-    Window(int framebufferWidth, int framebufferHeight, const std::string& title);
+    // Framebuffer in pixels at the display it opens on, freely resizable; its context is current on return, hidden until glfwShowWindow.
+    Window(int framebufferWidth, int framebufferHeight, const std::string& title, bool visible = true);
     ~Window();
 
     Window(const Window&) = delete;

@@ -36,6 +36,7 @@ enum class AovId : int {
     BounceCount,
     SNR,
     SampleCount,  // passes folded into each texel: below the published count where adaptive sampling stopped it
+    PixelCost,  // wall microseconds a worker spent on each texel: its mean per-sample time times its samples (aov_filters.h)
     // Lighting.
     DirectDiffuse,
     IndirectDiffuse,
@@ -56,7 +57,7 @@ enum class AovId : int {
 inline constexpr const char* kAovNames[] = {
     "beauty", "wireframe", "alpha", "depth", "hsv", "luminance", "worldPos", "uv", "motionVector",
     "normal", "geomNormal", "albedo", "metallic", "roughness", "tangent", "objectID", "ao",
-    "fresnel", "ior", "bounceCount", "snr", "sampleCount",
+    "fresnel", "ior", "bounceCount", "snr", "sampleCount", "pixelCost",
     "directDiffuse", "indirectDiffuse", "directSpecular", "indirectSpecular", "refraction", "directVolume", "indirectVolume",
     "directSubsurface", "indirectSubsurface", "shadow",
     "denoised",
@@ -68,7 +69,7 @@ static_assert(sizeof(kAovNames) / sizeof(kAovNames[0]) == static_cast<int>(AovId
 inline constexpr const char* kAovLabels[] = {
     "Beauty", "Wireframe", "Alpha", "Depth", "HSV", "Luminance", "World Pos", "UV", "Motion Vector",
     "Normal", "Geom Normal", "Albedo", "Metallic", "Roughness", "Tangent", "Object ID", "AO",
-    "Fresnel", "IOR", "Bounce Count", "SNR", "Sample Count",
+    "Fresnel", "IOR", "Bounce Count", "SNR", "Sample Count", "Pixel Cost",
     "Direct Diffuse", "Indirect Diffuse", "Direct Specular", "Indirect Specular", "Refraction", "Direct Volume", "Indirect Volume",
     "Direct Subsurface", "Indirect Subsurface", "Shadow",
     "Denoised",
@@ -76,7 +77,7 @@ inline constexpr const char* kAovLabels[] = {
 static_assert(sizeof(kAovLabels) / sizeof(kAovLabels[0]) == static_cast<int>(AovId::Count),
               "kAovLabels must stay index-parallel with AovId");
 
-// Which of the three producers computes each AOV: 14 accumulated path-traced lanes, 13 G-buffer lanes, 6 derived after accumulation.
+// Which of the three producers computes each AOV: 14 accumulated path-traced lanes, 13 G-buffer lanes, 7 derived after accumulation.
 enum class AovSource { PathTraced, GBuffer, BeautyFilter };
 
 [[nodiscard]] AovSource aovSource(AovId aov);

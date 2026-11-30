@@ -10,11 +10,13 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <span>
 #include <stop_token>
 #include <thread>
 #include <vector>
 
+#include "pathtracer/debug/profiler.h"
 #include "pathtracer/debug/render_stats.h"
 #include "pathtracer/scene/camera.h"
 #include "pathtracer/scene/embree_accel.h"
@@ -67,6 +69,9 @@ public:
     // Render-thread-only. While set only a finished accumulation is published; every pass still folds, so a switch never restarts one.
     void setPublishesFinalOnly(bool finalOnly);
 
+    // Any thread. Samples each pass's trace dispatch at this mean rate for the performance monitor; 0 stops from the next pass.
+    void setProfileRate(double samplesPerSecond);
+
     // Render-thread-only. The most recent pass's timings and ray counts, cancelled included; generation is 0 before the first pass.
     [[nodiscard]] pathtracer::debug::PassRecord lastPassRecord() const;
 
@@ -79,7 +84,7 @@ private:
     void idleUntilWake(const std::stop_token& stopToken, std::uint64_t seen);
     // width/height come from the rendered buffer, not the Request that asked: the numbers describing the image that actually exists.
     void publishPassRecord(std::uint64_t generation, int passIndex, int width, int height,
-                            double traceMs, double accumulateMs, double overRangeMs,
+                            double traceMs, double accumulateMs, double retireMs, double overRangeMs,
                             double publishMs, double passMs, bool cancelled);
     std::shared_ptr<PathTraceResult> acquireFreeBuffer(int width, int height, int replicates);
     double tracePass(const Request& request, int sampleBase, std::uint64_t generation, PathTraceResult& pass);
@@ -111,7 +116,7 @@ private:
     std::atomic<bool> publishesFinalOnly_{false};
 
     // Ray/chunk counters for the pass in flight, driver-thread-owned and reused, so a pass allocates nothing. Declared before thread_.
-    pathtracer::debug::PassStats passStats_;
+    pathtracer::debug::PassStats passStats_{&profiler_};
 
     // Republished every finished pass, cancelled included. Separate from resultMutex_ so a dashboard read never contends with publish.
     mutable std::mutex statsMutex_;
@@ -139,6 +144,8 @@ private:
 
     // Persistent parallel dispatch for renderPathTraced and its accumulate step, declared before thread_ so workers exist before dispatch.
     ThreadPool threadPool_;
+    // Samples the trace dispatch's workers while the monitor asks; after threadPool_, whose size it takes.
+    pathtracer::debug::Profiler profiler_{threadPool_.threadCount(), std::random_device{}()};
 
     // Declared last: constructed last, so driverLoop starts once every member exists, and destroyed first, jthread stopping and joining.
     std::jthread thread_;

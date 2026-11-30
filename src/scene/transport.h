@@ -7,6 +7,7 @@
 
 #include <glm/glm.hpp>
 
+#include "pathtracer/debug/profiler.h"
 #include "pathtracer/scene/bsdf.h"
 #include "pathtracer/scene/embree_accel.h"
 #include "pathtracer/scene/gbuffer_shading.h"
@@ -67,6 +68,7 @@ struct ShadowMedium {
 
 // The share of light a shadow ray carries to its end: (1 - alpha) + alpha * passThrough at each crossable surface, 0 at any other.
 [[nodiscard]] SampledSpectrum transmittanceAlong(Ray ray, const PassThroughScene& scene, const SampledWavelengths& lambda,
-                                                 std::optional<int> heroLane, const ShadowMedium& in, std::uint64_t& shadowRays);
+                                                 std::optional<int> heroLane, const ShadowMedium& in, std::uint64_t& shadowRays,
+                                                 pathtracer::debug::ProfileTag* tag);
 
 }  // namespace pathtracer::scene

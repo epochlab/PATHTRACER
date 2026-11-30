@@ -4,8 +4,12 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 namespace pathtracer::debug {
+
+class Profiler;
+struct ProfileTally;
 
 // Ray counts per path/chunk/pass, never atomic. tracePath takes `RayCounts& __restrict`: +4.6% by value, +0.3% by plain reference (noise).
 struct RayCounts {
@@ -27,6 +31,10 @@ struct RayCounts {
 // Concurrent ray/chunk accumulator for one renderPathTraced() call. Workers merge once per chunk: a fetch_add per ray is ~15M RMWs.
 class PassStats {
 public:
+    PassStats() = default;
+    // The profiler renderPathTraced samples its dispatch with, when it is enabled; null never samples.
+    explicit PassStats(Profiler* profiler) : profiler_(profiler) {}
+
     // Driver thread only, before dispatch.
     void reset() {
         primary_.store(0, std::memory_order_relaxed);
@@ -36,6 +44,9 @@ public:
         chunksCompleted_.store(0, std::memory_order_relaxed);
         chunksCancelled_.store(0, std::memory_order_relaxed);
         coreUse_ = 0.0;
+        dispatchMs_ = 0.0;
+        trainMs_ = 0.0;
+        tally_.reset();
     }
 
     // Worker threads, once per completed chunk.
@@ -52,6 +63,12 @@ public:
 
     // Driver thread, after the trace dispatch returns: ThreadPool::lastCoreUse of that dispatch.
     void setCoreUse(double coreUse) { coreUse_ = coreUse; }
+    // Driver thread, after the dispatch: its wall time, the guide's training time and the profiler's tally, null if unsampled.
+    void setDispatch(double dispatchMs, double trainMs, std::shared_ptr<const ProfileTally> tally) {
+        dispatchMs_ = dispatchMs;
+        trainMs_ = trainMs;
+        tally_ = std::move(tally);
+    }
 
     // Valid only once parallelFor has returned -- see the ordering argument above.
     [[nodiscard]] RayCounts rays() const {
@@ -62,6 +79,10 @@ public:
     [[nodiscard]] std::uint64_t chunksCompleted() const { return chunksCompleted_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::uint64_t chunksCancelled() const { return chunksCancelled_.load(std::memory_order_relaxed); }
     [[nodiscard]] double coreUse() const { return coreUse_; }
+    [[nodiscard]] Profiler* profiler() const { return profiler_; }
+    [[nodiscard]] double dispatchMs() const { return dispatchMs_; }
+    [[nodiscard]] double trainMs() const { return trainMs_; }
+    [[nodiscard]] const std::shared_ptr<const ProfileTally>& tally() const { return tally_; }
 
 private:
     void addRays(const RayCounts& counts) {
@@ -77,7 +98,11 @@ private:
     std::atomic<std::uint64_t> shadow_{0};
     std::atomic<std::uint64_t> chunksCompleted_{0};
     std::atomic<std::uint64_t> chunksCancelled_{0};
-    double coreUse_ = 0.0;  // written and read on the driver thread only, outside any dispatch
+    double coreUse_ = 0.0;  // written and read on the driver thread only, outside any dispatch, as are the three below
+    double dispatchMs_ = 0.0;
+    double trainMs_ = 0.0;
+    std::shared_ptr<const ProfileTally> tally_;
+    Profiler* profiler_ = nullptr;
 };
 
 // Immutable snapshot of one finished or cancelled pass, copied wholesale under statsMutex_ exactly as result_ is under resultMutex_.
@@ -87,7 +112,10 @@ struct PassRecord {
     int width = 0;
     int height = 0;
     double traceMs = 0.0;       // renderPathTraced
+    double dispatchMs = 0.0;    // its trace dispatch, the span the profiler samples
+    double trainMs = 0.0;       // its guide training after the dispatch
     double accumulateMs = 0.0;  // accumulateMean
+    double retireMs = 0.0;      // retireConvergedTexels at an adaptive checkpoint
     double overRangeMs = 0.0;   // reduceOverRange, the HUD's over-range statistics
     double publishMs = 0.0;     // resultMutex_ hold
     double passMs = 0.0;        // the whole iteration, including buffer acquisition
@@ -97,6 +125,8 @@ struct PassRecord {
     double coreUse = 0.0;  // the trace dispatch's share of the pool's cores busy, ThreadPool::lastCoreUse
     std::size_t activeTexels = 0;  // texels the next pass traces; 0 once adaptive sampling has stopped every one
     bool cancelled = false;  // superseded mid-flight and discarded; its rays were still traced and paid for
+    std::chrono::steady_clock::time_point finished{};  // when the pass ended, passMs after it began
+    std::shared_ptr<const ProfileTally> tally;  // the profiler's reads of the dispatch; null while the monitor is not sampling
 };
 
 // Passes per second of the newest accumulation: its finished passes over their summed passMs, restarted on a new generation.
@@ -141,6 +171,7 @@ struct FrameStageTimes {
     float probeMs = 0.0F;       // samplePixelProbe: one HdrImage texel fetch, the filter cache already warm from presentFrame
     float hudMs = 0.0F;         // HUD draw + camera write-back + render, INCLUSIVE of hudRenderMs -- the build half is the difference
     float hudRenderMs = 0.0F;   // HudOverlay::render (ImGui::Render + RenderDrawData), unconditional so it is paid with the HUD hidden
+    float monitorMs = 0.0F;     // the performance monitor window's build, draw and swap; 0 while it is closed
     // swapBuffers at swap interval 0: the hand-off to the compositor, no vblank wait. Its tail is WindowServer latency, not engine time.
     float swapMs = 0.0F;
 };

@@ -52,7 +52,7 @@ def renderer() -> Renderer:
 
 
 def test_aov_table_is_populated() -> None:
-    assert len(AOVS) == 33
+    assert len(AOVS) == 34
     names = ("beauty", "depth", "normal", "luminance", "hsv", "motionVector", "snr", "sampleCount", "directVolume", "indirectVolume",
              "directSubsurface", "indirectSubsurface")
     for name in names:

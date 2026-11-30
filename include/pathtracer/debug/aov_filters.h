@@ -36,6 +36,7 @@ struct FilterInput {
     // Shadow's two accumulated means, the occluded share's numerator and its denominator; Shadow needs both.
     const pathtracer::gfx::HdrImage* shadowLost = nullptr;
     const pathtracer::gfx::HdrImage* shadowUnoccluded = nullptr;
+    const pathtracer::gfx::HdrImage* pixelCost = nullptr;  // Pixel Cost's accumulated per-sample time, read with texelSamples
 };
 
 // The one dispatch for every BeautyFilter AOV; a non-filter id yields an empty image. No default arm, so a new filter must be routed.

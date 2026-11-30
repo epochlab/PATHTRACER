@@ -226,6 +226,9 @@ struct SceneInputs {
                 add(lane);
             }
         }
+        if (aov == AovId::PixelCost) {
+            add(pathtracer::debug::kPixelCostLane);
+        }
     }
     if (wantsFilter) {
         add(&pathtracer::scene::PathTraceResult::beauty);
@@ -442,6 +445,9 @@ void HeadlessRenderer::accumulatePathTraced(const Request& request) {
     std::fill(pathTraced_.texelSamples.begin(), pathTraced_.texelSamples.end(), 0);
     activeTexels_ = pathtracer::scene::allTexels(bufferWidth_, bufferHeight_);
     guide_.reset();
+    // Pixel Cost's clock reads only when it is asked for, so every other request traces exactly as before.
+    pathtracer::scene::PathTraceSettings settings = baseSettings_;
+    settings.pixelCost = std::find(request.aovs.begin(), request.aovs.end(), AovId::PixelCost) != request.aovs.end();
     // Ends at request.samples, or earlier once the stopping rule has retired every texel.
     for (int pass = 0; pass < request.samples && !activeTexels_.empty(); ++pass) {
         // Only the trace is timed: the accumulation below it is O(pixels) and identical across revisions.
@@ -450,7 +456,7 @@ void HeadlessRenderer::accumulatePathTraced(const Request& request) {
         pathtracer::scene::renderPathTraced(request.camera, geometry_.accel, geometry_.model.shadingTriangles,
                                          geometry_.model.instances, geometry_.instanceLightIndex, lights, volumes_, guide_, bufferWidth_,
                                          bufferHeight_, activeTexels_,
-                                         showSky, baseSettings_,
+                                         showSky, settings,
                                          request.scrambleSeed, /*sampleBase=*/pass,
                                          /*sampleCount=*/request.samples, generation,
                                          /*requestedGeneration=*/1U, threadPool_, stats, pathTraced_);
@@ -522,6 +528,7 @@ void HeadlessRenderer::evaluateFilters(const Request& request) {
     const pathtracer::gfx::HdrImage& beauty = lastImage(AovId::Beauty);
     const bool denoises = std::find(request.aovs.begin(), request.aovs.end(), AovId::Denoised) != request.aovs.end();
     const bool shadows = std::find(request.aovs.begin(), request.aovs.end(), AovId::Shadow) != request.aovs.end();
+    const bool costs = std::find(request.aovs.begin(), request.aovs.end(), AovId::PixelCost) != request.aovs.end();
     if (denoises && denoiser_ == nullptr) {
         denoiser_ = std::make_unique<pathtracer::debug::Denoiser>(profile_.denoiser.options);
     }
@@ -534,7 +541,8 @@ void HeadlessRenderer::evaluateFilters(const Request& request) {
                                                      denoises ? &accumulatedImage(pathtracer::debug::kDenoiseFeatureLanes[1]) : nullptr,
                                                      denoiser_.get(),
                                                      shadows ? &accumulatedImage(pathtracer::debug::kShadowLanes[0]) : nullptr,
-                                                     shadows ? &accumulatedImage(pathtracer::debug::kShadowLanes[1]) : nullptr};
+                                                     shadows ? &accumulatedImage(pathtracer::debug::kShadowLanes[1]) : nullptr,
+                                                     costs ? &accumulatedImage(pathtracer::debug::kPixelCostLane) : nullptr};
     for (const AovId aov : request.aovs) {
         if (pathtracer::debug::aovSource(aov) != AovSource::BeautyFilter ||
             std::find(filteredAovs_.begin(), filteredAovs_.end(), aov) != filteredAovs_.end()) {

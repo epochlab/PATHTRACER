@@ -81,6 +81,11 @@ struct DenoiserConfig {
     pathtracer::debug::DenoiserOptions options;
 };
 
+// profile.json's performanceMonitor block: the profiler's mean sampling rate while the monitor window samples.
+struct PerformanceMonitorConfig {
+    float samplesPerSecond;  // Poisson instants per second of trace dispatch; finite and positive
+};
+
 // Session-wide defaults: the controller's initial and reset pose, lens, exposure and tuning constants -- what is not specific to one scene.
 struct ProfileConfig {
     CameraConfig camera;
@@ -88,6 +93,7 @@ struct ProfileConfig {
     RenderConfig render;
     PathTracerConfig pathTracer;
     DenoiserConfig denoiser;
+    PerformanceMonitorConfig performanceMonitor;
 };
 
 // The sample, bounce and size counts and their cross-constraints, logged against `source`; main re-checks after its overrides.
