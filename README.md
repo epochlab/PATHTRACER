@@ -32,7 +32,7 @@ patch over it. Select one with `-preset NAME`, `render_beauty --preset NAME`, `R
 
 | Preset | Size | spp | Interactive scale | Camera |
 | --- | --- | --- | --- | --- |
-| beauty (default) | 2048x1152 | 64 | 0.1 | square pixels, rectilinear lens |
+| beauty (default) | 2048x1024 | 64 | 0.1 | square pixels, rectilinear lens |
 | `proxy` | 512x256 | 16 | 1.0 | as beauty |
 | `research` | 64x32 | 64 | 1.0 | hexagonal pixels, omnidirectional lens |
 

@@ -3,6 +3,17 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Frame-rate defaults
+
+An FPS sweep over every engine merge from #272 to #306 (1024x512, 5 passes of 1 spp, 5 replicates) traced the drop to three steps:
+Smith-exact (#273), path guiding (#296) and cornell's manifold caster (#303). The defaults now turn off the last two.
+
+- perf: `pathTracer.guideProbability` 0.5 -> 0.0. Guiding cost 30% of cornell's pass rate, 16% of cloud's and 5% of stump's;
+  cornell and cloud are noisier per sample without it.
+- perf: cornell no longer marks `sphere02` as a manifold caster. The caster cost 19% of cornell's pass rate, and noise was unchanged
+  without it.
+- chore: the beauty frame is 2048x1024 (was 2048x1152).
+
 ## Roulette from bounce 4
 
 Russian roulette now starts at bounce 4 instead of 3 (`pathTracer.russianRouletteStartBounce`), chosen with the performance monitor
