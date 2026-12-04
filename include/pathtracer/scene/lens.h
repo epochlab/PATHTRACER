@@ -5,11 +5,11 @@
 
 namespace pathtracer::scene {
 
-// Rectilinear is the line-preserving pinhole, FisheyePolynomial Kannala & Brandt 2006, Omnidirectional the 360-degree lat-long.
-enum class LensProjection { Rectilinear, FisheyePolynomial, Omnidirectional, Count };
+// Rectilinear is the pinhole, FisheyePolynomial Kannala & Brandt 2006, Omnidirectional the lat-long, Healpix the equal-area sphere.
+enum class LensProjection { Rectilinear, FisheyePolynomial, Omnidirectional, Healpix, Count };
 
 // Index-parallel with LensProjection, so the HUD dropdown and the config error paths name a projection from one table.
-inline constexpr const char* kLensProjectionNames[] = {"Rectilinear", "Fisheye Polynomial", "Omnidirectional"};
+inline constexpr const char* kLensProjectionNames[] = {"Rectilinear", "Fisheye Polynomial", "Omnidirectional", "HEALPix"};
 static_assert(sizeof(kLensProjectionNames) / sizeof(kLensProjectionNames[0]) ==
                   static_cast<int>(LensProjection::Count),
               "kLensProjectionNames must stay index-parallel with LensProjection");
@@ -26,6 +26,8 @@ struct Lens {
     std::array<float, 4> radialCoefficients{};
     // Full angle across the image circle, so a 180-degree fisheye authors 180 and thetaMax is half it. Authored either projection.
     float maxFieldOfViewDegrees = 180.0F;
+    // HEALPix grid order, Nside = 2^order: the healpix lens's cells and every lens's healpix AOV. Read whichever lens is active.
+    int healpixOrder = 0;
 };
 
 // Half the authored field of view, which is theta_d's domain: the one place the lens turns degrees into radians.

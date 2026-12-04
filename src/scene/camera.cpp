@@ -6,9 +6,11 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 
 #include <glm/gtc/constants.hpp>
 
+#include "pathtracer/scene/healpix.h"
 #include "pathtracer/scene/lat_long.h"
 #include "pathtracer/scene/rotation.h"
 
@@ -125,6 +127,38 @@ std::optional<glm::vec2> omnidirectionalProjection(const Camera::ViewBasis& basi
     return glm::vec2((2.0F * uv.x) - 1.0F, 1.0F - (2.0F * uv.y));
 }
 
+// Two NDC units span the staircase's kHealpixFilmFaces faces, +Y up while film row 0 is the top.
+constexpr float kHealpixFacesPerNdc = 0.5F * static_cast<float>(kHealpixFilmFaces);
+
+glm::vec2 healpixFilm(float ndcX, float ndcY) {
+    return kHealpixFacesPerNdc * glm::vec2(ndcX + 1.0F, 1.0F - ndcY);
+}
+
+glm::vec3 toWorld(const Camera::ViewBasis& basis, const glm::vec3& local) {
+    return (local.x * basis.right) + (local.y * basis.up) + (local.z * basis.forward);
+}
+
+// The healpix lens: a film point on a face is a point of that face, imaged by the library's own face map; off the faces, no ray.
+std::optional<std::pair<glm::vec3, glm::mat2x3>> healpixSample(const Camera::ViewBasis& basis, float ndcX, float ndcY) {
+    const std::optional<HealpixPoint> point = healpixPointAt(healpixFilm(ndcX, ndcY));
+    if (!point) {
+        return std::nullopt;
+    }
+    // d(x, y)/d(ndc) = faces per NDC unit on both axes: x runs with the film's columns, y against its rows, which run against ndcY.
+    const glm::mat2x3 perXy = healpixDirPerXy(*point) * kHealpixFacesPerNdc;
+    return std::pair{toWorld(basis, healpixDirection(*point)), glm::mat2x3(toWorld(basis, perXy[0]), toWorld(basis, perXy[1]))};
+}
+
+// Every direction has an image, one point of one face; only the eye itself, the zero vector, has none.
+std::optional<glm::vec2> healpixProjection(const Camera::ViewBasis& basis, const glm::vec3& view) {
+    if (view == glm::vec3(0.0F)) {
+        return std::nullopt;
+    }
+    const glm::vec2 film =
+        healpixFilmPoint(healpixPoint(glm::vec3(glm::dot(view, basis.right), glm::dot(view, basis.up), glm::dot(view, basis.forward))));
+    return glm::vec2((film.x / kHealpixFacesPerNdc) - 1.0F, 1.0F - (film.y / kHealpixFacesPerNdc));
+}
+
 }  // namespace
 
 Camera::Camera(const glm::vec3& position, const glm::vec3& rotationDegrees, FilmBack filmBack,
@@ -181,6 +215,12 @@ bool Camera::validate(std::string& error) const {
         reason << "acceptance angle " << acceptanceAngleDegrees_ << " degrees is outside [0, 360]";
     } else if (acceptanceAngleDegrees_ > 0.0F && !std::isfinite(acceptanceConcentration(acceptanceAngleDegrees_))) {
         reason << "acceptance angle " << acceptanceAngleDegrees_ << " degrees leaves no finite concentration";
+    // Checked whichever projection is active, as the fisheye's are: the healpix AOV reads the order under every lens.
+    } else if (!(lens_.healpixOrder >= 0 && lens_.healpixOrder <= kMaxHealpixOrder)) {
+        reason << "HEALPix order " << lens_.healpixOrder << " is outside [0, " << kMaxHealpixOrder << "]";
+    // The cells are the healpix lens's pixels, so no other lattice can place them.
+    } else if (lens_.projection == LensProjection::Healpix && pixelLattice_ != pathtracer::gfx::PixelLattice::Square) {
+        reason << "the HEALPix lens's cells are its pixels, so its pixel lattice must be square";
     }
     if (reason.tellp() == 0) {
         return true;
@@ -216,6 +256,7 @@ float Camera::verticalAngularExtentRadians() const {
             return 2.0F * kannalaBrandtTheta(lens_.radialCoefficients, halfHeightRadii, thetaMax);
         }
         case LensProjection::Omnidirectional:
+        case LensProjection::Healpix:
             return glm::pi<float>();
         // No default arm: -Werror then makes an unrouted new projection a compile error. Count is never a lens.
         case LensProjection::Rectilinear:
@@ -223,6 +264,13 @@ float Camera::verticalAngularExtentRadians() const {
             break;
     }
     return verticalFovRadians();
+}
+
+glm::ivec2 Camera::frameSize(int width, int height) const {
+    if (lens_.projection == LensProjection::Healpix) {
+        return glm::ivec2(healpixFilmSide(lens_.healpixOrder));
+    }
+    return {width, height};
 }
 
 Camera::ViewBasis Camera::viewBasis(float aspect) const {
@@ -262,6 +310,13 @@ std::optional<Camera::RayDifferential> Camera::primaryRayDifferential(const View
         case LensProjection::Omnidirectional:
             return RayDifferential{Ray{position_, omnidirectionalDirection(basis, ndcX, ndcY), nearClip_, farClip_},
                                    omnidirectionalDirPerNdc(basis, ndcX, ndcY)};
+        case LensProjection::Healpix: {
+            const auto sample = healpixSample(basis, ndcX, ndcY);
+            if (!sample) {
+                return std::nullopt;
+            }
+            return RayDifferential{Ray{position_, sample->first, nearClip_, farClip_}, sample->second};
+        }
         // No default arm: -Werror then makes an unrouted new projection a compile error. Count is never a lens.
         case LensProjection::Rectilinear:
         case LensProjection::Count:
@@ -290,6 +345,8 @@ std::optional<glm::vec2> Camera::project(const ViewBasis& basis, const glm::vec4
             return fisheyeProjection(basis, glm::vec3(point) - (point.w * position_));
         case LensProjection::Omnidirectional:
             return omnidirectionalProjection(basis, glm::vec3(point) - (point.w * position_));
+        case LensProjection::Healpix:
+            return healpixProjection(basis, glm::vec3(point) - (point.w * position_));
         // No default arm: -Werror then makes an unrouted new projection a compile error. Count is never a lens.
         case LensProjection::Rectilinear:
         case LensProjection::Count:

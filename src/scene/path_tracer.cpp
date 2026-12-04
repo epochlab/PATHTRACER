@@ -144,7 +144,11 @@ glm::vec2 sampleRadialFilterOffset(glm::vec2 u) {
 }
 
 // The square lattice's separable filter keeps its per-axis strata; the hexagonal lattice's six equidistant neighbours need it radial.
-glm::vec2 sampleFilmOffset(pathtracer::gfx::PixelLattice lattice, glm::vec2 u) {
+glm::vec2 sampleFilmOffset(LensProjection projection, pathtracer::gfx::PixelLattice lattice, glm::vec2 u) {
+    // HEALPix pixels are cell averages (Gorski 2005's pixel window): uniform over the cell, so uniform in solid angle on an equal-area map.
+    if (projection == LensProjection::Healpix) {
+        return u - 0.5F;
+    }
     if (lattice == pathtracer::gfx::PixelLattice::Hexagonal) {
         return sampleRadialFilterOffset(u);
     }
@@ -1363,6 +1367,7 @@ void renderPathTraced(const Camera& camera, const EmbreeAccel& accel,
     const Camera::ViewBasis basis = camera.viewBasis(aspect);
     out.wrapsHorizontally = wrapsHorizontally(basis.lens.projection);
     out.pixelLattice = lattice;
+    out.filterRadius = filmFilterRadius(basis.lens.projection);
     const float pixelSide = pathtracer::gfx::pixelSide(lattice);
     // Samples in a pixel's estimate; unbounded N as Sampler's.
     const auto estimateSamples = static_cast<float>(std::max(sampleCount, sampleBase + settings.samplesPerPass));
@@ -1467,7 +1472,8 @@ void renderPathTraced(const Camera& camera, const EmbreeAccel& accel,
                     }
                 } else {
                     // Reaches past the frame: rectilinear extrapolates, fisheye is rayless past its circle, lat-long wraps seam, pole.
-                    const glm::vec2 ndc = pathtracer::gfx::filmToNdc(centre + sampleFilmOffset(lattice, placement), frame);
+                    const glm::vec2 ndc =
+                        pathtracer::gfx::filmToNdc(centre + sampleFilmOffset(basis.lens.projection, lattice, placement), frame);
                     primary = camera.primaryRayDifferential(basis, ndc.x, ndc.y);
                     dirFootprint = primary ? primary->dirPerNdc * ndcPerStratum : glm::mat2x3(0.0F);
                 }

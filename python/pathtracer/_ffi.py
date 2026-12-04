@@ -18,7 +18,7 @@ _ERROR_CAPACITY = 512
 PT_DEFAULT = -1
 
 # PT_ABI_VERSION in pathtracer_c.h. PtCamera and PtRenderRequest cross the boundary by value, so a layout drift must fail loudly.
-PT_ABI_VERSION = 15
+PT_ABI_VERSION = 16
 
 
 class PtCamera(ctypes.Structure):
@@ -39,6 +39,7 @@ class PtCamera(ctypes.Structure):
         ("fisheye_field_of_view_degrees", ctypes.c_float),
         ("pixel_lattice", ctypes.c_int),
         ("acceptance_angle_degrees", ctypes.c_float),
+        ("healpix_order", ctypes.c_int),
     ]
 
 
@@ -169,6 +170,11 @@ def load_library() -> ctypes.CDLL:
         ctypes.c_int,
     ]
     library.pt_lattice_preview.restype = ctypes.c_int
+
+    library.pt_healpix_cells.argtypes = [ctypes.c_int]
+    library.pt_healpix_cells.restype = ctypes.c_int
+    library.pt_healpix_directions.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_float), ctypes.c_char_p, ctypes.c_int]
+    library.pt_healpix_directions.restype = ctypes.c_int
 
     library.pt_lattice_rows.argtypes = [ctypes.c_int, ctypes.c_int]
     library.pt_lattice_rows.restype = ctypes.c_int

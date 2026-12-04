@@ -10,7 +10,8 @@ Values are scene-referred linear, unclamped, with no display transform applied: 
 what a monitor should show. Radiance AOVs are photometric, their luminance in cd/m^2. The viewer's lens optics, bloom and
 colour fringing, are off unless ``render`` asks for them. Pass one through ``display_encode(image, camera=...)`` for a
 picture that matches the viewer, or use ``render_beauty --out`` to write one from the CLI. ``meter_ev100`` reads a luminance
-as a spot meter would. ``lattice_preview`` draws a hexagonal render's cells as the viewer does.
+as a spot meter would. ``lattice_preview`` draws a hexagonal render's cells as the viewer does. The ``"healpix"`` lens returns
+HEALPix maps in NESTED order, which healpy reads directly; ``healpix_directions`` gives their cells' camera-frame centres.
 
 Arrays are C-contiguous float32, so ``torch.from_numpy(frame["beauty"])`` shares memory with no copy, leaving one
 explicit ``.to(device)``.
@@ -27,7 +28,17 @@ import numpy as np
 
 from . import _ffi
 
-__all__ = ["AOVS", "Camera", "Renderer", "aov_channels", "aov_needs_samples", "display_encode", "lattice_preview", "meter_ev100"]
+__all__ = [
+    "AOVS",
+    "Camera",
+    "Renderer",
+    "aov_channels",
+    "aov_needs_samples",
+    "display_encode",
+    "healpix_directions",
+    "lattice_preview",
+    "meter_ev100",
+]
 
 _LIB = _ffi.load_library()
 
@@ -60,7 +71,7 @@ def aov_channels(name: str) -> int:
 def aov_needs_samples(name: str) -> bool:
     """Whether ``samples`` affects this AOV.
 
-    False for the 13 primary-hit AOVs one pixel-centre camera ray each resolves; those are essentially free and
+    False for the 14 primary-hit AOVs one pixel-centre camera ray each resolves; those are essentially free and
     converge immediately, so raising ``samples`` for them only wastes time.
     """
     return bool(_LIB.pt_aov_needs_samples(_aov_id(name)))
@@ -123,6 +134,8 @@ def lattice_preview(image: np.ndarray, camera: Camera, *, scale: int = 8) -> np.
     hexagonal and 1 when square. ``imshow`` the result, or ``display_encode`` it, rather than the raw array, whose offset rows
     ``imshow`` cannot know about.
     """
+    if camera.lens == "healpix":
+        raise ValueError("a healpix render is a NESTED HEALPix map, not a lattice: draw it with healpy, e.g. mollview(map, nest=True)")
     if image.ndim != 3:
         raise ValueError(f"lattice_preview takes (height, width, channels), got {image.shape}")
     # display_encode's uint8 codes would come back as float32 0-255, which imshow clips to white: encode the preview instead.
@@ -154,8 +167,25 @@ def lattice_preview(image: np.ndarray, camera: Camera, *, scale: int = 8) -> np.
     return out
 
 
+def healpix_directions(order: int) -> np.ndarray:
+    """Unit centre direction of every cell at HEALPix ``order``, shape ``(12 * 4**order, 3)`` float32 in NESTED order.
+
+    Directions are in the camera frame ``(right, up, forward)`` the ``"healpix"`` lens and AOV number cells in,
+    so a world direction ``d`` is ``(d @ right, d @ up, d @ forward)`` with the camera's axes. healpy's ``pix2vec`` gives the
+    same cells in HEALPix's own frame, ``(x, y, z) = (-forward, -right, up)``.
+    """
+    cells = _LIB.pt_healpix_cells(order)
+    if cells < 0:
+        raise ValueError(f"order must lie in [0, 10], got {order}")
+    out = np.empty((cells, 3), dtype=np.float32)
+    error = _ffi.make_error_buffer()
+    if _LIB.pt_healpix_directions(order, out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), error, len(error)) != 0:
+        raise RuntimeError(error.value.decode())
+    return out
+
+
 # Index-parallel with PT_LENS_* in pathtracer_c.h and LensProjection in scene/lens.h: the projection names Camera.lens accepts.
-LENS_PROJECTIONS = ("rectilinear", "fisheye_polynomial", "omnidirectional")
+LENS_PROJECTIONS = ("rectilinear", "fisheye_polynomial", "omnidirectional", "healpix")
 
 # Index-parallel with PT_LATTICE_* in pathtracer_c.h and PixelLattice in gfx/pixel_lattice.h: the names Camera.pixel_lattice accepts.
 PIXEL_LATTICES = ("square", "hexagonal")
@@ -183,6 +213,15 @@ class Camera:
     ``pi * (y + 0.5) / height`` from up, so straight behind is the left and right edges, which are one seam. Focal length, film
     back and the fisheye fields play no part; ``width = 2 * height`` gives square angular pixels.
 
+    ``"healpix"`` images the whole sphere on HEALPix (Gorski et al. 2005), the official HEALPix C++ library's grid: 12 base
+    faces of ``Nside**2`` equal-area cells, ``Nside = 2**healpix_order``, so ``12 * 4**healpix_order`` cells. Its north pole is
+    the camera's up and ``phi = pi`` its view direction, rising to the right. Each pixel is one cell's average radiance, a box
+    over the cell, and ``render`` returns every AOV as a map of shape ``(cells, channels)`` in NESTED order: cell ``p``'s four
+    children are ``4p .. 4p + 3``, so ``map.reshape(-1, 4, channels).mean(axis=1)`` is the next coarser order exactly, and
+    healpy's NESTED functions (``ud_grade``, ``get_all_neighbours``, ``mollview``) take the map as it is. The lens refuses the
+    hexagonal lattice, ``denoised``, bloom and aberration, none of which has a version on the sphere. ``healpix_order`` in
+    ``[0, 10]`` is read under every lens, as the grid the ``healpix`` AOV numbers each pixel's ray on.
+
     ``pixel_lattice`` places the pixels. ``"square"`` centres pixel ``(x, y)`` at ``(x + 0.5, y + 0.5)``. ``"hexagonal"`` is a
     sensor of regular hexagons in offset rows, every neighbour one pitch away: pixel ``(x, y)`` is centred at
     ``(x + 0.25 + 0.5 * (y % 2), (y + 0.5) * sqrt(3) / 2)`` column pitches, so odd rows sit half a pitch right of even ones and
@@ -195,8 +234,8 @@ class Camera:
     ``[0, 360]``, of the facet's angular sensitivity, a von Mises-Fisher lobe about the pixel centre's ray that replaces the film
     filter. Beauty and its lanes integrate the lobe; the G-buffer AOVs stay on the centre ray. 0 is the camera's own filter.
 
-    Every AOV renders under every lens; G-buffer ``depth`` is the distance along the primary ray, the one depth a fisheye past
-    90 degrees or the lat-long still defines.
+    Every AOV renders under every lens but ``denoised`` under ``"healpix"``; G-buffer ``depth`` is the distance along the primary
+    ray, the one depth a fisheye past 90 degrees or a spherical lens still defines.
 
     ``rotation`` is XYZ degrees applied as ``Rz @ Ry @ Rx``, X first about fixed world axes, as scene.json's
     ``rotation`` keys: at rest the camera looks down -Z with +Y up, ``x`` pitches, ``y`` yaws to the left and ``z`` rolls. Any
@@ -223,6 +262,7 @@ class Camera:
     fisheye_field_of_view_degrees: float = 180.0
     pixel_lattice: str = "square"
     acceptance_angle_degrees: float = 0.0
+    healpix_order: int = 0
 
     @property
     def exposure_gain(self) -> float:
@@ -251,6 +291,7 @@ class Camera:
             fisheye_field_of_view_degrees=struct.fisheye_field_of_view_degrees,
             pixel_lattice=PIXEL_LATTICES[struct.pixel_lattice],
             acceptance_angle_degrees=struct.acceptance_angle_degrees,
+            healpix_order=struct.healpix_order,
         )
 
     def _to_struct(self) -> _ffi.PtCamera:
@@ -274,6 +315,7 @@ class Camera:
             raise ValueError(f"pixel_lattice must be one of {PIXEL_LATTICES}, got {self.pixel_lattice!r}")
         struct.pixel_lattice = PIXEL_LATTICES.index(self.pixel_lattice)
         struct.acceptance_angle_degrees = self.acceptance_angle_degrees
+        struct.healpix_order = self.healpix_order
         return struct
 
 
@@ -370,7 +412,7 @@ class Renderer:
         """Renders the requested AOVs and returns them keyed by the names given.
 
         Each producer runs at most once per call, so asking for several AOVs together costs far less than asking for
-        them separately: the 14 path-traced lanes share one sample set, the 13 G-buffer lanes share one set of
+        them separately: the 14 path-traced lanes share one sample set, the 14 G-buffer lanes share one set of
         pixel-centre rays, and the Beauty filters share the one accumulated Beauty.
 
         ``samples`` is samples per pixel, one per pass; ``None`` is the profile's ``samplesPerPixel``, the viewer's finished frame.
@@ -413,7 +455,8 @@ class Renderer:
 
         ``width`` by ``height`` is the frame in column pitches, the field of view on either lattice. Returns arrays of shape
         ``(rows, width, channels)``, float32, row 0 at the top: ``rows`` is ``height`` on the square lattice and
-        ``round(height / (sqrt(3) / 2))`` on the hexagonal one, whose rows are ``sqrt(3) / 2`` pitches apart.
+        ``round(height / (sqrt(3) / 2))`` on the hexagonal one, whose rows are ``sqrt(3) / 2`` pitches apart. The ``"healpix"``
+        lens sizes its own film from ``healpix_order``, so it takes neither and returns NESTED maps of shape ``(cells, channels)``.
         """
         names = tuple(aovs)
         if not names:
@@ -425,11 +468,21 @@ class Renderer:
         if samples < 1:
             raise ValueError(f"samples must be at least 1, got {samples}")
 
-        default_width, default_height = self.default_resolution
-        width = default_width if width is None else width
-        height = default_height if height is None else height
-        if width < 1 or height < 1:
-            raise ValueError(f"resolution must be positive, got {width}x{height}")
+        camera_struct = (camera if camera is not None else self.default_camera)._to_struct()
+        healpix = camera_struct.lens_projection == LENS_PROJECTIONS.index("healpix")
+        if healpix:
+            if width is not None or height is not None:
+                raise ValueError("the healpix lens renders its own film, sized by healpix_order, so width and height must be None")
+            cells = _LIB.pt_healpix_cells(camera_struct.healpix_order)
+            if cells < 0:
+                raise ValueError(f"healpix_order must lie in [0, 10], got {camera_struct.healpix_order}")
+            width = height = _ffi.PT_DEFAULT
+        else:
+            default_width, default_height = self.default_resolution
+            width = default_width if width is None else width
+            height = default_height if height is None else height
+            if width < 1 or height < 1:
+                raise ValueError(f"resolution must be positive, got {width}x{height}")
 
         # Shape-checked here: the ABI reads 3 floats per pointer, and 3 or 1 per light, with no length to check against.
         root = None if root_rotation is None else _float_array(root_rotation, (3,), "root_rotation")
@@ -439,13 +492,9 @@ class Renderer:
         env = _float_array(env_rotation, (3,), "env_rotation")
 
         identifiers = [_aov_id(name) for name in names]
-        camera_struct = (camera if camera is not None else self.default_camera)._to_struct()
-        rows = _LIB.pt_lattice_rows(camera_struct.pixel_lattice, height)
+        shape = (cells,) if healpix else (_LIB.pt_lattice_rows(camera_struct.pixel_lattice, height), width)
         # numpy owns every byte, so nothing is freed across the ABI and the arrays outlive the call without a copy.
-        buffers = [
-            np.empty((rows, width, _LIB.pt_aov_channels(identifier)), dtype=np.float32)
-            for identifier in identifiers
-        ]
+        buffers = [np.empty((*shape, _LIB.pt_aov_channels(identifier)), dtype=np.float32) for identifier in identifiers]
         pointers = (ctypes.POINTER(ctypes.c_float) * len(buffers))(
             *(buffer.ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for buffer in buffers)
         )

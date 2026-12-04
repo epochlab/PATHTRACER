@@ -327,12 +327,12 @@ PT_CHECK(the_exposure_reaches_only_radiance_lanes, Fast, Exact) {
 }
 
 // A nonlinear pre-map costs a full frame copy, so it must apply only where the affine map genuinely cannot express the display.
-PT_CHECK(display_premap_applies_to_exactly_four_aovs, Fast, Exact) {
+PT_CHECK(display_premap_applies_to_exactly_five_aovs, Fast, Exact) {
     ctx.plan(kAovCount);
     for (int i = 0; i < kAovCount; ++i) {
         const auto aov = static_cast<AovId>(i);
         const bool premapped =
-            aov == AovId::SNR || aov == AovId::BounceCount || aov == AovId::SampleCount || aov == AovId::PixelCost;
+            aov == AovId::SNR || aov == AovId::BounceCount || aov == AovId::SampleCount || aov == AovId::PixelCost || aov == AovId::Healpix;
         PT_EXPECT(ctx, pathtracer::debug::aovDisplay(aov, aovFrame(aov), {1024, 8, kAovFrameMax}).mapped.texels.empty() != premapped,
                       std::string(pathtracer::debug::kAovNames[i]) +
                           (premapped ? " lost its pre-map" : " gained a pre-map it does not need"));
@@ -492,8 +492,8 @@ PT_CHECK(hexagonal_lattice_refuses_only_denoised, Slow, Exact) {
     bool framesFilled = true;
     for (int i = 0; i < kAovCount; ++i) {
         const auto aov = static_cast<AovId>(i);
-        squareTakesAll = squareTakesAll && pathtracer::debug::aovSupportsLattice(aov, pathtracer::gfx::PixelLattice::Square);
-        const bool supported = pathtracer::debug::aovSupportsLattice(aov, pathtracer::gfx::PixelLattice::Hexagonal);
+        squareTakesAll = squareTakesAll && pathtracer::debug::aovSupportsCamera(aov, camera.lens().projection, pathtracer::gfx::PixelLattice::Square);
+        const bool supported = pathtracer::debug::aovSupportsCamera(aov, camera.lens().projection, pathtracer::gfx::PixelLattice::Hexagonal);
         const pathtracer::api::HeadlessRenderer::Request request{
             .camera = camera, .width = kWidth, .height = kHeight, .samples = 2, .scrambleSeed = 1, .aovs = {aov}};
         std::vector<float> buffer(static_cast<std::size_t>(kWidth) * static_cast<std::size_t>(rows) *
@@ -530,9 +530,11 @@ PT_CHECK(multi_aov_request_matches_single_aov_requests, Slow, Exact) {
 
     constexpr int kWidth = 32;
     constexpr int kHeight = 24;
+    // A square pinhole, so the buffers hold kWidth x kHeight texels whatever lens and lattice the profile sets.
+    const pathtracer::scene::Camera camera = withLens(renderer->defaultCamera(), {pathtracer::scene::LensProjection::Rectilinear});
     const auto makeRequest = [&](const std::vector<AovId>& aovs) {
         return pathtracer::api::HeadlessRenderer::Request{
-            .camera = renderer->defaultCamera(),
+            .camera = camera,
             .width = kWidth,
             .height = kHeight,
             .samples = 4,
@@ -835,8 +837,10 @@ PT_CHECK(display_optics_touch_only_the_picture_once, Fast, Exact) {
     constexpr int kWidth = 32;
     constexpr int kHeight = 24;
     const pathtracer::gfx::DisplayOptics optics{.aberration = 0.05F, .bloomStrength = 0.3F};
+    // A square pinhole, so the buffers hold kWidth x kHeight texels whatever lens and lattice the profile sets.
+    const pathtracer::scene::Camera camera = withLens(renderer->defaultCamera(), {pathtracer::scene::LensProjection::Rectilinear});
     const auto render = [&](const std::vector<AovId>& requested, const pathtracer::gfx::DisplayOptics& displayOptics) {
-        const pathtracer::api::HeadlessRenderer::Request request{.camera = renderer->defaultCamera(),
+        const pathtracer::api::HeadlessRenderer::Request request{.camera = camera,
                                                                  .width = kWidth,
                                                                  .height = kHeight,
                                                                  .samples = 2,

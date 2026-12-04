@@ -25,7 +25,12 @@ Only six of imgui's sources are compiled (`imgui{,_draw,_tables,_widgets}.cpp` p
 backends); the rest of the submodule tree is unused.
 
 Build-system dependencies resolved externally, not vendored: Embree 4, OpenEXR, Imath, OpenColorIO, OpenImageIO 3,
-Open Image Denoise 2, OpenVDB 13 with NanoVDB, GLFW 3.5, GLEW, glm, OpenGL, zlib.
+Open Image Denoise 2, OpenVDB 13 with NanoVDB, HEALPix C++ 3.83, GLFW 3.5, GLEW, glm, OpenGL, zlib.
+
+HEALPix C++ (Gorski et al. 2005; https://healpix.sourceforge.io) is the healpix lens's grid: its `Healpix_Base` numbers, centres
+and bounds the cells. Homebrew's `healpix` installs it with a `healpix_cxx` pkg-config file, which `CMakeLists.txt` reads; it is linked
+privately into `pathtracer_core`, so only `src/scene/healpix.cpp` sees its headers. It is licensed under the GNU GPL, version 2 or
+later, so a distributed binary of this renderer is a GPL work. The Python examples read the maps with healpy, also GPL.
 
 OpenVDB reads `.vdb` density grids, and its NanoVDB headers hold them for tracing. OpenVDB installs a `FindOpenVDB.cmake`
 module beside its library rather than a package config, so `CMakeLists.txt` finds `libopenvdb` first and loads the module

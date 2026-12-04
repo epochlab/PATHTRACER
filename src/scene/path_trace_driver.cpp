@@ -404,7 +404,7 @@ void keepUnconvergedAndCovered(std::vector<std::uint32_t>& active, std::span<con
         live[active[i]] = statistics[i] > cutoff ? 1 : 0;
     }
     const std::array<std::vector<RowSpan>, 2> support =
-        supportSpans(result.pixelLattice, kFilterRadius, /*box=*/result.pixelLattice == pathtracer::gfx::PixelLattice::Square);
+        supportSpans(result.pixelLattice, result.filterRadius, /*box=*/result.pixelLattice == pathtracer::gfx::PixelLattice::Square);
     const auto covered = [&](std::uint32_t texel) {
         const auto x = static_cast<int>(texel % static_cast<std::uint32_t>(width));
         const auto y = static_cast<int>(texel / static_cast<std::uint32_t>(width));

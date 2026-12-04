@@ -3,6 +3,55 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## HEALPix lens
+
+A new `healpix` lens images the whole sphere on HEALPix (Górski et al. 2005): 12 base faces of Nside² cells, Nside = 2^order, every
+cell the same solid angle. It is the layer between the renderer and the neural engine: every AOV leaves as a NESTED HEALPix map, whose
+cell p has children 4p..4p+3, so a coarser order is the mean of four cells and healpy reads the maps as they are.
+
+- feat: lens `healpix`, from the official HEALPix C++ library (3.83, Homebrew `healpix`, GPL-2.0-or-later, found by pkg-config).
+  - Its film is the HEALPix projection turned 45 degrees (Calabretta and Roukema 2007), a staircase of 12 squares in a 5 Nside square:
+    each face pixel is one cell, and the 52% of the film off the faces casts no ray. Faces are closed, so a cut edge is imaged.
+  - Directions are the library's `xyf2loc` face map; its inverse is the library's order-29 cell. The ray differential is Calabretta's
+    Jacobian, finite at the poles. North is the camera's up and phi = pi its view direction, rising to the right.
+  - Pixels are cell averages: samples are uniform over the cell (a box), which is uniform in solid angle on the equal-area map, so no
+    sample leaves its cell or crosses a cut.
+  - The square lattice only, since the cells are the lattice. Denoised, bloom and aberration are refused: OIDN and the optics filter a
+    planar image, and would mix cells across the cuts and gaps.
+- feat: profile key `camera.lens.healpixOrder` (2), in [0, 10]: order 10's 12.6 M cells are the most a float32 index holds exactly.
+- feat: AOV `healpix`, after Motion Vector: the NESTED index of the cell holding each pixel-centre ray at `healpixOrder`, under
+  every lens; -1 with no ray. The viewer shows the partition in false colour. `PT_ABI_VERSION` is now 16.
+- feat: API. `HeadlessRenderer::render` hands healpix outputs over as `cells x channels` in NESTED order. The C ABI gains
+  `PT_LENS_HEALPIX`, `PtCamera.healpix_order`, `pt_healpix_cells` and `pt_healpix_directions`; under the lens `width` and `height`
+  are `PT_DEFAULT`. Python gains `Camera.healpix_order`, lens `"healpix"`, and `healpix_directions(order)`, the cell centres in the
+  camera frame; `render` returns `(cells, channels)` maps.
+- feat: viewer. The HUD lists HEALPix, and greys the lattice, film back, focal length, aberration and bloom under it.
+  `render_beauty --healpix ORDER` writes the staircase film.
+- docs: README Python example and build line (`healpix pkgconf`), roadmap row "Foveated HEALPix partition", `third_party/README.md`
+  notes the GPL. NN's `sandbox/healpix.ipynb` renders the sphere, degrades it order by order, selects a gaze cone and takes a
+  neighbour Laplacian with healpy.
+- test: library cells at every texel centre (bijection, `pix2vec` centres); a double-precision Górski oracle for the face map and gaps;
+  constant solid angle per film area; the differential against central differences; `project` round trips; validation rows; profile
+  rows; C ABI nested maps (the `healpix` AOV's map is its own index), cells, directions and refusals; Python against healpy's `pix2vec`,
+  `vec2pix`, `ud_grade` and `get_all_neighbours`, and against `render_beauty`'s film bit for bit.
+- feat: `render_beauty --rectilinear` and `--square` pin the lens and lattice, so a run need not inherit the profile's. `--error-spectrum`
+  is refused on the camera's hexagonal lattice, not only on `--hexagonal`.
+- fix: the bench record reads the camera that ran: `omnidirectional`, `fisheye_focal_length_mm`, `pixel_lattice`, `healpix_order` and
+  `acceptance_angle_deg` were the flags, so a run on the profile's lens or lattice was logged as rectilinear and square.
+- test: tests that read width x height texels pin a square pinhole: the contact sheet, six Python tests, and
+  `api.multi_aov_request_matches_single_aov_requests` and `api.display_optics_touch_only_the_picture_once`, whose buffers a
+  hexagonal profile overran.
+- chore: `profile.json` is a 64x32 hexagonal lat-long at the origin, 16 spp, interactive render scale 1.0.
+- perf: the G-buffer writes the `healpix` lane only when that AOV is asked for, else -1; a 2048x1024 G-buffer pass is unresolved
+  at 1.004x [0.994, 1.016].
+- note: every other lens and lattice is bit-identical to main over every AOV on cornell and macbeth (402 arrays; only `pixelCost`,
+  wall time, differs). `render_beauty` pass time is unresolved: cornell 0.999x [0.990, 1.023], macbeth 1.007x [0.980, 1.100].
+- note: on cornell from inside the box, mean radiance over the sphere is 2122.2 +/- 1.4 cd/m^2 on a 256x128 lat-long and
+  2123.1 +/- 3.7 on HEALPix order 5 (0.04% apart). A lat-long pixel's solid angle varies 40.7x from pole to equator; a HEALPix
+  cell's is 4 pi / cells exactly.
+- note: order 5 degraded to orders 4 and 3 agrees with direct renders within their seed errors: z sd 1.05 and 1.06 against Student
+  t's 1.08, 20 and 6 cells past |z| = 3 where 24.9 and 6.3 are expected, and the always-black cells are equal.
+
 ## Presets removed
 
 `assets/config/profile.json` is now the only render configuration. The beauty, proxy and research presets in `config/presets/`

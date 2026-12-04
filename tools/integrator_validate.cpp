@@ -3701,8 +3701,8 @@ PT_CHECK(primary_hits_filter_minified_textures, Fast, Exact) {
     const pathtracer::scene::PathTraceResult flat = renderPass(grey, env, settings, *accel, pool, /*showSky=*/false);
     pathtracer::scene::GBuffer gbuffer;
     pathtracer::scene::renderGBuffer(camera, camera, *accel, albedoScene.shadingTriangles, albedoScene.instances,
-                                     pathtracer::scene::computeInstanceBounds(scene.shadingTriangles, 1), kImageSize, kImageSize, pool,
-                                     gbuffer);
+                                     pathtracer::scene::computeInstanceBounds(scene.shadingTriangles, 1), kImageSize, kImageSize, false,
+                                     pool, gbuffer);
     // 16 texels per stratum select levels 3-4, every one exactly 0.5; the blend rounds a few ulp, the 16-sample mean adds one.
     const float bound = 8.0F * std::numeric_limits<float>::epsilon();
     float worstBeauty = 0.0F;
