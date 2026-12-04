@@ -17,6 +17,7 @@
 #include "pathtracer/debug/aov.h"
 #include "pathtracer/gfx/ocio_cpu_transform.h"
 #include "pathtracer/gfx/pixel_lattice.h"
+#include "pathtracer/scene/healpix.h"
 #include "pathtracer/scene/lens.h"
 
 namespace {
@@ -55,11 +56,14 @@ void writeError(char* err, int errCap, const std::string& message) {
         lens.projection = pathtracer::scene::LensProjection::FisheyePolynomial;
     } else if (camera.lens_projection == PT_LENS_OMNIDIRECTIONAL) {
         lens.projection = pathtracer::scene::LensProjection::Omnidirectional;
+    } else if (camera.lens_projection == PT_LENS_HEALPIX) {
+        lens.projection = pathtracer::scene::LensProjection::Healpix;
     } else {
-        error = "lens_projection must be PT_LENS_RECTILINEAR, PT_LENS_FISHEYE_POLYNOMIAL or PT_LENS_OMNIDIRECTIONAL, got " +
+        error = "lens_projection must be PT_LENS_RECTILINEAR, PT_LENS_FISHEYE_POLYNOMIAL, PT_LENS_OMNIDIRECTIONAL or PT_LENS_HEALPIX, got " +
                 std::to_string(camera.lens_projection);
         return std::nullopt;
     }
+    lens.healpixOrder = camera.healpix_order;
     for (std::size_t i = 0; i < lens.radialCoefficients.size(); ++i) {
         lens.radialCoefficients[i] = camera.fisheye_coefficients[i];
     }
@@ -101,9 +105,7 @@ void writeError(char* err, int errCap, const std::string& message) {
     return rotations;
 }
 
-// The request decoded in ABI order, error naming the first bad field; every range follows in render(), after every decode.
-[[nodiscard]] std::optional<HeadlessRenderer::Request> decodeRequest(const PtRenderRequest& request, float* const* out,
-                                                                     std::size_t lightCount, std::string& error) {
+[[nodiscard]] std::optional<std::vector<AovId>> toAovs(const PtRenderRequest& request, std::string& error) {
     if (request.aovs == nullptr || request.aov_count <= 0) {
         error = "no AOVs requested";
         return std::nullopt;
@@ -116,6 +118,33 @@ void writeError(char* err, int errCap, const std::string& message) {
             return std::nullopt;
         }
         aovs.push_back(static_cast<AovId>(request.aovs[i]));
+    }
+    return aovs;
+}
+
+// The healpix lens's frame is its own film, so the caller names none and this boundary sizes it once the order is in range.
+[[nodiscard]] std::optional<glm::ivec2> toFrame(const PtRenderRequest& request, const pathtracer::scene::Camera& camera,
+                                                std::string& error) {
+    const glm::ivec2 frame(request.width, request.height);
+    if (camera.lens().projection != pathtracer::scene::LensProjection::Healpix) {
+        return frame;
+    }
+    if (frame != glm::ivec2(PT_DEFAULT)) {
+        error = "width and height must be PT_DEFAULT under PT_LENS_HEALPIX, whose film its order sizes";
+        return std::nullopt;
+    }
+    if (!camera.validate(error)) {
+        return std::nullopt;
+    }
+    return camera.frameSize(frame.x, frame.y);
+}
+
+// The request decoded in ABI order, error naming the first bad field; every range follows in render(), after every decode.
+[[nodiscard]] std::optional<HeadlessRenderer::Request> decodeRequest(const PtRenderRequest& request, float* const* out,
+                                                                     std::size_t lightCount, std::string& error) {
+    std::optional<std::vector<AovId>> aovs = toAovs(request, error);
+    if (!aovs.has_value()) {
+        return std::nullopt;
     }
     std::optional<bool> envLightEnabled;
     std::optional<bool> showSky;
@@ -141,14 +170,18 @@ void writeError(char* err, int errCap, const std::string& message) {
             return std::nullopt;
         }
     }
+    const std::optional<glm::ivec2> frame = toFrame(request, *camera, error);
+    if (!frame.has_value()) {
+        return std::nullopt;
+    }
     return HeadlessRenderer::Request{
         .camera = *camera,
         .previousCamera = previousCamera,
-        .width = request.width,
-        .height = request.height,
+        .width = frame->x,
+        .height = frame->y,
         .samples = request.samples,
         .scrambleSeed = request.seed,
-        .aovs = std::move(aovs),
+        .aovs = std::move(*aovs),
         .envLightEnabled = envLightEnabled,
         .showSky = showSky,
         .rootRotationDegrees = request.root_rotation_degrees != nullptr
@@ -244,13 +277,15 @@ void pt_renderer_default_camera(const PtRenderer* renderer, PtCamera* out) {
     // The outbound write is a cast, so the ABI's constants and the enum are asserted equal rather than re-mapped by hand.
     static_assert(static_cast<int>(pathtracer::scene::LensProjection::Rectilinear) == PT_LENS_RECTILINEAR &&
                       static_cast<int>(pathtracer::scene::LensProjection::FisheyePolynomial) == PT_LENS_FISHEYE_POLYNOMIAL &&
-                      static_cast<int>(pathtracer::scene::LensProjection::Omnidirectional) == PT_LENS_OMNIDIRECTIONAL,
+                      static_cast<int>(pathtracer::scene::LensProjection::Omnidirectional) == PT_LENS_OMNIDIRECTIONAL &&
+                      static_cast<int>(pathtracer::scene::LensProjection::Healpix) == PT_LENS_HEALPIX,
                   "PT_LENS_* must stay index-parallel with LensProjection");
     out->lens_projection = static_cast<int>(lens.projection);
     for (std::size_t i = 0; i < lens.radialCoefficients.size(); ++i) {
         out->fisheye_coefficients[i] = lens.radialCoefficients[i];
     }
     out->fisheye_field_of_view_degrees = lens.maxFieldOfViewDegrees;
+    out->healpix_order = lens.healpixOrder;
     static_assert(static_cast<int>(pathtracer::gfx::PixelLattice::Square) == PT_LATTICE_SQUARE &&
                       static_cast<int>(pathtracer::gfx::PixelLattice::Hexagonal) == PT_LATTICE_HEXAGONAL,
                   "PT_LATTICE_* must stay index-parallel with PixelLattice");
@@ -420,6 +455,37 @@ int pt_lattice_preview(const float* image, int width, int height, int channels, 
         return PT_ERROR;
     } catch (...) {
         writeError(err, err_cap, "unknown error during lattice preview");
+        return PT_ERROR;
+    }
+}
+
+int pt_healpix_cells(int order) {
+    return order < 0 || order > pathtracer::scene::kMaxHealpixOrder ? -1 : pathtracer::scene::healpixCells(order);
+}
+
+int pt_healpix_directions(int order, float* out, char* err, int err_cap) {
+    try {
+        if (out == nullptr) {
+            writeError(err, err_cap, "null output buffer");
+            return PT_ERROR;
+        }
+        const int cells = pt_healpix_cells(order);
+        if (cells < 0) {
+            writeError(err, err_cap, "order must lie in [0, " + std::to_string(pathtracer::scene::kMaxHealpixOrder) + "], got " +
+                                         std::to_string(order));
+            return PT_ERROR;
+        }
+        const pathtracer::scene::HealpixGrid grid(order);
+        for (int cell = 0; cell < cells; ++cell) {
+            const glm::vec3 centre = grid.centre(cell);
+            out = std::copy_n(glm::value_ptr(centre), 3, out);
+        }
+        return PT_OK;
+    } catch (const std::exception& e) {
+        writeError(err, err_cap, e.what());
+        return PT_ERROR;
+    } catch (...) {
+        writeError(err, err_cap, "unknown error listing HEALPix directions");
         return PT_ERROR;
     }
 }

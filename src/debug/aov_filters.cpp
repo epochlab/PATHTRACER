@@ -172,6 +172,7 @@ HdrImage evaluateFilterAov(AovId aov, const FilterInput& input, ThreadPool& thre
         case AovId::WorldPos:
         case AovId::UV:
         case AovId::MotionVector:
+        case AovId::Healpix:
         case AovId::Normal:
         case AovId::GeomNormal:
         case AovId::Albedo:

@@ -126,6 +126,7 @@ struct GBufferTriggerState {
     // MotionVector's origin: the first still frame after a move differs here alone, and re-renders to exact zero motion.
     ViewInputState previousView;
     float renderScale = 0.0F;  // same sentinel, same bound
+    bool healpixAov = false;  // the lane is computed only while shown, so selecting it re-renders
 
     bool operator==(const GBufferTriggerState&) const = default;
 };
@@ -298,7 +299,7 @@ struct AppResources {
     std::uint64_t traceGeneration = 0;
     std::optional<double> readyMs{};
 
-    // Synchronous pool for the 13 G-buffer AOVs and the Beauty filters. unique_ptr: ThreadPool owns threads and cannot move.
+    // Synchronous pool for the 14 G-buffer AOVs and the Beauty filters. unique_ptr: ThreadPool owns threads and cannot move.
     std::unique_ptr<pathtracer::scene::ThreadPool> gbufferThreadPool = std::make_unique<pathtracer::scene::ThreadPool>();
     // Allocated once and rendered into in place, never republished: its `generation`, not its address, tells one render from the next.
     std::shared_ptr<pathtracer::scene::GBuffer> gbuffer = std::make_shared<pathtracer::scene::GBuffer>();
@@ -815,6 +816,8 @@ void presentFrame(AppResources& app,
     pathtracer::gfx::drawImageBounds(imageRect, 0);
     ensurePathTraceDisplayTexture(app, source, pathTraceSnapshot != nullptr ? pathTraceSnapshot->samples : 0);
     const bool isPicture = pathtracer::debug::aovIsPicture(aovId);
+    // Display optics blur across the HEALPix staircase's cuts and gaps, so that lens shows the cells as rendered.
+    const bool lensEffects = isPicture && app.debugCamera.lens().projection != pathtracer::scene::LensProjection::Healpix;
     app.ocioTransform.setActiveLut(isPicture ? app.userLut
                                               : pathtracer::gfx::OcioDisplayTransform::Lut::Raw);
     // The exposure moves without rebuilding the texture: the live gain over the one the texels were uploaded at.
@@ -824,10 +827,10 @@ void presentFrame(AppResources& app,
     app.ocioTransform.setChannelView(app.channelView);
     app.ocioTransform.setInvert(app.invert);
     // The picture only -- an artistic lens effect over the rendered image, not meaningful on a raw data AOV like Normal/Depth/Albedo.
-    app.ocioTransform.setAberration(isPicture ? app.aberrationStrength : 0.0F);
+    app.ocioTransform.setAberration(lensEffects ? app.aberrationStrength : 0.0F);
     const unsigned int displayTexture = app.pathTraceDisplayTexture->id();
     // Built only on a new upload, before bind() and draw() rebind its units, as the pyramid of the image's own lattice.
-    const bool bloomOn = isPicture && app.bloomStrength > 0.0F;
+    const bool bloomOn = lensEffects && app.bloomStrength > 0.0F;
     if (bloomOn && app.bloomStale) {
         const pathtracer::gfx::HdrImage& shown =
             app.pathTraceDisplay.mapped.texels.empty() ? *source.image : app.pathTraceDisplay.mapped;
@@ -872,9 +875,10 @@ void requestPathTraceIfTriggerChanged(AppResources& app, const pathtracer::scene
     const bool offline = app.renderMode == pathtracer::debug::RenderMode::Offline;
     // Offline never shows a reduced-scale accumulation, so tracing one would be pure waste.
     const float renderScale = settled || offline ? app.renderScale : app.interactiveRenderScale;
-    const int traceWidth = scaledExtent(app.imageWidth, renderScale);
+    const glm::ivec2 frameSize = camera.frameSize(app.imageWidth, app.imageHeight);
+    const int traceWidth = scaledExtent(frameSize.x, renderScale);
     // The frame scales, then the lattice fills it with rows, so every scale and lattice traces the authored field of view.
-    const int traceHeight = pathtracer::gfx::latticeRows(camera.pixelLattice(), scaledExtent(app.imageHeight, renderScale));
+    const int traceHeight = pathtracer::gfx::latticeRows(camera.pixelLattice(), scaledExtent(frameSize.y, renderScale));
     const bool needsLightTransport = aovNeedsLightTransport(static_cast<pathtracer::debug::AovId>(app.aov));
 
     // Park the driver when the selected AOV is not its own: otherwise it accumulates an off-screen image on every core.
@@ -898,14 +902,15 @@ void requestPathTraceIfTriggerChanged(AppResources& app, const pathtracer::scene
         app.lastPathTraceTrigger = pathTrace;
     }
 
-    const GBufferTriggerState gbufferTrigger{view, viewInputState(previousCamera), renderScale};
+    const bool healpixAov = app.aov == static_cast<int>(pathtracer::debug::AovId::Healpix);
+    const GBufferTriggerState gbufferTrigger{view, viewInputState(previousCamera), renderScale, healpixAov};
     if (needsLightTransport || gbufferTrigger == app.lastGBufferTrigger || traceWidth <= 0 || traceHeight <= 0) {
         return;
     }
     {
         const pathtracer::debug::ScopedCpuTimer gbufferTimer(app.stages.gbufferMs);
         pathtracer::scene::renderGBuffer(camera, previousCamera, app.scene.accel, app.scene.model.shadingTriangles,
-                                         app.scene.model.instances, app.scene.instanceBounds, traceWidth, traceHeight,
+                                         app.scene.model.instances, app.scene.instanceBounds, traceWidth, traceHeight, healpixAov,
                                          *app.gbufferThreadPool, *app.gbuffer);
     }
     app.lastGBufferTrigger = gbufferTrigger;
@@ -954,12 +959,15 @@ void applyCameraEdits(AppResources& app, const CameraEdits& edits) {
     app.debugCamera.setAperture(edits.aperture);
     app.debugCamera.setShutterSeconds(edits.shutterSeconds);
     app.debugCamera.setIso(edits.iso);
-    app.debugCamera.setLensProjection(static_cast<pathtracer::scene::LensProjection>(edits.lensProjection));
-    const auto lattice = static_cast<pathtracer::gfx::PixelLattice>(edits.pixelLattice);
+    const auto projection = static_cast<pathtracer::scene::LensProjection>(edits.lensProjection);
+    app.debugCamera.setLensProjection(projection);
+    // HEALPix cells are the lattice, so that lens is square whatever the combo held.
+    const auto lattice = projection == pathtracer::scene::LensProjection::Healpix ? pathtracer::gfx::PixelLattice::Square
+                                                                                  : static_cast<pathtracer::gfx::PixelLattice>(edits.pixelLattice);
     app.debugCamera.setPixelLattice(lattice);
     app.debugCamera.setAcceptanceAngleDegrees(edits.acceptanceAngleDegrees);
-    // An AOV with no version on the new lattice has nothing to show, so the view falls back to the picture.
-    if (!pathtracer::debug::aovSupportsLattice(static_cast<pathtracer::debug::AovId>(app.aov), lattice)) {
+    // An AOV with no version on the new lens or lattice has nothing to show, so the view falls back to the picture.
+    if (!pathtracer::debug::aovSupportsCamera(static_cast<pathtracer::debug::AovId>(app.aov), projection, lattice)) {
         app.aov = static_cast<int>(pathtracer::debug::AovId::Beauty);
     }
     app.filmBackPresetIndex = edits.filmBackPresetIndex;
@@ -993,12 +1001,13 @@ void updateHud(AppResources& app, const pathtracer::platform::Window& window,
                const std::shared_ptr<const pathtracer::scene::PathTraceResult>& pathTraceSnapshot,
                pathtracer::gfx::ViewportRect imageRect) {
     const pathtracer::debug::PathTracedStatus pathTracedStatus = pathTracedStatusOf(app, pathTraceSnapshot);
+    const glm::ivec2 frameSize = camera.frameSize(app.imageWidth, app.imageHeight);
     const pathtracer::debug::SceneStats sceneStats{
         static_cast<int>(app.scene.model.instances.size()),
         app.scene.totalTriangles,
         app.scene.totalTriangles * 3,  // "Points": total vertex-index count, i.e. 3 per triangle
-        app.imageWidth,
-        app.imageHeight,
+        frameSize.x,
+        frameSize.y,
     };
     const pathtracer::debug::HudFrameData hudFrameData{
         app.gpuInfo,
@@ -1168,6 +1177,10 @@ nlohmann::json benchConfig(const AppResources& app, const BenchCapture& bench) {
     // Only off the square lattice, for the same reason.
     if (camera.pixelLattice() != pathtracer::gfx::PixelLattice::Square) {
         config["camera"]["pixel_lattice"] = pathtracer::gfx::kPixelLatticeNames[static_cast<int>(camera.pixelLattice())];
+    }
+    // Only on the healpix lens, for the same reason.
+    if (camera.lens().projection == pathtracer::scene::LensProjection::Healpix) {
+        config["camera"]["healpix_order"] = camera.lens().healpixOrder;
     }
     // Only on a compound eye, for the same reason.
     if (camera.acceptanceAngleDegrees() > 0.0F) {
@@ -1357,8 +1370,9 @@ void renderFrame(pathtracer::platform::Window& window, pathtracer::platform::Dis
     }();
     const auto [viewportWidth, viewportHeight] = window.framebufferSize();
     // The window only frames the image; what is traced is the authored resolution, so a resize or zoom never restarts an accumulation.
-    const glm::vec2 frame = pathtracer::gfx::frameExtent(camera.pixelLattice(), app.imageWidth,
-                                                         pathtracer::gfx::latticeRows(camera.pixelLattice(), app.imageHeight));
+    const glm::ivec2 frameSize = camera.frameSize(app.imageWidth, app.imageHeight);
+    const glm::vec2 frame =
+        pathtracer::gfx::frameExtent(camera.pixelLattice(), frameSize.x, pathtracer::gfx::latticeRows(camera.pixelLattice(), frameSize.y));
     // Re-clamped every frame, steps or not, so a window resize that outgrows the level returns it to fit.
     app.zoomLevel = pathtracer::gfx::stepZoom(app.zoomLevel, std::exchange(app.zoomSteps, 0), frame.x, frame.y, viewportWidth,
                                               viewportHeight);
@@ -1541,9 +1555,10 @@ bool validStartup(const Options& options, const std::optional<pathtracer::config
         return false;
     }
     if (!std::all_of(options.benchAovs.begin(), options.benchAovs.end(), [&](int aov) {
-            return pathtracer::debug::aovSupportsLattice(static_cast<pathtracer::debug::AovId>(aov), profileConfig->camera.pixelLattice);
+            return pathtracer::debug::aovSupportsCamera(static_cast<pathtracer::debug::AovId>(aov), profileConfig->camera.lens.projection,
+                                                        profileConfig->camera.pixelLattice);
         })) {
-        std::cerr << "main: -bench-aovs names an AOV the profile's pixelLattice cannot render\n";
+        std::cerr << "main: -bench-aovs names an AOV the profile's lens and pixelLattice cannot render\n";
         return false;
     }
     return true;

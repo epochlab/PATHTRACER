@@ -12,6 +12,7 @@
 #include <numbers>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -144,7 +145,7 @@ struct Fixture {
 
     [[nodiscard]] GBuffer render(const Camera& camera, const Camera& previous) {
         GBuffer gbuffer;
-        renderGBuffer(camera, previous, *accel, shadingTriangles, instances, instanceBounds, kWidth, kHeight, threadPool, gbuffer);
+        renderGBuffer(camera, previous, *accel, shadingTriangles, instances, instanceBounds, kWidth, kHeight, true, threadPool, gbuffer);
         return gbuffer;
     }
 };
@@ -1207,6 +1208,9 @@ std::optional<glm::dvec2> oracleNdc(const Camera& camera, const glm::dvec4& poin
             return equidistantNdc(camera, point);
         case LensProjection::Omnidirectional:
             return latLongNdc(camera, point);
+        // No case renders it: motion across the staircase's cuts is a film-space jump with no continuous oracle to bound it.
+        case LensProjection::Healpix:
+            throw std::logic_error("no HEALPix motion oracle");
         case LensProjection::Rectilinear:
         case LensProjection::Count:
             break;
@@ -1224,6 +1228,8 @@ double projectionCondition(const Camera& camera, const glm::dvec4& point) {
         case LensProjection::Omnidirectional:
             return glm::length(view) / std::hypot(glm::dot(view, glm::dvec3(camera.viewBasis(aspectOf(camera)).right)),
                                                   glm::dot(view, glm::dvec3(camera.forward())));
+        case LensProjection::Healpix:
+            throw std::logic_error("no HEALPix motion oracle");
         case LensProjection::Rectilinear:
         case LensProjection::Count:
             break;

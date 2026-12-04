@@ -6,6 +6,7 @@
 
 #include "pathtracer/gfx/hdr_image.h"
 #include "pathtracer/gfx/pixel_lattice.h"
+#include "pathtracer/scene/lens.h"
 
 namespace pathtracer::debug {
 
@@ -21,6 +22,7 @@ enum class AovId : int {
     WorldPos,
     UV,
     MotionVector,  // geometric film-plane motion in column pitches from the request's previous camera (gbuffer.h)
+    Healpix,  // nested index of the HEALPix cell, at the lens's healpixOrder, holding each pixel centre's ray; -1 where none
     // Material.
     Normal,
     GeomNormal,
@@ -55,7 +57,7 @@ enum class AovId : int {
 
 // camelCase call name, a standalone acronym lower case, index-parallel to AovId: the one spelling the CLI, bench logs and both APIs share.
 inline constexpr const char* kAovNames[] = {
-    "beauty", "wireframe", "alpha", "depth", "hsv", "luminance", "worldPos", "uv", "motionVector",
+    "beauty", "wireframe", "alpha", "depth", "hsv", "luminance", "worldPos", "uv", "motionVector", "healpix",
     "normal", "geomNormal", "albedo", "metallic", "roughness", "tangent", "objectID", "ao",
     "fresnel", "ior", "bounceCount", "snr", "sampleCount", "pixelCost",
     "directDiffuse", "indirectDiffuse", "directSpecular", "indirectSpecular", "refraction", "directVolume", "indirectVolume",
@@ -67,7 +69,7 @@ static_assert(sizeof(kAovNames) / sizeof(kAovNames[0]) == static_cast<int>(AovId
 
 // Title-case HUD label, acronyms upper case, index-parallel to AovId: display only, never parsed.
 inline constexpr const char* kAovLabels[] = {
-    "Beauty", "Wireframe", "Alpha", "Depth", "HSV", "Luminance", "World Pos", "UV", "Motion Vector",
+    "Beauty", "Wireframe", "Alpha", "Depth", "HSV", "Luminance", "World Pos", "UV", "Motion Vector", "HEALPix",
     "Normal", "Geom Normal", "Albedo", "Metallic", "Roughness", "Tangent", "Object ID", "AO",
     "Fresnel", "IOR", "Bounce Count", "SNR", "Sample Count", "Pixel Cost",
     "Direct Diffuse", "Indirect Diffuse", "Direct Specular", "Indirect Specular", "Refraction", "Direct Volume", "Indirect Volume",
@@ -77,7 +79,7 @@ inline constexpr const char* kAovLabels[] = {
 static_assert(sizeof(kAovLabels) / sizeof(kAovLabels[0]) == static_cast<int>(AovId::Count),
               "kAovLabels must stay index-parallel with AovId");
 
-// Which of the three producers computes each AOV: 14 accumulated path-traced lanes, 13 G-buffer lanes, 7 derived after accumulation.
+// Which of the three producers computes each AOV: 14 accumulated path-traced lanes, 14 G-buffer lanes, 7 derived after accumulation.
 enum class AovSource { PathTraced, GBuffer, BeautyFilter };
 
 [[nodiscard]] AovSource aovSource(AovId aov);
@@ -131,13 +133,13 @@ struct AovDisplay {
     return glm::vec3(aovCarriesRadiance(aov) ? exposure : 1.0F);
 }
 
-// True for AOVs needing light transport, false for the 13 primary-hit ones. Derived from aovSource, so the two cannot drift apart.
+// True for AOVs needing light transport, false for the 14 primary-hit ones. Derived from aovSource, so the two cannot drift apart.
 [[nodiscard]] inline bool aovNeedsLightTransport(AovId aov) {
     return aovSource(aov) != AovSource::GBuffer;
 }
 
-// False where the AOV has no version on the lattice: Denoised on hexagonal, OIDN's network being trained on square images.
-[[nodiscard]] bool aovSupportsLattice(AovId aov, pathtracer::gfx::PixelLattice lattice);
+// False where the AOV has no version on the camera: Denoised off a planar square image, which is all OIDN's network is trained on.
+[[nodiscard]] bool aovSupportsCamera(AovId aov, pathtracer::scene::LensProjection projection, pathtracer::gfx::PixelLattice lattice);
 
 // Exact lookup against kAovNames, so "bounceCount" resolves and "Bounce Count" does not. AovId::Count doubles as "unknown".
 [[nodiscard]] AovId aovIdFromName(std::string_view name);

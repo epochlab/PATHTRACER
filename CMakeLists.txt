@@ -29,6 +29,9 @@ add_subdirectory(third_party/openpgl EXCLUDE_FROM_ALL SYSTEM)
 find_package(ZLIB REQUIRED)
 # Boost.Math, header-only: ellint_3 for the disk light's spherical-ellipse sampler; nee_validate's Gauss-Kronrod oracle reuses it.
 find_package(Boost 1.66 CONFIG REQUIRED COMPONENTS headers)
+# The official HEALPix C++ library (GPL-2.0-or-later): the healpix lens's cell numbering, centres and face map. It ships pkg-config only.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(HEALPIX REQUIRED IMPORTED_TARGET healpix_cxx)
 # OpenVDB installs a Find module beside its library, not a package config; finding libopenvdb first rules out Houdini's _sesi build.
 find_library(OPENVDB_LIBRARY_FILE openvdb REQUIRED)
 get_filename_component(OPENVDB_LIBRARY_DIR ${OPENVDB_LIBRARY_FILE} DIRECTORY)
@@ -186,6 +189,7 @@ add_library(pathtracer_core STATIC
     src/scene/fuzz.cpp
     src/scene/gbuffer_shading.cpp
     src/scene/gltf_loader.cpp
+    src/scene/healpix.cpp
     src/scene/lens.cpp
     src/scene/light.cpp
     src/scene/manifold.cpp
@@ -220,7 +224,7 @@ target_compile_definitions(pathtracer_core PRIVATE ${PATHTRACER_PROVENANCE_DEFIN
 target_compile_definitions(pathtracer_core PUBLIC GLM_ENABLE_EXPERIMENTAL)
 pathtracer_target_defaults(pathtracer_core NATIVE IPO TIDY)
 target_link_libraries(pathtracer_core PUBLIC glm::glm embree OpenColorIO::OpenColorIO OpenImageIO::OpenImageIO ZLIB::ZLIB)
-target_link_libraries(pathtracer_core PRIVATE OpenImageDenoise openpgl Boost::headers)
+target_link_libraries(pathtracer_core PRIVATE OpenImageDenoise openpgl Boost::headers PkgConfig::HEALPIX)
 # VDB density grids, read with OpenVDB and traced as NanoVDB; private like OIDN, behind volume.h's opaque VolumeSet.
 target_link_libraries(pathtracer_core PRIVATE OpenVDB::openvdb OpenVDB::nanovdb)
 # Enables NanoVDB's OpenVDB source-grid adaptor, which createNanoGrid needs to convert an openvdb::FloatGrid.
@@ -410,7 +414,7 @@ set_tests_properties(image.gbuffer_aov_omnidirectional PROPERTIES LABELS "image;
 # The mosaic path: every AOV through its display mapping into the 4096x2304 grid, exit code the verdict.
 add_test(NAME image.contact_sheet
          COMMAND render_beauty --scene scenes/cornell.json --width 48 --height 27 --passes 4
-                 --contact-sheet contact_sheet.png)
+                 --rectilinear --square --contact-sheet contact_sheet.png)
 set_tests_properties(image.contact_sheet PROPERTIES LABELS "image;fast;exact" TIMEOUT 300)
 
 add_test(NAME image.convergence

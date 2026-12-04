@@ -60,8 +60,11 @@ public:
     // Paraxial vertical FOV from focal length and film-back height, which viewBasis's half-extents are; other lenses' is below.
     [[nodiscard]] float verticalFovRadians() const;
 
-    // Angle the frame's vertical extent subtends under the active projection: the fisheye saturates at its circle, the lat-long is pi.
+    // Angle the frame's vertical extent subtends under the active projection: the fisheye saturates at its circle, the sphere's is pi.
     [[nodiscard]] float verticalAngularExtentRadians() const;
+
+    // The frame traced for an authored width x height: the healpix lens's own film, 5 Nside square, where each face pixel is one cell.
+    [[nodiscard]] glm::ivec2 frameSize(int width, int height) const;
 
     // Orthonormal basis and view-plane half-extents, all primaryRay() needs bar the ndc weight, so a projector can share it.
     struct ViewBasis {
