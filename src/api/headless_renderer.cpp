@@ -564,7 +564,7 @@ void HeadlessRenderer::renderGBufferLanes(const Request& request) {
     pathtracer::scene::renderGBuffer(request.camera, request.previousCamera.value_or(request.camera), geometry_.accel,
                                      geometry_.model.shadingTriangles, geometry_.model.instances, geometry_.instanceBounds,
                                      bufferWidth_, bufferHeight_,
-                                     std::find(request.aovs.begin(), request.aovs.end(), AovId::Healpix) != request.aovs.end(),
+                                     std::find(request.aovs.begin(), request.aovs.end(), AovId::HealpixCell) != request.aovs.end(),
                                      threadPool_, gbuffer_);
     stats_.gbufferMilliseconds =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gbufferStart).count();

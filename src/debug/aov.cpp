@@ -50,7 +50,7 @@ AovSource aovSource(AovId aov) {
         case AovId::WorldPos:
         case AovId::UV:
         case AovId::MotionVector:
-        case AovId::Healpix:
+        case AovId::HealpixCell:
         case AovId::Normal:
         case AovId::GeomNormal:
         case AovId::Albedo:
@@ -80,7 +80,7 @@ int aovChannels(AovId aov) {
         case AovId::SNR:
         case AovId::SampleCount:
         case AovId::Luminance:
-        case AovId::Healpix:
+        case AovId::HealpixCell:
             return 1;
 
         // Two-component lanes: UV and image-plane motion have no third axis.
@@ -135,7 +135,7 @@ bool aovCarriesRadiance(AovId aov) {
         // Ratios, reflectances, counts, lengths, directions and frequencies: scaling any of them by an exposure means nothing.
         case AovId::HSV:
         case AovId::MotionVector:
-        case AovId::Healpix:
+        case AovId::HealpixCell:
         case AovId::Wireframe:
         case AovId::Alpha:
         case AovId::Depth:
@@ -188,7 +188,7 @@ bool aovIsColour(AovId aov) {
         case AovId::Luminance:
         case AovId::HSV:
         case AovId::MotionVector:
-        case AovId::Healpix:
+        case AovId::HealpixCell:
         case AovId::Wireframe:
         case AovId::Alpha:
         case AovId::Depth:
@@ -340,7 +340,7 @@ AovDisplay aovDisplay(AovId aov, const pathtracer::gfx::HdrImage& image, const A
         case AovId::PixelCost:
             mapCostForDisplay(image, display.mapped);
             return display;
-        case AovId::Healpix:
+        case AovId::HealpixCell:
             mapCellForDisplay(image, display.mapped);
             return display;
         // dx and dy share the pixel, so one pooled range keeps the direction; the swizzle's zero third lane stays black.
@@ -393,7 +393,7 @@ GBufferLane gbufferLane(AovId aov) {
         case AovId::Roughness:  return &GBuffer::roughness;
         case AovId::Tangent:    return &GBuffer::tangent;
         case AovId::ObjectID:   return &GBuffer::objectId;
-        case AovId::Healpix: return &GBuffer::healpix;
+        case AovId::HealpixCell: return &GBuffer::healpixCell;
         case AovId::Wireframe:  return &GBuffer::wireframe;
         default:                return nullptr;
     }
@@ -447,7 +447,7 @@ bool aovSupportsCamera(AovId aov, pathtracer::scene::LensProjection projection, 
         case AovId::WorldPos:
         case AovId::UV:
         case AovId::MotionVector:
-        case AovId::Healpix:
+        case AovId::HealpixCell:
         case AovId::Normal:
         case AovId::GeomNormal:
         case AovId::Albedo:

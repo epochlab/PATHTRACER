@@ -245,7 +245,7 @@ PT_CHECK(render_accepts_every_lens_projection, Slow, Exact) {
     }
 }
 
-// The healpix lens sizes its own film and writes 12 * 4^order cells in NESTED order: the healpix AOV's map is then its own index.
+// The healpix lens sizes its own film and writes 12 * 4^order cells in NESTED order: healpixCell's map is then its own index.
 PT_CHECK(healpix_render_writes_nested_maps, Slow, Exact) {
     constexpr int kOrder = 2;
     ctx.plan(4);
@@ -257,7 +257,7 @@ PT_CHECK(healpix_render_writes_nested_maps, Slow, Exact) {
         return;
     }
     const int cells = pt_healpix_cells(kOrder);
-    const std::vector<int> aovs{beautyId(), pt_aov_id("depth"), pt_aov_id("healpix")};
+    const std::vector<int> aovs{beautyId(), pt_aov_id("depth"), pt_aov_id("healpixCell")};
     std::vector<GuardedBuffer> outputs;
     for (const int aov : aovs) {
         outputs.emplace_back(static_cast<std::size_t>(cells) * static_cast<std::size_t>(pt_aov_channels(aov)));

@@ -170,7 +170,7 @@ def lattice_preview(image: np.ndarray, camera: Camera, *, scale: int = 8) -> np.
 def healpix_directions(order: int) -> np.ndarray:
     """Unit centre direction of every cell at HEALPix ``order``, shape ``(12 * 4**order, 3)`` float32 in NESTED order.
 
-    Directions are in the camera frame ``(right, up, forward)`` the ``"healpix"`` lens and AOV number cells in,
+    Directions are in the camera frame ``(right, up, forward)`` the ``"healpix"`` lens and ``healpixCell`` number cells in,
     so a world direction ``d`` is ``(d @ right, d @ up, d @ forward)`` with the camera's axes. healpy's ``pix2vec`` gives the
     same cells in HEALPix's own frame, ``(x, y, z) = (-forward, -right, up)``.
     """
@@ -220,7 +220,7 @@ class Camera:
     children are ``4p .. 4p + 3``, so ``map.reshape(-1, 4, channels).mean(axis=1)`` is the next coarser order exactly, and
     healpy's NESTED functions (``ud_grade``, ``get_all_neighbours``, ``mollview``) take the map as it is. The lens refuses the
     hexagonal lattice, ``denoised``, bloom and aberration, none of which has a version on the sphere. ``healpix_order`` in
-    ``[0, 10]`` is read under every lens, as the grid the ``healpix`` AOV numbers each pixel's ray on.
+    ``[0, 10]`` is read under every lens, as the grid the ``healpixCell`` AOV numbers each pixel's ray on.
 
     ``pixel_lattice`` places the pixels. ``"square"`` centres pixel ``(x, y)`` at ``(x + 0.5, y + 0.5)``. ``"hexagonal"`` is a
     sensor of regular hexagons in offset rows, every neighbour one pitch away: pixel ``(x, y)`` is centred at

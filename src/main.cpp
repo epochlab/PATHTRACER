@@ -126,7 +126,7 @@ struct GBufferTriggerState {
     // MotionVector's origin: the first still frame after a move differs here alone, and re-renders to exact zero motion.
     ViewInputState previousView;
     float renderScale = 0.0F;  // same sentinel, same bound
-    bool healpixAov = false;  // the lane is computed only while shown, so selecting it re-renders
+    bool healpixCell = false;  // the lane is computed only while shown, so selecting it re-renders
 
     bool operator==(const GBufferTriggerState&) const = default;
 };
@@ -902,15 +902,15 @@ void requestPathTraceIfTriggerChanged(AppResources& app, const pathtracer::scene
         app.lastPathTraceTrigger = pathTrace;
     }
 
-    const bool healpixAov = app.aov == static_cast<int>(pathtracer::debug::AovId::Healpix);
-    const GBufferTriggerState gbufferTrigger{view, viewInputState(previousCamera), renderScale, healpixAov};
+    const bool healpixCell = app.aov == static_cast<int>(pathtracer::debug::AovId::HealpixCell);
+    const GBufferTriggerState gbufferTrigger{view, viewInputState(previousCamera), renderScale, healpixCell};
     if (needsLightTransport || gbufferTrigger == app.lastGBufferTrigger || traceWidth <= 0 || traceHeight <= 0) {
         return;
     }
     {
         const pathtracer::debug::ScopedCpuTimer gbufferTimer(app.stages.gbufferMs);
         pathtracer::scene::renderGBuffer(camera, previousCamera, app.scene.accel, app.scene.model.shadingTriangles,
-                                         app.scene.model.instances, app.scene.instanceBounds, traceWidth, traceHeight, healpixAov,
+                                         app.scene.model.instances, app.scene.instanceBounds, traceWidth, traceHeight, healpixCell,
                                          *app.gbufferThreadPool, *app.gbuffer);
     }
     app.lastGBufferTrigger = gbufferTrigger;

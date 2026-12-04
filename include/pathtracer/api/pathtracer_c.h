@@ -67,7 +67,7 @@ typedef struct {
     int pixel_lattice;
     /* A compound-eye facet's full width at half maximum in [0, 360] degrees, replacing the film filter; 0 is the camera's filter. */
     float acceptance_angle_degrees;
-    /* HEALPix order in [0, 10], Nside = 2^order, read whichever lens is selected: the healpix AOV's grid, and PT_LENS_HEALPIX's cells. */
+    /* HEALPix order in [0, 10], Nside = 2^order, read whichever lens is selected: healpixCell's grid, and PT_LENS_HEALPIX's cells. */
     int healpix_order;
 } PtCamera;
 

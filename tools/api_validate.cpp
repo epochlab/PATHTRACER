@@ -332,7 +332,7 @@ PT_CHECK(display_premap_applies_to_exactly_five_aovs, Fast, Exact) {
     for (int i = 0; i < kAovCount; ++i) {
         const auto aov = static_cast<AovId>(i);
         const bool premapped =
-            aov == AovId::SNR || aov == AovId::BounceCount || aov == AovId::SampleCount || aov == AovId::PixelCost || aov == AovId::Healpix;
+            aov == AovId::SNR || aov == AovId::BounceCount || aov == AovId::SampleCount || aov == AovId::PixelCost || aov == AovId::HealpixCell;
         PT_EXPECT(ctx, pathtracer::debug::aovDisplay(aov, aovFrame(aov), {1024, 8, kAovFrameMax}).mapped.texels.empty() != premapped,
                       std::string(pathtracer::debug::kAovNames[i]) +
                           (premapped ? " lost its pre-map" : " gained a pre-map it does not need"));

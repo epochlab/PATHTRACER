@@ -19,7 +19,7 @@ cell p has children 4p..4p+3, so a coarser order is the mean of four cells and h
   - The square lattice only, since the cells are the lattice. Denoised, bloom and aberration are refused: OIDN and the optics filter a
     planar image, and would mix cells across the cuts and gaps.
 - feat: profile key `camera.lens.healpixOrder` (2), in [0, 10]: order 10's 12.6 M cells are the most a float32 index holds exactly.
-- feat: AOV `healpix`, after Motion Vector: the NESTED index of the cell holding each pixel-centre ray at `healpixOrder`, under
+- feat: AOV `healpixCell`, after Motion Vector: the NESTED index of the cell holding each pixel-centre ray at `healpixOrder`, under
   every lens; -1 with no ray. The viewer shows the partition in false colour. `PT_ABI_VERSION` is now 16.
 - feat: API. `HeadlessRenderer::render` hands healpix outputs over as `cells x channels` in NESTED order. The C ABI gains
   `PT_LENS_HEALPIX`, `PtCamera.healpix_order`, `pt_healpix_cells` and `pt_healpix_directions`; under the lens `width` and `height`
@@ -32,7 +32,7 @@ cell p has children 4p..4p+3, so a coarser order is the mean of four cells and h
   neighbour Laplacian with healpy.
 - test: library cells at every texel centre (bijection, `pix2vec` centres); a double-precision Górski oracle for the face map and gaps;
   constant solid angle per film area; the differential against central differences; `project` round trips; validation rows; profile
-  rows; C ABI nested maps (the `healpix` AOV's map is its own index), cells, directions and refusals; Python against healpy's `pix2vec`,
+  rows; C ABI nested maps (`healpixCell`'s map is its own index), cells, directions and refusals; Python against healpy's `pix2vec`,
   `vec2pix`, `ud_grade` and `get_all_neighbours`, and against `render_beauty`'s film bit for bit.
 - feat: `render_beauty --rectilinear` and `--square` pin the lens and lattice, so a run need not inherit the profile's. `--error-spectrum`
   is refused on the camera's hexagonal lattice, not only on `--hexagonal`.
@@ -42,7 +42,7 @@ cell p has children 4p..4p+3, so a coarser order is the mean of four cells and h
   `api.multi_aov_request_matches_single_aov_requests` and `api.display_optics_touch_only_the_picture_once`, whose buffers a
   hexagonal profile overran.
 - chore: `profile.json` is a 64x32 hexagonal lat-long at the origin, 16 spp, interactive render scale 1.0.
-- perf: the G-buffer writes the `healpix` lane only when that AOV is asked for, else -1; a 2048x1024 G-buffer pass is unresolved
+- perf: the G-buffer writes the `healpixCell` lane only when that AOV is asked for, else -1; a 2048x1024 G-buffer pass is unresolved
   at 1.004x [0.994, 1.016].
 - note: every other lens and lattice is bit-identical to main over every AOV on cornell and macbeth (402 arrays; only `pixelCost`,
   wall time, differs). `render_beauty` pass time is unresolved: cornell 0.999x [0.990, 1.023], macbeth 1.007x [0.980, 1.100].

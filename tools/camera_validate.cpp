@@ -965,7 +965,7 @@ PT_CHECK(camera_validate_rejects_each_invalid_parameter, Fast, Exact) {
         {"healpix order 10", with([](CameraArgs& a) { a.lens = healpixLens(10); }), true},
         {"healpix order 11, past float32's exact indices", with([](CameraArgs& a) { a.lens = healpixLens(11); }), false},
         {"healpix order -1", with([](CameraArgs& a) { a.lens = healpixLens(-1); }), false},
-        {"healpix order 11 under rectilinear, read by the healpix AOV", with([](CameraArgs& a) { a.lens.healpixOrder = 11; }), false},
+        {"healpix order 11 under rectilinear, read by healpixCell", with([](CameraArgs& a) { a.lens.healpixOrder = 11; }), false},
         {"healpix on the hexagonal lattice", with([](CameraArgs& a) {
              a.lens = healpixLens(4);
              a.pixelLattice = pathtracer::gfx::PixelLattice::Hexagonal;
