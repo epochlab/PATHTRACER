@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from pathtracer import (AOVS, LENS_PROJECTIONS, PIXEL_LATTICES, Renderer, aov_channels, aov_needs_samples, display_encode,
+from pathtracer import (AOVS, LENS_PROJECTIONS, PIXEL_LATTICES, Camera, Renderer, aov_channels, aov_needs_samples, display_encode,
                         lattice_preview, meter_ev100)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +36,11 @@ def _rotation_xyz(degrees: tuple[float, float, float]) -> np.ndarray:
     ry = np.array([[math.cos(y), 0.0, math.sin(y)], [0.0, 1.0, 0.0], [-math.sin(y), 0.0, math.cos(y)]])
     rz = np.array([[math.cos(z), -math.sin(z), 0.0], [math.sin(z), math.cos(z), 0.0], [0.0, 0.0, 1.0]])
     return rz @ ry @ rx
+
+
+def _planar_camera(renderer: Renderer) -> Camera:
+    """The authored pose through a square pinhole, so a test reads width x height rows whatever lens and lattice profile.json sets."""
+    return dataclasses.replace(renderer.default_camera, lens="rectilinear", pixel_lattice="square")
 
 
 @pytest.fixture(scope="module")
@@ -61,7 +66,7 @@ def test_aov_names_are_exact() -> None:
 
 def test_shapes_and_dtypes_match_the_declared_channels(renderer: Renderer) -> None:
     names = ("beauty", "depth", "normal", "uv")
-    frame = renderer.render(aovs=names, width=32, height=24, samples=2)
+    frame = renderer.render(aovs=names, camera=_planar_camera(renderer), width=32, height=24, samples=2)
     for name in names:
         array = frame[name]
         assert array.shape == (24, 32, aov_channels(name))
@@ -168,12 +173,12 @@ def test_camera_override_changes_the_image(renderer: Renderer) -> None:
 
 def test_motion_vector_follows_the_previous_camera(renderer: Renderer) -> None:
     """Zero without a previous view; a turn to the left (positive y) since the previous view moves every pixel right."""
-    default = renderer.default_camera
-    size = {"width": 32, "height": 24}
+    camera = _planar_camera(renderer)
+    size = {"camera": camera, "width": 32, "height": 24}
     still = renderer.render(aovs=("motionVector",), **size)["motionVector"]
     assert still.shape == (24, 32, 2)
     assert (still == 0.0).all(), "no previous camera did not read exactly zero motion"
-    previous = dataclasses.replace(default, rotation=(0.0, -0.5, 0.0))
+    previous = dataclasses.replace(camera, rotation=(0.0, -0.5, 0.0))
     turned = renderer.render(aovs=("motionVector",), previous_camera=previous, **size)["motionVector"]
     assert (turned[..., 0] > 0.0).all(), "a turn to the left did not move every pixel to the right"
 
@@ -392,7 +397,7 @@ def test_beauty_matches_render_beauty_cli(renderer: Renderer, tmp_path: Path, fl
         [str(binary), "--scene", SCENE, "--width", "64", "--height", "64",
          "--passes", "8", "--seed", "1", "--aov", "beauty",
          # --out is mandatory; the PNG is display-encoded and discarded, the EXR is the linear reference.
-         "--out", str(tmp_path / "cli.png"), "--out-exr", str(reference), *flags],
+         "--rectilinear", "--square", "--out", str(tmp_path / "cli.png"), "--out-exr", str(reference), *flags],
         check=True, capture_output=True,
     )
 
@@ -401,7 +406,7 @@ def test_beauty_matches_render_beauty_cli(renderer: Renderer, tmp_path: Path, fl
     channels = [np.frombuffer(exr.channel(c, pixel), dtype=np.float32).reshape(64, 64) for c in ("R", "G", "B")]
     expected = np.stack(channels, axis=-1)
 
-    actual = renderer.render(aovs=("beauty",), width=64, height=64, samples=8, seed=1, **optics)["beauty"]
+    actual = renderer.render(aovs=("beauty",), camera=_planar_camera(renderer), width=64, height=64, samples=8, seed=1, **optics)["beauty"]
     assert np.array_equal(actual, expected)
 
 
@@ -433,7 +438,8 @@ def test_unbounded_profile_needs_explicit_samples(tmp_path: Path) -> None:
         assert unbounded.default_samples == 0
         with pytest.raises(ValueError, match="samplesPerPixel is 0"):
             unbounded.render(aovs=("beauty",), width=8, height=8)
-        assert unbounded.render(aovs=("beauty",), width=8, height=8, samples=4)["beauty"].shape == (8, 8, 3)
+        planar = unbounded.render(aovs=("beauty",), camera=_planar_camera(unbounded), width=8, height=8, samples=4)
+        assert planar["beauty"].shape == (8, 8, 3)
 
 
 @pytest.mark.parametrize("lattice", PIXEL_LATTICES)
@@ -674,6 +680,7 @@ def test_light_kelvins_keep_each_lights_illuminant(tmp_path: Path) -> None:
     common = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1}
     daylit = _light_variant(tmp_path, "scenes/2AFC.json", [{"kelvin": 6504, "illuminant": "daylight"}] * 2)
     with Renderer(daylit, asset_root=str(tmp_path)) as daylight:
+        common["camera"] = _planar_camera(daylight)
         authored = daylight.render(**common)["beauty"]
         assert np.any(authored > 0.0), "the spheres must be in frame, or equality holds vacuously"
         assert np.array_equal(daylight.render(**common, light_kelvins=(6504.0, 6504.0))["beauty"], authored)
@@ -709,3 +716,5 @@ def test_invalid_pose_is_rejected_by_name(renderer: Renderer, pose: dict, messag
     """A wrong shape is caught before the ABI, which reads raw triples; a non-finite angle by the renderer, by name."""
     with pytest.raises((ValueError, RuntimeError), match=message):
         renderer.render(aovs=("depth",), width=8, height=8, **pose)
+
+

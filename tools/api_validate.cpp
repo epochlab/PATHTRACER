@@ -530,9 +530,11 @@ PT_CHECK(multi_aov_request_matches_single_aov_requests, Slow, Exact) {
 
     constexpr int kWidth = 32;
     constexpr int kHeight = 24;
+    // A square pinhole, so the buffers hold kWidth x kHeight texels whatever lens and lattice the profile sets.
+    const pathtracer::scene::Camera camera = withLens(renderer->defaultCamera(), {pathtracer::scene::LensProjection::Rectilinear});
     const auto makeRequest = [&](const std::vector<AovId>& aovs) {
         return pathtracer::api::HeadlessRenderer::Request{
-            .camera = renderer->defaultCamera(),
+            .camera = camera,
             .width = kWidth,
             .height = kHeight,
             .samples = 4,
@@ -835,8 +837,10 @@ PT_CHECK(display_optics_touch_only_the_picture_once, Fast, Exact) {
     constexpr int kWidth = 32;
     constexpr int kHeight = 24;
     const pathtracer::gfx::DisplayOptics optics{.aberration = 0.05F, .bloomStrength = 0.3F};
+    // A square pinhole, so the buffers hold kWidth x kHeight texels whatever lens and lattice the profile sets.
+    const pathtracer::scene::Camera camera = withLens(renderer->defaultCamera(), {pathtracer::scene::LensProjection::Rectilinear});
     const auto render = [&](const std::vector<AovId>& requested, const pathtracer::gfx::DisplayOptics& displayOptics) {
-        const pathtracer::api::HeadlessRenderer::Request request{.camera = renderer->defaultCamera(),
+        const pathtracer::api::HeadlessRenderer::Request request{.camera = camera,
                                                                  .width = kWidth,
                                                                  .height = kHeight,
                                                                  .samples = 2,

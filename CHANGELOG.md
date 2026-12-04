@@ -3,6 +3,21 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Profile camera in render_beauty
+
+`render_beauty` took its lens and lattice from flags alone, so a run on the profile's camera was logged as rectilinear and square, and
+the profile was a 2048x1024 rectilinear view.
+
+- feat: `render_beauty --rectilinear` and `--square` pin the lens and lattice, so a run need not inherit the profile's. `--error-spectrum`
+  is refused on the camera's hexagonal lattice, not only on `--hexagonal`.
+- fix: the bench record reads the camera that ran: `omnidirectional`, `fisheye_focal_length_mm`, `pixel_lattice` and
+  `acceptance_angle_deg` were the flags, so a run on the profile's lens or lattice was logged as rectilinear and square.
+- test: tests that read width x height texels pin a square pinhole: the contact sheet, six Python tests, and
+  `api.multi_aov_request_matches_single_aov_requests` and `api.display_optics_touch_only_the_picture_once`, whose buffers a
+  hexagonal profile overran.
+- chore: `profile.json` is a 64x32 hexagonal lat-long at the origin, 16 spp, interactive render scale 1.0.
+- chore: `PT_ABI_VERSION` is 17.
+
 ## Presets removed
 
 `assets/config/profile.json` is now the only render configuration. The beauty, proxy and research presets in `config/presets/`
