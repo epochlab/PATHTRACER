@@ -20,38 +20,8 @@ cmake --build build
 ## Run
 
 ```
-./build/pathtracer [-scene path/to/scene.json] [-preset beauty|proxy|research] [-bench log.jsonl] [-bench-aovs beauty,normal,...] [-size WxH] [-spp N]
+./build/pathtracer [-scene path/to/scene.json] [-preset beauty|proxy|research] [-size WxH] [-spp N]
 ```
-
-## Presets
-
-`assets/config/profile.json` holds every setting. Each file in `assets/config/presets/` is a named preset and an RFC 7396 merge
-patch over it. Select one with `-preset NAME`, `render_beauty --preset NAME`, `Renderer(scene, preset="NAME")` or
-`pt_renderer_open(..., "NAME", ...)`. `beauty.json` is empty, so beauty is `profile.json` as is. An override may only replace keys
-`profile.json` has, kind for kind, and anything else is refused at load.
-
-| Preset | Size | spp | Interactive scale | Camera |
-| --- | --- | --- | --- | --- |
-| beauty (default) | 2048x1024 | 64 | 0.1 | square pixels, rectilinear lens |
-| `proxy` | 512x256 | 16 | 1.0 | as beauty |
-| `research` | 64x32 | 64 | 1.0 | hexagonal pixels, omnidirectional lens |
-
-`proxy` is the benchmark workload: `-bench`, `render_beauty` and `gbuffer_bench` default to its size and samples.
-
-A preset sets the sensor, never the pose: a scene's `camera` block places it, as `scenes/2AFC.json` and `scenes/cloud.json` do.
-
-## Test
-
-```
-cmake -B build -DPython3_EXECUTABLE=/path/to/python   # with pytest, numpy, OpenEXR and Imath, so api.python is registered
-ctest --test-dir build -j4
-ctest --test-dir build -C Calibration -L calibration -j8   # opt-in, ~40 min: how often each statistical test fails by chance
-```
-
-Every statistical test draws its seed from the harness and derives its band from its own standard error and the suite's alpha.
-Calibration reports UNSEEDED or UNDERIVED for a test that does not, and fails it.
-
-The `display_gl` tests open a hidden OpenGL window and report Not Run where none can be created.
 
 ## Controls
 
@@ -69,17 +39,7 @@ The `display_gl` tests open a hidden OpenGL window and report Not Run where none
 | `Cmd` + `-` / `=` | Zoom the image out / in by powers of two; it opens fitted to the window and never zooms past fit |
 | `Esc` | Quit |
 
-The View menu has **Toggle HUD** and **Performance Monitor**, a second window: live time by feature, object and material, with
-Start/Stop and Reset. The monitor samples only while it is open and Started.
-
 ## Python
-
-```
-cmake --build build --target pathtracer_c
-pip install -e python
-```
-
-The package finds the library in the source tree only; for any other install set `PATHTRACER_LIB` to the built `pathtracer_c` library. The library is not bundled, and there is no Windows candidate.
 
 ```python
 from pathtracer import Renderer
