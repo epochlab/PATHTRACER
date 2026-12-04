@@ -20,7 +20,7 @@ cmake --build build
 ## Run
 
 ```
-./build/pathtracer [-scene path/to/scene.json] [-preset beauty|proxy|research] [-size WxH] [-spp N]
+./build/pathtracer [-scene path/to/scene.json] [-size WxH] [-spp N]
 ```
 
 ## Controls
@@ -44,7 +44,7 @@ cmake --build build
 ```python
 from pathtracer import Renderer
 
-renderer = Renderer("scenes/cornell.json", preset="proxy")  # beauty when omitted
+renderer = Renderer("scenes/cornell.json")  # defaults from assets/config/profile.json
 frame = renderer.render(aovs=("beauty", "depth", "normal"), width=128, height=64, samples=8, seed=1)
 
 frame["beauty"]   # (64, 128, 3) float32, linear ACEScg radiance, luminance in cd/m^2

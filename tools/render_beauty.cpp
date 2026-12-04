@@ -51,8 +51,7 @@ struct Options {
     std::string contactSheetPath;
     // How --compare-exr's error distributes over frequency: a change that rearranges error without reducing it is invisible to RMSE.
     bool errorSpectrum = false;
-    // --preset NAME over profile.json; proxy is the benchmark workload. --width/--height/--passes override its size and samples.
-    std::string preset = "proxy";
+    // --width/--height/--passes replace profile.json's render.width/height and samplesPerPixel.
     std::optional<int> width;
     std::optional<int> height;
     std::optional<int> passes;
@@ -246,9 +245,6 @@ bool parseArgs(int argc, char** argv, Options& options) {
         } else if (std::strcmp(argv[i], "--seed") == 0) {
             if (!needsValue("--seed")) { return false; }
             options.scrambleSeed = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
-        } else if (std::strcmp(argv[i], "--preset") == 0) {
-            if (!needsValue("--preset")) { return false; }
-            options.preset = argv[++i];
         } else if (std::strcmp(argv[i], "--passes") == 0) {
             if (!needsValue("--passes")) { return false; }
             options.passes = std::atoi(argv[++i]);
@@ -297,7 +293,7 @@ bool parseArgs(int argc, char** argv, Options& options) {
         } else {
             std::cerr << "render_beauty: unknown argument '" << argv[i]
                       << "'\nusage: render_beauty [--scene scenes/x.json] (--out out.png | --contact-sheet sheet.png) [--out-exr out.exr] [--compare-exr ref.exr] "
-                         "[--compare ref.png] [--error-spectrum] [--seed N] [--preset NAME] [--passes N] [--width W] [--height H] "
+                         "[--compare ref.png] [--error-spectrum] [--seed N] [--passes N] [--width W] [--height H] "
                          "[--exposure EV] [--aov name] [--fisheye FOCAL_MM | --omnidirectional] [--hexagonal] [--acceptance-angle DEG] [--bloom K] [--aberration A] "
                          "[--env-light 0|1] "
                          "[--bench-log log.jsonl] [--assert-deterministic] [--assert-converged]\n";
@@ -460,7 +456,7 @@ int main(int argc, char** argv) {
     const std::string assetRoot = ASSET_ROOT_DIR;
     std::string error;
     const std::unique_ptr<pathtracer::api::HeadlessRenderer> renderer =
-        pathtracer::api::HeadlessRenderer::open(assetRoot, options.scenePath, options.preset, error);
+        pathtracer::api::HeadlessRenderer::open(assetRoot, options.scenePath, error);
     if (!renderer) {
         std::cerr << "render_beauty: " << error << "\n";
         return EXIT_FAILURE;

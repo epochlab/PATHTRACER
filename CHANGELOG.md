@@ -3,6 +3,27 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Presets removed
+
+`assets/config/profile.json` is now the only render configuration. The beauty, proxy and research presets in `config/presets/`
+were merge patches over it, so any setting had two places to look. A caller now asks for size, samples, lens and lattice directly.
+
+- refactor: `config/presets/` is deleted, and so are `loadPreset` and `loadProfileConfig`'s `overridePath` merge patch, which only
+  presets used.
+- refactor: the viewer's `-preset`, `render_beauty --preset`, `HeadlessRenderer::open`'s `preset`, the C ABI's `pt_renderer_open`
+  `preset` and Python's `Renderer(preset=)` are removed. `PT_ABI_VERSION` is now 15, since `pt_renderer_open` loses an argument.
+- refactor: `-bench`, `render_beauty` and `gbuffer_bench` default to `profile.json`'s size and samples. The old proxy workload is
+  `-size 512x256 -spp 16`, or `--width 512 --height 256 --passes 16`. The old research camera is
+  `--omnidirectional --hexagonal --width 64 --height 32 --passes 64`.
+- test: the three preset and override checks are removed. `api.open_takes_the_profile_and_scene_camera` asserts that `open` takes
+  `profile.json`'s size and samples and cloud's authored pose, and Python checks `default_resolution` against `profile.json`.
+- note: `render_beauty` with the replacement flags is bit-identical to the old preset on the research camera (cornell, cloud) and the
+  proxy workload (cornell, macbeth, stump, cloud, 2AFC).
+- note: `-bench` now takes `profile.json`'s `interactiveRenderScale`, 0.1, where the old proxy set 1.0. The first frames before the
+  camera settles therefore differ, and a cornell run at 512x256 and 16 spp reads ready_ms 1.055x [1.034, 1.076] and pass_ms
+  0.959x [0.939, 0.980]. At the same scale the new code does identical work and is unresolved: ready_ms 0.998x [0.988, 1.007] on
+  cornell and 1.003x [0.990, 1.013] on cloud, 10 paired rounds each.
+
 ## Frame-rate defaults
 
 An FPS sweep over every engine merge from #272 to #306 (1024x512, 5 passes of 1 spp, 5 replicates) traced the drop to three steps:

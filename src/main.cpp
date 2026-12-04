@@ -1404,8 +1404,6 @@ void renderFrame(pathtracer::platform::Window& window, pathtracer::platform::Dis
 
 struct Options {
     std::string scenePath = ASSET_ROOT_DIR "/scenes/cornell.json";
-    // -preset NAME: config/presets/NAME.json over profile.json; beauty, or proxy (the benchmark workload) under -bench.
-    std::optional<std::string> preset;
     // -bench PATH: run one accumulation at the profile's size and samples, append it to this benchmark log (bench_log.h), exit.
     std::string benchLogPath;
     // -bench-aovs A,B,C: AovId sequence the run walks, one stage per entry. Empty = today's single-stage capture.
@@ -1471,12 +1469,6 @@ std::optional<Options> parseOptions(int argc, char** argv) {
                 return std::nullopt;
             }
             options.scenePath = argv[++i];
-        } else if (std::strcmp(argv[i], "-preset") == 0) {
-            if (i + 1 >= argc) {
-                std::cerr << "pathtracer: -preset expects a value\n";
-                return std::nullopt;
-            }
-            options.preset = argv[++i];
         } else if (std::strcmp(argv[i], "-bench") == 0) {
             if (i + 1 >= argc) {
                 std::cerr << "pathtracer: -bench expects a value\n";
@@ -1512,7 +1504,7 @@ std::optional<Options> parseOptions(int argc, char** argv) {
             ++i;
         } else {
             std::cerr << "pathtracer: unknown flag " << argv[i]
-                       << "\n  usage: pathtracer [-scene path/to/scene.json] [-preset beauty|proxy|research] [-bench log.jsonl]"
+                       << "\n  usage: pathtracer [-scene path/to/scene.json] [-bench log.jsonl]"
                        << " [-bench-aovs beauty,normal,...] [-size WxH] [-spp N]\n";
             return std::nullopt;
         }
@@ -1630,8 +1622,8 @@ int main(int argc, char** argv) {
 
     // The profile's window size must be known before Window is constructed, so config loads first, before any GL object exists.
     const std::optional<pathtracer::config::SceneConfig> sceneConfig = pathtracer::config::loadSceneConfig(options->scenePath, ASSET_ROOT_DIR);
-    const std::string preset = options->preset.value_or(options->benchLogPath.empty() ? "beauty" : "proxy");
-    std::optional<pathtracer::config::ProfileConfig> profileConfig = pathtracer::config::loadPreset(ASSET_ROOT_DIR, preset);
+    std::optional<pathtracer::config::ProfileConfig> profileConfig =
+        pathtracer::config::loadProfileConfig(ASSET_ROOT_DIR "/config/profile.json");
     if (profileConfig && options->size) {
         profileConfig->render.width = options->size->first;
         profileConfig->render.height = options->size->second;
