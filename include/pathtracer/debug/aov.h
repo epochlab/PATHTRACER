@@ -22,7 +22,7 @@ enum class AovId : int {
     WorldPos,
     UV,
     MotionVector,  // geometric film-plane motion in column pitches from the request's previous camera (gbuffer.h)
-    Healpix,  // nested index of the HEALPix cell, at the lens's healpixOrder, holding each pixel centre's ray; -1 where none
+    HealpixCell,  // nested index of the HEALPix cell, at the lens's healpixOrder, holding each pixel centre's ray; -1 where none
     // Material.
     Normal,
     GeomNormal,
@@ -57,7 +57,7 @@ enum class AovId : int {
 
 // camelCase call name, a standalone acronym lower case, index-parallel to AovId: the one spelling the CLI, bench logs and both APIs share.
 inline constexpr const char* kAovNames[] = {
-    "beauty", "wireframe", "alpha", "depth", "hsv", "luminance", "worldPos", "uv", "motionVector", "healpix",
+    "beauty", "wireframe", "alpha", "depth", "hsv", "luminance", "worldPos", "uv", "motionVector", "healpixCell",
     "normal", "geomNormal", "albedo", "metallic", "roughness", "tangent", "objectID", "ao",
     "fresnel", "ior", "bounceCount", "snr", "sampleCount", "pixelCost",
     "directDiffuse", "indirectDiffuse", "directSpecular", "indirectSpecular", "refraction", "directVolume", "indirectVolume",
@@ -69,7 +69,7 @@ static_assert(sizeof(kAovNames) / sizeof(kAovNames[0]) == static_cast<int>(AovId
 
 // Title-case HUD label, acronyms upper case, index-parallel to AovId: display only, never parsed.
 inline constexpr const char* kAovLabels[] = {
-    "Beauty", "Wireframe", "Alpha", "Depth", "HSV", "Luminance", "World Pos", "UV", "Motion Vector", "HEALPix",
+    "Beauty", "Wireframe", "Alpha", "Depth", "HSV", "Luminance", "World Pos", "UV", "Motion Vector", "HEALPix Cell",
     "Normal", "Geom Normal", "Albedo", "Metallic", "Roughness", "Tangent", "Object ID", "AO",
     "Fresnel", "IOR", "Bounce Count", "SNR", "Sample Count", "Pixel Cost",
     "Direct Diffuse", "Indirect Diffuse", "Direct Specular", "Indirect Specular", "Refraction", "Direct Volume", "Indirect Volume",

@@ -215,7 +215,7 @@ bool Camera::validate(std::string& error) const {
         reason << "acceptance angle " << acceptanceAngleDegrees_ << " degrees is outside [0, 360]";
     } else if (acceptanceAngleDegrees_ > 0.0F && !std::isfinite(acceptanceConcentration(acceptanceAngleDegrees_))) {
         reason << "acceptance angle " << acceptanceAngleDegrees_ << " degrees leaves no finite concentration";
-    // Checked whichever projection is active, as the fisheye's are: the healpix AOV reads the order under every lens.
+    // Checked whichever projection is active, as the fisheye's are: the healpixCell AOV reads the order under every lens.
     } else if (!(lens_.healpixOrder >= 0 && lens_.healpixOrder <= kMaxHealpixOrder)) {
         reason << "HEALPix order " << lens_.healpixOrder << " is outside [0, " << kMaxHealpixOrder << "]";
     // The cells are the healpix lens's pixels, so no other lattice can place them.

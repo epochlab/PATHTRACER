@@ -26,7 +26,7 @@ struct Lens {
     std::array<float, 4> radialCoefficients{};
     // Full angle across the image circle, so a 180-degree fisheye authors 180 and thetaMax is half it. Authored either projection.
     float maxFieldOfViewDegrees = 180.0F;
-    // HEALPix grid order, Nside = 2^order: the healpix lens's cells and every lens's healpix AOV. Read whichever lens is active.
+    // HEALPix grid order, Nside = 2^order: the healpix lens's cells and every lens's healpixCell AOV. Read whichever lens is active.
     int healpixOrder = 0;
 };
 
