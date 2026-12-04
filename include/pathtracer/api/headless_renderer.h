@@ -78,7 +78,6 @@ public:
     // nullptr on any load failure, reason in `error`. assetRoot holds config/, scenes/, geometry/ and materials/; scenePath is relative.
     [[nodiscard]] static std::unique_ptr<HeadlessRenderer> open(const std::string& assetRoot,
                                                                  const std::string& scenePath,
-                                                                 const std::string& preset,  // beauty, proxy or research
                                                                  std::string& error);
     ~HeadlessRenderer();
 

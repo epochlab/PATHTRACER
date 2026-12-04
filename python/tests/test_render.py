@@ -23,17 +23,10 @@ from pathtracer import (AOVS, LENS_PROJECTIONS, PIXEL_LATTICES, Renderer, aov_ch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCENE = "scenes/cornell.json"
-PRESET = "proxy"  # the benchmark workload, so a test that takes the default size never traces beauty's full resolution
 
 
-def _profile(name: str) -> dict:
-    """profile.json under config/presets/<name>.json, merged as RFC 7396 does: objects key by key, anything else whole."""
-    def merge(base: dict, patch: dict) -> dict:
-        return {**base, **{key: merge(base[key], value) if isinstance(value, dict) else value for key, value in patch.items()}}
-
-    config = REPO_ROOT / "assets" / "config"
-    base = json.loads((config / "profile.json").read_text())
-    return merge(base, json.loads((config / "presets" / f"{name}.json").read_text()))
+def _profile() -> dict:
+    return json.loads((REPO_ROOT / "assets" / "config" / "profile.json").read_text())
 
 
 def _rotation_xyz(degrees: tuple[float, float, float]) -> np.ndarray:
@@ -47,7 +40,7 @@ def _rotation_xyz(degrees: tuple[float, float, float]) -> np.ndarray:
 
 @pytest.fixture(scope="module")
 def renderer() -> Renderer:
-    with Renderer(SCENE, preset=PRESET) as instance:
+    with Renderer(SCENE) as instance:
         yield instance
 
 
@@ -143,7 +136,7 @@ def test_every_aov_renders(renderer: Renderer) -> None:
 
 
 def test_sample_count_is_the_cap_or_the_checkpoint_a_texel_stopped_at(renderer: Renderer) -> None:
-    profile = _profile(PRESET)["pathTracer"]
+    profile = _profile()["pathTracer"]
     replicates, adaptive, samples = profile["replicates"], profile["adaptive"], 16
     counts = renderer.render(aovs=("sampleCount",), width=32, height=32, samples=samples, seed=3)["sampleCount"]
     if adaptive["threshold"] == 0:
@@ -260,7 +253,7 @@ def test_hexagonal_lattice_refuses_denoised_by_name(renderer: Renderer) -> None:
 
 
 def test_pixel_lattice_round_trips_and_rejects_unknown_names(renderer: Renderer) -> None:
-    authored = _profile(PRESET)["camera"]["pixelLattice"]
+    authored = _profile()["camera"]["pixelLattice"]
     assert renderer.default_camera.pixel_lattice == authored
     assert PIXEL_LATTICES == ("square", "hexagonal")
     with pytest.raises(ValueError, match="triangular"):
@@ -357,7 +350,7 @@ def test_unbounded_far_clip_renders(renderer: Renderer) -> None:
 
 def test_default_camera_reports_the_profile_lens(renderer: Renderer) -> None:
     camera = renderer.default_camera
-    assert camera.lens == _profile(PRESET)["camera"]["lens"]["projection"]
+    assert camera.lens == _profile()["camera"]["lens"]["projection"]
     assert len(camera.fisheye_coefficients) == 4
     assert 0.0 < camera.fisheye_field_of_view_degrees <= 360.0
 
@@ -381,22 +374,6 @@ def test_unknown_scene_raises() -> None:
         Renderer("scenes/does_not_exist.json")
 
 
-@pytest.mark.parametrize("name", ("beauty", "proxy", "research"))
-def test_named_preset_overrides_profile_json(name: str) -> None:
-    """Each preset takes its override's size, samples, camera and lens; beauty's override is empty, so it is profile.json as is."""
-    profile = _profile(name)
-    with Renderer(SCENE, preset=name) as named:
-        assert named.default_resolution == (profile["render"]["width"], profile["render"]["height"])
-        assert named.default_samples == profile["pathTracer"]["samplesPerPixel"]
-        assert named.default_camera.pixel_lattice == profile["camera"]["pixelLattice"]
-        assert named.default_camera.lens == profile["camera"]["lens"]["projection"]
-
-
-def test_unknown_preset_raises() -> None:
-    with pytest.raises(RuntimeError, match="presets/no_such_preset.json"):
-        Renderer(SCENE, preset="no_such_preset")
-
-
 @pytest.mark.parametrize(
     ("flags", "optics"),
     [((), {}), (("--bloom", "0.2", "--aberration", "0.02"), {"bloom_strength": 0.2, "aberration": 0.02})],
@@ -412,7 +389,7 @@ def test_beauty_matches_render_beauty_cli(renderer: Renderer, tmp_path: Path, fl
 
     reference = tmp_path / "cli.exr"
     subprocess.run(
-        [str(binary), "--scene", SCENE, "--preset", PRESET, "--width", "64", "--height", "64",
+        [str(binary), "--scene", SCENE, "--width", "64", "--height", "64",
          "--passes", "8", "--seed", "1", "--aov", "beauty",
          # --out is mandatory; the PNG is display-encoded and discarded, the EXR is the linear reference.
          "--out", str(tmp_path / "cli.png"), "--out-exr", str(reference), *flags],
@@ -432,7 +409,8 @@ def test_omitted_samples_and_bloom_take_the_profile(renderer: Renderer) -> None:
     """Omitting samples and bloom_strength is exactly asking for the profile's values; aberration has no profile key and is off."""
     size = {"aovs": ("beauty",), "width": 32, "height": 24}
     default = renderer.render(**size)["beauty"]
-    profile = _profile(PRESET)
+    profile = _profile()
+    assert renderer.default_resolution == (profile["render"]["width"], profile["render"]["height"])
     assert renderer.default_samples == profile["pathTracer"]["samplesPerPixel"]
     assert renderer.default_bloom_strength == pytest.approx(profile["render"]["bloomStrength"])
     explicit = renderer.render(**size, samples=renderer.default_samples, bloom_strength=renderer.default_bloom_strength)["beauty"]
@@ -447,7 +425,6 @@ def test_unbounded_profile_needs_explicit_samples(tmp_path: Path) -> None:
             (tmp_path / entry.name).symlink_to(entry)
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "sensor.json").symlink_to(assets / "config" / "sensor.json")
-    (tmp_path / "config" / "presets").symlink_to(assets / "config" / "presets")
     profile = json.loads((assets / "config" / "profile.json").read_text())
     profile["pathTracer"]["samplesPerPixel"] = 0
     profile["render"]["renderMode"] = "progressive"
@@ -696,7 +673,7 @@ def test_light_kelvins_keep_each_lights_illuminant(tmp_path: Path) -> None:
     """
     common = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1}
     daylit = _light_variant(tmp_path, "scenes/2AFC.json", [{"kelvin": 6504, "illuminant": "daylight"}] * 2)
-    with Renderer(daylit, asset_root=str(tmp_path), preset=PRESET) as daylight:
+    with Renderer(daylit, asset_root=str(tmp_path)) as daylight:
         authored = daylight.render(**common)["beauty"]
         assert np.any(authored > 0.0), "the spheres must be in frame, or equality holds vacuously"
         assert np.array_equal(daylight.render(**common, light_kelvins=(6504.0, 6504.0))["beauty"], authored)
@@ -708,10 +685,10 @@ def test_light_kelvins_keep_each_lights_filter(tmp_path: Path) -> None:
     """A kelvin override swaps the lamp, not the gel: 4000 K through a filter, overridden to 4000 K, is bit for bit the same."""
     (tmp_path / "gel.csv").write_text("380,0.1\n500,0.3\n600,0.9\n780,0.9\n")
     common = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1}
-    with Renderer(SCENE, preset=PRESET) as clear:
+    with Renderer(SCENE) as clear:
         unfiltered = clear.render(**common, light_kelvins=(4000.0,))["beauty"]
     filtered_scene = _light_variant(tmp_path, SCENE, [{"kelvin": 4000, "filter": "gel.csv"}])
-    with Renderer(filtered_scene, asset_root=str(tmp_path), preset=PRESET) as filtered:
+    with Renderer(filtered_scene, asset_root=str(tmp_path)) as filtered:
         authored = filtered.render(**common)["beauty"]
         assert not np.array_equal(authored, unfiltered), "the gel must recolour the render, or equality holds vacuously"
         assert np.array_equal(filtered.render(**common, light_kelvins=(4000.0,))["beauty"], authored)

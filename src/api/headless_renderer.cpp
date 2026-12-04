@@ -34,10 +34,11 @@ struct SceneInputs {
 };
 
 [[nodiscard]] std::optional<SceneInputs> loadSceneInputs(const std::string& assetRoot, const std::string& scenePath,
-                                                         const std::string& preset, std::string& error) {
-    std::optional<pathtracer::config::ProfileConfig> profile = pathtracer::config::loadPreset(assetRoot, preset);
+                                                         std::string& error) {
+    std::optional<pathtracer::config::ProfileConfig> profile =
+        pathtracer::config::loadProfileConfig(assetRoot + "/config/profile.json");
     if (!profile) {
-        error = "failed to load " + assetRoot + "/config/profile.json under " + assetRoot + "/config/presets/" + preset + ".json";
+        error = "failed to load " + assetRoot + "/config/profile.json";
         return std::nullopt;
     }
     std::optional<pathtracer::config::SceneConfig> scene =
@@ -246,9 +247,8 @@ auto& parallelAt(Images& images, const Keys& keys, const Key& key) {
 
 std::unique_ptr<HeadlessRenderer> HeadlessRenderer::open(const std::string& assetRoot,
                                                           const std::string& scenePath,
-                                                          const std::string& preset,
                                                           std::string& error) {
-    std::optional<SceneInputs> inputs = loadSceneInputs(assetRoot, scenePath, preset, error);
+    std::optional<SceneInputs> inputs = loadSceneInputs(assetRoot, scenePath, error);
     if (!inputs) {
         return nullptr;
     }

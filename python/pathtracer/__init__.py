@@ -284,13 +284,12 @@ class Renderer:
     repeatedly rather than reconstructing per frame.
     """
 
-    def __init__(self, scene_path: str, asset_root: str | None = None, preset: str = "beauty") -> None:
-        """``preset`` names ``config/presets/<preset>.json`` over ``config/profile.json``: beauty, proxy or research."""
+    def __init__(self, scene_path: str, asset_root: str | None = None) -> None:
+        """Defaults (size, samples, camera) come from ``config/profile.json`` under ``asset_root``, the build's when omitted."""
         error = _ffi.make_error_buffer()
         handle = _LIB.pt_renderer_open(
             asset_root.encode() if asset_root is not None else None,
             scene_path.encode(),
-            preset.encode(),
             error,
             len(error),
         )
