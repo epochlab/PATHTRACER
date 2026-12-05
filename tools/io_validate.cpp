@@ -816,11 +816,12 @@ PT_CHECK(material_config_bulk_interior, Fast, Exact) {
     PT_EXPECT(ctx, material && material->randomCheckers.contains("subsurface_weight"), "a checker on a bulk subsurface_weight did not load");
 }
 
-// A {"randomChecker": {...}} object replaces one input's constant: it reaches materialOf as that input's pattern, seed 0 when omitted.
+// A {"randomChecker": {...}} object replaces one input's constant and reaches materialOf; seed 0 and levels 0, 1 when omitted.
 PT_CHECK(material_config_reads_random_checkers, Fast, Exact) {
     const std::filesystem::path path = writeJson("engine_io_material_checker.json",
                                                  "{\"base_color\":{\"randomChecker\":{\"cellSize\":0.01,\"seed\":7}},"
-                                                 "\"specular_roughness\":{\"randomChecker\":{\"cellSize\":0.3}},\"base_weight\":0.5}");
+                                                 "\"specular_roughness\":{\"randomChecker\":{\"cellSize\":0.3}},\"base_weight\":0.5,"
+                                                 "\"specular_ior\":{\"randomChecker\":{\"cellSize\":0.2,\"min\":1.3,\"max\":1.6}}}");
     const std::optional<pathtracer::config::MaterialConfig> material = pathtracer::config::loadMaterialConfig(path.string(), ASSET_ROOT_DIR);
     std::filesystem::remove(path);
     const pathtracer::scene::Material bound =
@@ -828,10 +829,13 @@ PT_CHECK(material_config_reads_random_checkers, Fast, Exact) {
     const auto* colour = std::get_if<pathtracer::scene::RandomChecker>(&bound.baseColor);
     const auto* roughness = std::get_if<pathtracer::scene::RandomChecker>(&bound.specularRoughness);
     const auto* weight = std::get_if<float>(&bound.baseWeight);
-    ctx.plan(3);
-    PT_EXPECT(ctx, colour && colour->cellSize == 0.01F && colour->seed == 7U, "a colour input's random checker did not bind as written");
+    const auto* ior = std::get_if<pathtracer::scene::RandomChecker>(&bound.specularIor);
+    ctx.plan(4);
+    PT_EXPECT(ctx, colour && colour->cellSize == 0.01F && colour->seed == 7U && colour->low == 0.0F && colour->high == 1.0F,
+              "a colour input's random checker did not bind as written, levels 0 and 1");
     PT_EXPECT(ctx, roughness && roughness->cellSize == 0.3F && roughness->seed == 0U, "a scalar input's checker did not default seed 0");
     PT_EXPECT(ctx, weight && *weight == 0.5F, "a constant beside the checkers did not load as written");
+    PT_EXPECT(ctx, ior && ior->low == 1.3F && ior->high == 1.6F, "an ior checker with positive levels did not bind its min and max");
 }
 
 // Measured bindings reach the material as views of its data, each authored constant the data's projection (scene RGB, n_d).
@@ -913,9 +917,15 @@ PT_CHECK(material_config_rejects_malformed_input, Fast, Exact) {
         {"geometry_opacity above 1", "engine_io_material_opacity.json", material(",\"geometry_opacity\":1.5")},
         // A uniform bool: a number is a type error, not a truthy switch.
         {"geometry_thin_walled as a number", "engine_io_material_thinnumber.json", material(",\"geometry_thin_walled\":1")},
-        // A random checker's 0 is a constant 0 at half the cells: refused where the constant would be, as for an ior.
+        // Each level is a constant at half the cells: refused where the constant would be, as the default 0 is for an ior.
         {"a random checker on specular_ior", "engine_io_material_checkerior.json",
          material(",\"specular_ior\":{\"randomChecker\":{\"cellSize\":0.1}}")},
+        {"a random checker min below its range", "engine_io_material_checkermin.json",
+         material(",\"base_weight\":{\"randomChecker\":{\"cellSize\":0.1,\"min\":-0.1}}")},
+        {"a random checker max above its range", "engine_io_material_checkermax.json",
+         material(",\"base_weight\":{\"randomChecker\":{\"cellSize\":0.1,\"max\":1.5}}")},
+        {"a random checker min above its max", "engine_io_material_checkerorder.json",
+         material(",\"base_weight\":{\"randomChecker\":{\"cellSize\":0.1,\"min\":0.8,\"max\":0.2}}")},
         // A zero cell size divides by nothing; a negative one has no meaning as a width.
         {"zero cellSize", "engine_io_material_checkerzero.json", material(",\"base_weight\":{\"randomChecker\":{\"cellSize\":0}}")},
         {"negative cellSize", "engine_io_material_checkerneg.json",

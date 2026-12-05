@@ -3,6 +3,17 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Random checker levels
+
+A random checker was strictly 0 or 1, so on a `base_color` half its cells were black and returned no radiance at all.
+
+- feat: `{"randomChecker": {"cellSize", "seed", "min", "max"}}`: a 0 bit reads `min` and a 1 bit `max`, defaulting to 0 and 1, so every
+  existing checker is unchanged. Each level is validated as a constant of that input would be, and `min <= max`; this replaces the rule
+  that refused any checker on a Positive input, so an ior may now take a checker with positive levels.
+- test: `material_config_reads_random_checkers` binds an ior checker at 1.3/1.6 and checks the 0/1 defaults; the rejection table adds min
+  below range, max above range and min above max; `random_checker_is_cellwise` checks a levelled twin of every case, directly and through
+  `resolveInputs`.
+
 ## No OpenMP runtime beside torch
 
 `import pathtracer` loaded Homebrew's `libomp` through `libOpenImageIO` → LibRaw. torch's wheel bundles its own `libomp`, so a process
