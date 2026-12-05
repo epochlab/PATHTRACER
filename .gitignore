@@ -7,6 +7,7 @@
 
 /build
 /results
+/papers
 
 __pycache__/
 *.egg-info/
@@ -16,3 +17,5 @@ __pycache__/
 !**/cornell/*.bin
 !**/macbeth/*.gltf
 !**/macbeth/*.bin
+!**/corridor/*.gltf
+!**/corridor/*.bin

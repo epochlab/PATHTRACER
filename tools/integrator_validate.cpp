@@ -1295,7 +1295,7 @@ PT_CHECK(material_binding_resolution, Fast, Exact) {
     const std::string assetRoot = ASSET_ROOT_DIR;
     const std::optional<pathtracer::config::MaterialConfig> clay = pathtracer::config::loadMaterialConfig(assetRoot + "/materials/clay.json", assetRoot);
     const std::optional<pathtracer::config::MaterialConfig> glass = pathtracer::config::loadMaterialConfig(assetRoot + "/materials/glass.json", assetRoot);
-    ctx.plan(8);
+    ctx.plan(9);
     PT_EXPECT(ctx, clay.has_value() && glass.has_value(), "materials/clay.json or materials/glass.json failed to load");
     if (!clay.has_value() || !glass.has_value()) {
         return;
@@ -1316,6 +1316,13 @@ PT_CHECK(material_binding_resolution, Fast, Exact) {
     PT_EXPECT(ctx, applied && sameMaterial(instances[1].material, glassMaterial), "the override keyed on 'beta' did not reach instance 1");
     PT_EXPECT(ctx, applied && sameMaterial(instances[0].material, clayMaterial) && sameMaterial(instances[2].material, clayMaterial),
               "an instance not named by the override lost materialPath's constants");
+    // An inline material binds to its node beside a path override, as its own constants rather than any file's.
+    std::vector<MeshInstance> mixed = makeInstances();
+    const bool mixedApplied =
+        pathtracer::scene::applySceneMaterials(mixed, "materials/clay.json", {{"beta", "materials/glass.json"}, {"gamma", *glass}}, assetRoot);
+    PT_EXPECT(ctx, mixedApplied && sameMaterial(mixed[1].material, glassMaterial) && sameMaterial(mixed[2].material, glassMaterial) &&
+                       sameMaterial(mixed[0].material, clayMaterial),
+              "an inline override did not bind its own constants beside a path override");
 
     // Every rejection path, each leaving the instances untouched: a scene that renders the wrong material is worse than one that refuses.
     std::cout << "  the stderr diagnostics below are expected: they are the function under test refusing a bad scene\n";

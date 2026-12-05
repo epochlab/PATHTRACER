@@ -16,9 +16,10 @@
 
 namespace pathtracer::scene {
 
-// Each instance's constants: materialPath's file, or its node's materialOverrides file; false on a bad key or file.
+// Each instance's constants: materialPath's file, or its node's materialOverrides file or inline material; false on a bad key or file.
 [[nodiscard]] bool applySceneMaterials(std::span<MeshInstance> instances, const std::string& materialPath,
-                                       const std::map<std::string, std::string>& materialOverrides, const std::string& assetRoot);
+                                       const std::map<std::string, pathtracer::config::MaterialSource>& materialOverrides,
+                                       const std::string& assetRoot);
 
 // Binds SceneConfig::textures over each named node's inputs; false on a bad key, input or binding, or a non-finite texel.
 [[nodiscard]] bool bindSceneTextures(std::span<MeshInstance> instances,

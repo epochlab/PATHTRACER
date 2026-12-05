@@ -11,6 +11,8 @@ namespace pathtracer::scene {
 struct RandomChecker {
     float cellSize;
     std::uint32_t seed;
+    float low = 0.0F;  // value of a 0 bit
+    float high = 1.0F;  // value of a 1 bit
 
     bool operator==(const RandomChecker&) const = default;  // MaterialInput's variant equality, which compares bound materials
 };
@@ -28,7 +30,7 @@ struct RandomChecker {
     return v;
 }
 
-// 0 or 1 at uv, point-sampled; cells are independent, so a UV seam is invisible exactly when it spans a whole number of cells.
+// low or high at uv, point-sampled; cells are independent, so a UV seam is invisible exactly when it spans a whole number of cells.
 [[nodiscard]] inline float randomCheckerAt(const RandomChecker& checker, glm::vec2 uv) {
     const auto cell = [size = static_cast<double>(checker.cellSize)](float coordinate) {
         // Floored mod 2^32, the hash's domain: defined for any finite uv / cellSize, negative cells included.
@@ -36,7 +38,7 @@ struct RandomChecker {
         const double index = std::fmod(std::floor(static_cast<double>(coordinate) / size), kDomain);
         return static_cast<std::uint32_t>(index < 0.0 ? index + kDomain : index);
     };
-    return static_cast<float>(pcg3d(glm::uvec3(cell(uv.x), cell(uv.y), checker.seed)).x >> 31U);
+    return (pcg3d(glm::uvec3(cell(uv.x), cell(uv.y), checker.seed)).x >> 31U) != 0U ? checker.high : checker.low;
 }
 
 }  // namespace pathtracer::scene
