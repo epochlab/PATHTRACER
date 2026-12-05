@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 // GLEW before GLFW: see gl_debug.cpp for why.
@@ -419,7 +420,7 @@ std::optional<AppScene> loadAppScene(const pathtracer::config::SceneConfig& scen
                     std::move(geometry->instanceBounds), totalTriangles, loadMs, geometry->accelBuildMs};
 }
 
-// Each instance's node name, or a stand-in, and the material file or the light group the Objects tab files it under.
+// Each instance's node name, or a stand-in, and the material file, inline or the light group the Objects tab files it under.
 pathtracer::debug::MonitorOwners monitorOwners(const pathtracer::config::SceneConfig& sceneConfig, const AppScene& scene) {
     pathtracer::debug::MonitorOwners owners;
     for (std::size_t i = 0; i < scene.model.instances.size(); ++i) {
@@ -431,8 +432,13 @@ pathtracer::debug::MonitorOwners monitorOwners(const pathtracer::config::SceneCo
             continue;
         }
         const auto bound = sceneConfig.materialOverrides.find(name);
-        const std::string path = bound != sceneConfig.materialOverrides.end() ? bound->second : sceneConfig.materialPath.value_or("");
-        owners.instanceGroups.push_back(std::filesystem::path(path).stem().string());
+        if (bound == sceneConfig.materialOverrides.end()) {
+            owners.instanceGroups.push_back(std::filesystem::path(sceneConfig.materialPath.value_or("")).stem().string());
+        } else if (const std::string* path = std::get_if<std::string>(&bound->second)) {
+            owners.instanceGroups.push_back(std::filesystem::path(*path).stem().string());
+        } else {
+            owners.instanceGroups.emplace_back("inline");  // a material written in the scene file has no file to group under
+        }
     }
     return owners;
 }

@@ -380,6 +380,31 @@ PT_CHECK(scene_config_reads_texture_bindings, Fast, Exact) {
               "a path-string binding gained a colour space or a channel");
 }
 
+// A materialOverrides value is a material file's path or a material written in place, parsed as a material file is.
+PT_CHECK(scene_config_reads_inline_material_overrides, Fast, Exact) {
+    const std::filesystem::path path = writeJson(
+        "engine_io_scene_inline.json",
+        "{\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"position\":[0,0,0],\"rotation\":[0,0,0]},"
+        "\"environment\":{\"hdriPath\":\"textures/sky.exr\"},\"materialPath\":\"materials/clay.json\","
+        "\"materialOverrides\":{\"sphere01\":\"materials/chrome.json\","
+        "\"sphere02\":{\"base_color\":[0.8,0.03,0.03],\"specular_roughness\":0.25},"
+        "\"cornell\":{\"base_color\":{\"randomChecker\":{\"cellSize\":0.25,\"seed\":3,\"min\":0.2,\"max\":0.8}}}}}");
+    const std::optional<pathtracer::config::SceneConfig> scene = pathtracer::config::loadSceneConfig(path.string(), ASSET_ROOT_DIR);
+    std::filesystem::remove(path);
+    const auto source = [&](const char* node) { return scene ? &scene->materialOverrides.at(node) : nullptr; };
+    const auto* file = source("sphere01") ? std::get_if<std::string>(source("sphere01")) : nullptr;
+    const auto* colour = source("sphere02") ? std::get_if<pathtracer::config::MaterialConfig>(source("sphere02")) : nullptr;
+    const auto* patterned = source("cornell") ? std::get_if<pathtracer::config::MaterialConfig>(source("cornell")) : nullptr;
+    const pathtracer::scene::RandomChecker written{0.25F, 3U, 0.2F, 0.8F};
+    ctx.plan(3);
+    PT_EXPECT(ctx, file && *file == "materials/chrome.json", "a path override beside inline ones did not stay a path");
+    PT_EXPECT(ctx, colour && colour->baseColor == pathtracer::scene::Rgb(0.8F, 0.03F, 0.03F) && colour->specularRoughness == 0.25F,
+              "an inline override did not parse to its written constants");
+    PT_EXPECT(ctx, patterned && patterned->randomCheckers.contains("base_color") &&
+                       patterned->randomCheckers.at("base_color") == written,
+              "an inline override's random checker did not parse with its seed and levels");
+}
+
 // Lights and volumes alone make a scene, and its camera block replaces only profile.json's pose and far clip.
 PT_CHECK(scene_config_reads_volumes_and_camera_without_a_model, Fast, Exact) {
     const std::filesystem::path path = writeJson(
@@ -438,6 +463,14 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
          "{\"environment\":{\"hdriPath\":\"x.exr\"},\"materialPath\":\"materials/clay.json\"}"},
         {"casters without a model", "engine_io_scene_nomodelcasters.json", "{\"environment\":{\"hdriPath\":\"x.exr\"},\"casters\":[\"x\"]}"},
         {"casters not a list of names", "engine_io_scene_casters.json", scene(",\"casters\":\"sphere02\"")},
+        // An inline override is a material file in place: its closed key set, ranges and bindings are checked alike.
+        {"an override neither a path nor a material", "engine_io_scene_overridenumber.json", scene(",\"materialOverrides\":{\"sphere02\":1}")},
+        {"an inline override with an unknown key", "engine_io_scene_overridekey.json",
+         scene(",\"materialOverrides\":{\"sphere02\":{\"base_colour\":[1,0,0]}}")},
+        {"an inline override out of range", "engine_io_scene_overriderange.json",
+         scene(",\"materialOverrides\":{\"sphere02\":{\"base_color\":[1.5,0,0]}}")},
+        {"an inline override with a bad checker", "engine_io_scene_overridechecker.json",
+         scene(",\"materialOverrides\":{\"sphere02\":{\"base_weight\":{\"randomChecker\":{\"cellSize\":0}}}}")},
         // A zero scale has no inverse placement; a misspelt key would load as its default, silently.
         {"a volume with a zero scale", "engine_io_scene_volumescale.json",
          scene(",\"volumes\":[{\"vdbPath\":\"a.vdb\",\"grid\":\"density\",\"position\":[0,0,0],\"rotation\":[0,0,0],"

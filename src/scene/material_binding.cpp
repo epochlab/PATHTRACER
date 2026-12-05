@@ -244,11 +244,11 @@ void assignBinding(Material& material, const std::string& name, const ResolvedBi
 }  // namespace
 
 bool applySceneMaterials(std::span<MeshInstance> instances, const std::string& materialPath,
-                         const std::map<std::string, std::string>& materialOverrides, const std::string& assetRoot) {
+                         const std::map<std::string, pathtracer::config::MaterialSource>& materialOverrides, const std::string& assetRoot) {
     if (!everyKeyNamesAnInstance(materialOverrides, instances, "applySceneMaterials", "materialOverrides")) {
         return false;
     }
-    // Each file parsed once however many nodes name it; any failure leaves every instance untouched.
+    // Each file parsed once however many nodes name it, inline materials already parsed; any failure leaves every instance untouched.
     std::map<std::string, Material> byPath;
     const auto load = [&](const std::string& path) {
         if (byPath.contains(path)) {
@@ -263,13 +263,23 @@ bool applySceneMaterials(std::span<MeshInstance> instances, const std::string& m
         byPath.emplace(path, materialOf(*constants, constants->randomCheckers, constants->measuredData));
         return true;
     };
-    if (!load(materialPath) ||
-        !std::all_of(materialOverrides.begin(), materialOverrides.end(), [&](const auto& entry) { return load(entry.second); })) {
+    const auto loadSource = [&](const auto& entry) {
+        const std::string* path = std::get_if<std::string>(&entry.second);
+        return path == nullptr || load(*path);
+    };
+    if (!load(materialPath) || !std::all_of(materialOverrides.begin(), materialOverrides.end(), loadSource)) {
         return false;
     }
     for (MeshInstance& instance : instances) {
         const auto it = materialOverrides.find(instance.name);
-        instance.material = byPath.at(it == materialOverrides.end() ? materialPath : it->second);
+        if (it == materialOverrides.end()) {
+            instance.material = byPath.at(materialPath);
+        } else if (const std::string* path = std::get_if<std::string>(&it->second)) {
+            instance.material = byPath.at(*path);
+        } else {
+            const pathtracer::config::MaterialConfig& written = std::get<pathtracer::config::MaterialConfig>(it->second);
+            instance.material = materialOf(written, written.randomCheckers, written.measuredData);
+        }
     }
     return true;
 }

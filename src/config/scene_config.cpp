@@ -506,6 +506,53 @@ bool applyMeasured(pathtracer::scene::MeasuredMaterial measured, const nlohmann:
     return true;
 }
 
+// A material's OpenPBR inputs from j, a file's root or a scene's inline override; path names it in every log line.
+std::optional<MaterialConfig> parseMaterialConfig(const nlohmann::json& j, const std::string& path, const std::string& assetRoot) {
+    try {
+        // Closed key set: a legacy or misspelt key would otherwise load as the input's default, silently.
+        const MaterialConfig defaults;
+        std::vector<std::string_view> names{"geometry_thin_walled"};
+        pathtracer::scene::forEachInput([&](const pathtracer::scene::InputSpec& spec, const auto&) { names.push_back(spec.name); },
+                                        defaults);
+        for (const auto& item : j.items()) {
+            if (std::find(names.begin(), names.end(), item.key()) == names.end()) {
+                std::cerr << "loadMaterialConfig: " << path << ": '" << item.key() << "' is not an OpenPBR input\n";
+                return std::nullopt;
+            }
+        }
+        MaterialConfig material;
+        material.geometryThinWalled = j.value("geometry_thin_walled", false);
+        pathtracer::scene::MeasuredMaterial measured;
+        bool ok = true;
+        pathtracer::scene::forEachInput(
+            [&](const pathtracer::scene::InputSpec& spec, auto& value) {
+                const auto it = j.find(spec.name);
+                if (it == j.end()) {
+                    return;
+                }
+                if (it->is_object()) {
+                    ok = addBinding(spec, *it, material, measured, path, assetRoot) && ok;
+                    return;
+                }
+                if constexpr (std::is_same_v<std::decay_t<decltype(value)>, float>) {
+                    value = toFloat(*it);
+                } else {
+                    value = it->template get<pathtracer::scene::Rgb>();
+                }
+                ok = validInput(spec, value, path) && ok;
+            },
+            material);
+        const bool anyMeasured = measured.baseColor || measured.specularColor || measured.transmissionColor || measured.specularIor;
+        if (!ok || (anyMeasured && !applyMeasured(std::move(measured), j, material, path))) {
+            return std::nullopt;
+        }
+        return material;
+    } catch (const nlohmann::json::exception& e) {
+        std::cerr << "loadMaterialConfig: " << path << ": " << e.what() << '\n';
+        return std::nullopt;
+    }
+}
+
 }  // namespace
 
 std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::string& assetRoot) {
@@ -535,9 +582,24 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
             return std::nullopt;
         }
 
-        std::map<std::string, std::string> materialOverrides;
+        std::map<std::string, MaterialSource> materialOverrides;
         if (const auto it = j.find("materialOverrides"); it != j.end()) {
-            materialOverrides = it->get<std::map<std::string, std::string>>();
+            for (const auto& [node, source] : it->items()) {
+                if (source.is_string()) {
+                    materialOverrides.emplace(node, source.get<std::string>());
+                    continue;
+                }
+                if (!source.is_object()) {
+                    std::cerr << "loadSceneConfig: " << path << ": materialOverrides." << node
+                              << " is neither a material path nor a material\n";
+                    return std::nullopt;
+                }
+                std::optional<MaterialConfig> material = parseMaterialConfig(source, path + ": materialOverrides." + node, assetRoot);
+                if (!material) {
+                    return std::nullopt;
+                }
+                materialOverrides.emplace(node, std::move(*material));
+            }
         }
         const std::set<std::string> casters = j.value("casters", std::set<std::string>{});
         std::optional<std::map<std::string, std::map<std::string, TextureConfig>>> textures = parseTextures(j, path);
@@ -641,54 +703,7 @@ std::optional<VolumeMaterialConfig> loadVolumeMaterialConfig(const std::string& 
 
 std::optional<MaterialConfig> loadMaterialConfig(const std::string& path, const std::string& assetRoot) {
     const std::optional<nlohmann::json> parsed = readJson(path, "loadMaterialConfig");
-    if (!parsed) {
-        return std::nullopt;
-    }
-    try {
-        const nlohmann::json& j = *parsed;
-
-        // Closed key set: a legacy or misspelt key would otherwise load as the input's default, silently.
-        const MaterialConfig defaults;
-        std::vector<std::string_view> names{"geometry_thin_walled"};
-        pathtracer::scene::forEachInput([&](const pathtracer::scene::InputSpec& spec, const auto&) { names.push_back(spec.name); },
-                                        defaults);
-        for (const auto& item : j.items()) {
-            if (std::find(names.begin(), names.end(), item.key()) == names.end()) {
-                std::cerr << "loadMaterialConfig: " << path << ": '" << item.key() << "' is not an OpenPBR input\n";
-                return std::nullopt;
-            }
-        }
-        MaterialConfig material;
-        material.geometryThinWalled = j.value("geometry_thin_walled", false);
-        pathtracer::scene::MeasuredMaterial measured;
-        bool ok = true;
-        pathtracer::scene::forEachInput(
-            [&](const pathtracer::scene::InputSpec& spec, auto& value) {
-                const auto it = j.find(spec.name);
-                if (it == j.end()) {
-                    return;
-                }
-                if (it->is_object()) {
-                    ok = addBinding(spec, *it, material, measured, path, assetRoot) && ok;
-                    return;
-                }
-                if constexpr (std::is_same_v<std::decay_t<decltype(value)>, float>) {
-                    value = toFloat(*it);
-                } else {
-                    value = it->template get<pathtracer::scene::Rgb>();
-                }
-                ok = validInput(spec, value, path) && ok;
-            },
-            material);
-        const bool anyMeasured = measured.baseColor || measured.specularColor || measured.transmissionColor || measured.specularIor;
-        if (!ok || (anyMeasured && !applyMeasured(std::move(measured), j, material, path))) {
-            return std::nullopt;
-        }
-        return material;
-    } catch (const nlohmann::json::exception& e) {
-        std::cerr << "loadMaterialConfig: " << path << ": " << e.what() << '\n';
-        return std::nullopt;
-    }
+    return parsed ? parseMaterialConfig(*parsed, path, assetRoot) : std::nullopt;
 }
 
 }  // namespace pathtracer::config

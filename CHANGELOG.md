@@ -3,6 +3,20 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Inline materials in materialOverrides
+
+A scene could only point a node at a material file, so varying a colour or a checker seed between trials meant writing material files.
+
+- feat: a `materialOverrides` value is a material file's path, as before, or a material object written in place, parsed exactly as a
+  material file is: the same closed key set, ranges, checkers and measured bindings, with errors naming `<scene>: materialOverrides.<node>`.
+  Any other JSON type is refused by name. `SceneConfig::materialOverrides` holds a `MaterialSource`, `std::variant<std::string,
+  MaterialConfig>`. `loadMaterialConfig` is now a file read over `parseMaterialConfig`, which serves both.
+- feat: `applySceneMaterials` binds inline materials directly and still parses each file once; it stays all-or-nothing. The Objects tab
+  files a node with an inline material under `inline`.
+- test: `scene_config_reads_inline_material_overrides` reads a path, a constant and a levelled checker override side by side; the
+  malformed-scene table adds a numeric override and inline overrides with an unknown key, an out-of-range colour and a bad checker;
+  `material_binding_resolution` binds an inline material beside a path override.
+
 ## Random checker levels
 
 A random checker was strictly 0 or 1, so on a `base_color` half its cells were black and returned no radiance at all.
