@@ -248,38 +248,42 @@ bool applySceneMaterials(std::span<MeshInstance> instances, const std::string& m
     if (!everyKeyNamesAnInstance(materialOverrides, instances, "applySceneMaterials", "materialOverrides")) {
         return false;
     }
-    // Each file parsed once however many nodes name it, inline materials already parsed; any failure leaves every instance untouched.
+    // Each file parsed and each inline material resolved once, however many nodes or primitives share it; failure touches no instance.
     std::map<std::string, Material> byPath;
-    const auto load = [&](const std::string& path) {
-        if (byPath.contains(path)) {
-            return true;
+    const auto load = [&](const std::string& path) -> const Material* {
+        if (const auto it = byPath.find(path); it != byPath.end()) {
+            return &it->second;
         }
         const std::optional<pathtracer::config::MaterialConfig> constants =
             pathtracer::config::loadMaterialConfig(assetRoot + "/" + path, assetRoot);
         if (!constants) {
             std::cerr << "applySceneMaterials: material '" << path << "' failed to load\n";
-            return false;
+            return nullptr;
         }
-        byPath.emplace(path, materialOf(*constants, constants->randomCheckers, constants->measuredData));
-        return true;
+        return &byPath.emplace(path, materialOf(*constants, constants->randomCheckers, constants->measuredData)).first->second;
     };
-    const auto loadSource = [&](const auto& entry) {
-        const std::string* path = std::get_if<std::string>(&entry.second);
-        return path == nullptr || load(*path);
-    };
-    if (!load(materialPath) || !std::all_of(materialOverrides.begin(), materialOverrides.end(), loadSource)) {
+    const Material* base = load(materialPath);
+    if (base == nullptr) {
         return false;
     }
-    for (MeshInstance& instance : instances) {
-        const auto it = materialOverrides.find(instance.name);
-        if (it == materialOverrides.end()) {
-            instance.material = byPath.at(materialPath);
-        } else if (const std::string* path = std::get_if<std::string>(&it->second)) {
-            instance.material = byPath.at(*path);
+    std::map<std::string, Material> written;  // inline overrides by node; std::map keeps the pointers below stable
+    std::map<std::string, const Material*> byNode;
+    for (const auto& [node, source] : materialOverrides) {
+        const Material* material = nullptr;
+        if (const std::string* path = std::get_if<std::string>(&source)) {
+            material = load(*path);
         } else {
-            const pathtracer::config::MaterialConfig& written = std::get<pathtracer::config::MaterialConfig>(it->second);
-            instance.material = materialOf(written, written.randomCheckers, written.measuredData);
+            const pathtracer::config::MaterialConfig& config = std::get<pathtracer::config::MaterialConfig>(source);
+            material = &written.emplace(node, materialOf(config, config.randomCheckers, config.measuredData)).first->second;
         }
+        if (material == nullptr) {
+            return false;
+        }
+        byNode.emplace(node, material);
+    }
+    for (MeshInstance& instance : instances) {
+        const auto it = byNode.find(instance.name);
+        instance.material = it == byNode.end() ? *base : *it->second;
     }
     return true;
 }
