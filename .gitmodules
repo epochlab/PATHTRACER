@@ -14,3 +14,7 @@
 	path = third_party/openpgl
 	url = https://github.com/OpenPathGuidingLibrary/openpgl.git
 	shallow = true
+[submodule "third_party/openimageio"]
+	path = third_party/openimageio
+	url = https://github.com/AcademySoftwareFoundation/OpenImageIO.git
+	shallow = true
