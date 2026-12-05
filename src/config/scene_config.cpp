@@ -356,11 +356,11 @@ bool validInput(const pathtracer::scene::InputSpec& spec, const T& value, const 
     return true;
 }
 
-// {"randomChecker": {"cellSize", "seed"}} in place of spec's constant; false, logged, where a constant 0 would be refused too.
+// {"randomChecker": {cellSize, seed, min, max}} replaces spec's constant; each level, default 0 and 1, must be a valid constant.
 bool addRandomChecker(const pathtracer::scene::InputSpec& spec, const nlohmann::json& binding, MaterialConfig& material,
                       const std::string& path) {
     if (!onlyKnownKeys(binding, {"randomChecker"}, path, "material input") ||
-        !onlyKnownKeys(binding.at("randomChecker"), {"cellSize", "seed"}, path, "randomChecker")) {
+        !onlyKnownKeys(binding.at("randomChecker"), {"cellSize", "seed", "min", "max"}, path, "randomChecker")) {
         return false;
     }
     const nlohmann::json& checker = binding.at("randomChecker");
@@ -369,13 +369,23 @@ bool addRandomChecker(const pathtracer::scene::InputSpec& spec, const nlohmann::
         std::cerr << "loadMaterialConfig: " << path << ": " << spec.name << " random checker cellSize must be positive and finite\n";
         return false;
     }
-    // 1 lies in every OpenPBR range, so the pattern's 0 alone decides: a Positive input (an ior) cannot take it.
-    if (!pathtracer::scene::inRange(0.0F, spec.range)) {
-        std::cerr << "loadMaterialConfig: " << path << ": " << spec.name << " cannot take a random checker's 0\n";
+    const auto seed = checker.find("seed");
+    pathtracer::scene::RandomChecker pattern{cellSize, seed == checker.end() ? 0U : uint32Of(*seed)};
+    if (checker.contains("min")) {
+        pattern.low = toFloat(checker.at("min"));
+    }
+    if (checker.contains("max")) {
+        pattern.high = toFloat(checker.at("max"));
+    }
+    if (!validInput(spec, pattern.low, path) || !validInput(spec, pattern.high, path)) {
         return false;
     }
-    const auto seed = checker.find("seed");
-    material.randomCheckers.emplace(spec.name, pathtracer::scene::RandomChecker{cellSize, seed == checker.end() ? 0U : uint32Of(*seed)});
+    if (!(pattern.low <= pattern.high)) {
+        std::cerr << "loadMaterialConfig: " << path << ": " << spec.name << " random checker min " << pattern.low << " exceeds max " << pattern.high
+                  << '\n';
+        return false;
+    }
+    material.randomCheckers.emplace(spec.name, pattern);
     return true;
 }
 

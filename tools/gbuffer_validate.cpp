@@ -1010,9 +1010,11 @@ PT_CHECK(random_checker_is_cellwise, Fast, Exact) {
     std::uniform_real_distribution<float> sizes(1e-3F, 1.0F);
     std::uniform_int_distribution<int> cells(-1000, 1000);
     std::uniform_real_distribution<float> inCell(0.05F, 0.95F);
+    std::uniform_real_distribution<float> levels(0.0F, 1.0F);
     int definitionMismatches = 0;
     int cellMismatches = 0;
     int shadingMismatches = 0;
+    int levelMismatches = 0;
     for (int i = 0; i < kCases; ++i) {
         const RandomChecker checker{sizes(rng), static_cast<std::uint32_t>(rng())};
         const glm::ivec2 cell(cells(rng), cells(rng));
@@ -1028,13 +1030,23 @@ PT_CHECK(random_checker_is_cellwise, Fast, Exact) {
         const pathtracer::gfx::TextureFootprint wide{glm::vec2(4.0F * checker.cellSize, 0.0F), glm::vec2(0.0F, 4.0F * checker.cellSize)};
         const OpenPbrInputs<Constant> inputs = resolveInputs(material, centre, wide, Rgb(1.0F));
         shadingMismatches += inputs.baseColor == Rgb(value) && inputs.baseWeight == value ? 0 : 1;
+        // The same cells at levels low <= high: a 1 bit reads high and a 0 bit low, through resolveInputs too.
+        const float a = levels(rng);
+        const float b = levels(rng);
+        const RandomChecker levelled{checker.cellSize, checker.seed, std::min(a, b), std::max(a, b)};
+        const float expected = value == 1.0F ? levelled.high : levelled.low;
+        Material levelledMaterial;
+        levelledMaterial.baseColor = levelled;
+        const OpenPbrInputs<Constant> levelledInputs = resolveInputs(levelledMaterial, centre, wide, Rgb(1.0F));
+        levelMismatches += randomCheckerAt(levelled, centre) == expected && levelledInputs.baseColor == Rgb(expected) ? 0 : 1;
     }
     std::cout << "gbuffer_validate: random checker over " << kCases << " cases -- " << definitionMismatches << " definition, " << cellMismatches
-              << " cell, " << shadingMismatches << " shading mismatches\n";
-    ctx.plan(3);
+              << " cell, " << shadingMismatches << " shading, " << levelMismatches << " level mismatches\n";
+    ctx.plan(4);
     PT_EXPECT(ctx, definitionMismatches == 0, "a random checker cell did not read its index's pcg3d bit, negative cells wrapped to uint32");
     PT_EXPECT(ctx, cellMismatches == 0, "a random checker varied within one cell");
     PT_EXPECT(ctx, shadingMismatches == 0, "resolveInputs did not read the checker's bit, or a footprint changed it");
+    PT_EXPECT(ctx, levelMismatches == 0, "a levelled random checker did not read high on a 1 bit and low on a 0 bit");
 }
 
 // Fair, independent bits: fill, horizontal and vertical neighbour agreement, and next-seed agreement are each Binomial(n, 1/2).
