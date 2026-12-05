@@ -9,13 +9,16 @@
 C++20, built with CMake. Currently developed against macOS only.
 
 ```
-brew install cmake glfw glew glm imath openexr opencolorio openimageio embree open-image-denoise openvdb boost healpix pkgconf
+brew install cmake glfw glew glm imath openexr opencolorio embree open-image-denoise openvdb boost healpix pkgconf \
+    libpng libtiff jpeg-turbo freetype fmt robin-map
 ```
 ```
 git submodule update --init --recursive
 cmake -B build
 cmake --build build
 ```
+
+The first `cmake -B build` also builds the vendored OpenImageIO (about a minute); later configures only check it.
 
 ## Run
 

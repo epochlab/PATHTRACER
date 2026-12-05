@@ -6,7 +6,7 @@ are distributed under the MIT Licence, whose terms require the copyright notice
 and permission notice to be included in all copies or substantial portions of
 the software. MikkTSpace is distributed under the zlib Licence, whose notice may
 not be removed from any source distribution. ltc-sheen's coefficient table,
-openpbr-bsdf and Open PGL are distributed under the Apache Licence 2.0. Provenance and
+openpbr-bsdf, Open PGL and OpenImageIO are distributed under the Apache Licence 2.0. Provenance and
 versions are recorded in third_party/README.md.
 
 
@@ -152,3 +152,19 @@ compliance with the Licence. They are distributed on an "AS IS" BASIS, WITHOUT
 WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. The notices of
 the third-party code it carries (nanoflann, BSD) are in
 third_party/openpgl/third-party-programs.txt.
+
+
+--------------------------------------------------------------------------------
+OpenImageIO -- https://github.com/AcademySoftwareFoundation/OpenImageIO
+--------------------------------------------------------------------------------
+
+Copyright Contributors to the OpenImageIO project
+
+The repository is a git submodule at third_party/openimageio, pinned at tag
+v3.2.3.0 (commit 3b65ccf) and unmodified, built as a static library and linked
+into the renderer. It is licensed under the Apache Licence, Version 2.0, whose
+full text is third_party/openimageio/LICENSE.md. You may not use those files
+except in compliance with the Licence. They are distributed on an "AS IS"
+BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+The notices of the third-party code it carries are in
+third_party/openimageio/THIRD-PARTY.md.
