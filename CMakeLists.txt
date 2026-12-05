@@ -18,13 +18,39 @@ find_package(glm REQUIRED)
 find_package(Imath REQUIRED)
 find_package(OpenEXR REQUIRED)
 find_package(OpenColorIO REQUIRED)
-find_package(OpenImageIO 3 CONFIG REQUIRED)
 find_package(embree 4 CONFIG REQUIRED)
 # The Denoised AOV's CPU denoiser; private to pathtracer_core, so no OIDN header reaches a consumer.
 find_package(OpenImageDenoise 2 CONFIG REQUIRED)
 # Path guiding's radiance field (Open PGL, ASWF), vendored at v0.7.1: static and private to pathtracer_core; its TBB is Embree's.
 set(OPENPGL_BUILD_STATIC ON CACHE BOOL "Open PGL as a static library" FORCE)
 add_subdirectory(third_party/openpgl EXCLUDE_FROM_ALL SYSTEM)
+# OpenImageIO v3.2.3.0 minus LibRaw (its libomp collides with torch's), its own project: as a subdirectory its include path breaks.
+set(OIIO_SOURCE_DIR ${CMAKE_SOURCE_DIR}/third_party/openimageio)
+set(OIIO_PREFIX ${CMAKE_BINARY_DIR}/openimageio)
+# Its project() line carries the version, so a submodule bump reconfigures and rebuilds it.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${OIIO_SOURCE_DIR}/CMakeLists.txt)
+# Codecs the renderer never uses (it reads EXR, writes EXR and PNG); Freetype stays for render_beauty's render_text.
+set(OIIO_DISABLED LibRaw FFmpeg GIF Libheif JXL WebP OpenJPEG openjph OpenVDB Ptex DCMTK OpenCV libuhdr TBB)
+list(TRANSFORM OIIO_DISABLED REPLACE "(.+)" "-DENABLE_\\1=OFF")
+execute_process(COMMAND ${CMAKE_COMMAND} -S ${OIIO_SOURCE_DIR} -B ${OIIO_PREFIX}-build -G ${CMAKE_GENERATOR}
+                        -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+                        -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER} -DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}
+                        "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}" -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
+                        "-DCMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}" -DCMAKE_INSTALL_PREFIX=${OIIO_PREFIX} -DCMAKE_INSTALL_MESSAGE=LAZY
+                        -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DOIIO_BUILD_TOOLS=OFF -DOIIO_BUILD_TESTS=OFF
+                        -DBUILD_TESTING=OFF -DUSE_PYTHON=OFF -DUSE_QT=OFF -DBUILD_DOCS=OFF -DINSTALL_DOCS=OFF -DINSTALL_FONTS=OFF
+                        ${OIIO_DISABLED}
+                OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+cmake_host_system_information(RESULT OIIO_JOBS QUERY NUMBER_OF_LOGICAL_CORES)
+# --config picks Release under a multi-config generator (Xcode), which has no CMAKE_BUILD_TYPE; single-config builds ignore it.
+execute_process(COMMAND ${CMAKE_COMMAND} --build ${OIIO_PREFIX}-build --target install --config Release --parallel ${OIIO_JOBS}
+                COMMAND_ERROR_IS_FATAL ANY)
+# OIIO's static export links tsl::robin_map (header-only) but its package config omits the find_dependency for it.
+find_package(tsl-robin-map CONFIG REQUIRED)
+# OIIO compiles its own namespaced pugixml, yet that config also links any packaged one it finds: an unused dylib.
+set(CMAKE_DISABLE_FIND_PACKAGE_pugixml ON)
+find_package(OpenImageIO CONFIG REQUIRED PATHS ${OIIO_PREFIX} NO_DEFAULT_PATH)
+unset(CMAKE_DISABLE_FIND_PACKAGE_pugixml)
 # bench_log's floatCrc32 only. Not a new dependency: OpenImageIO already links zlib, so naming it makes the direct use explicit.
 find_package(ZLIB REQUIRED)
 # Boost.Math, header-only: ellint_3 for the disk light's spherical-ellipse sampler; nee_validate's Gauss-Kronrod oracle reuses it.
@@ -219,7 +245,8 @@ target_compile_definitions(pathtracer_core PRIVATE ${PATHTRACER_PROVENANCE_DEFIN
 # glm gates gtx behind this; scene/rotation.h needs gtx/euler_angles' extractEulerAngleZYX, the inverse of its Rz * Ry * Rx.
 target_compile_definitions(pathtracer_core PUBLIC GLM_ENABLE_EXPERIMENTAL)
 pathtracer_target_defaults(pathtracer_core NATIVE IPO TIDY)
-target_link_libraries(pathtracer_core PUBLIC glm::glm embree OpenColorIO::OpenColorIO OpenImageIO::OpenImageIO ZLIB::ZLIB)
+# OIIO first: its include dir then precedes /opt/homebrew/include, where a packaged OIIO's headers would shadow the vendored ones.
+target_link_libraries(pathtracer_core PUBLIC OpenImageIO::OpenImageIO glm::glm embree OpenColorIO::OpenColorIO ZLIB::ZLIB)
 target_link_libraries(pathtracer_core PRIVATE OpenImageDenoise openpgl Boost::headers)
 # VDB density grids, read with OpenVDB and traced as NanoVDB; private like OIDN, behind volume.h's opaque VolumeSet.
 target_link_libraries(pathtracer_core PRIVATE OpenVDB::openvdb OpenVDB::nanovdb)

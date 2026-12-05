@@ -3,6 +3,29 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## No OpenMP runtime beside torch
+
+`import pathtracer` loaded Homebrew's `libomp` through `libOpenImageIO` → LibRaw. torch's wheel bundles its own `libomp`, so a process
+holding both had two LLVM OpenMP runtimes, and a `Renderer.render` after a torch op segfaulted in `__kmp_suspend_64` under
+`__kmp_fork_barrier`, every time, unless `OMP_NUM_THREADS=1`. The renderer never reads RAW camera files.
+
+- fix: OpenImageIO v3.2.3.0 is vendored as a submodule (`third_party/openimageio`) and built static, without LibRaw and the other
+  codecs the renderer never uses (FFmpeg, GIF, HEIF, JPEG XL, WebP, JPEG 2000, OpenJPH, OpenVDB, Ptex, DICOM, OpenCV, UltraHDR, TBB).
+  It reads EXR and writes EXR and PNG as before; Freetype stays for the contact-sheet labels.
+  - `cmake -B build` builds and installs it into `build/openimageio` as its own project (about a minute once, then under 3 s): as a
+    subdirectory its `${CMAKE_SOURCE_DIR}/src/include` resolved into this tree, and Homebrew's 3.2.1 headers were compiled instead.
+  - `pathtracer_core` links it first, so its headers precede `/opt/homebrew/include`, where a packaged OpenImageIO would shadow them.
+  - Its static package config omits robin-map's `find_dependency`, so `CMakeLists.txt` finds it; it also links any packaged pugixml
+    beside its own namespaced copy, so that lookup is disabled.
+- docs: README brew line drops `openimageio` and adds `libpng libtiff jpeg-turbo freetype fmt robin-map`; `third_party/README.md` and
+  `NOTICE` record the submodule and its licence.
+- test: `test_import_loads_no_openmp_runtime` lists the images dyld holds after `import pathtracer` and fails on any `libomp`, `libgomp`
+  or `libiomp5`; it fails against main's library.
+- perf: `libpathtracer_c`'s load closure drops from 85 images to 45, and `import pathtracer` from 101 ms to 67 ms (median of 20). Against
+  main, at n = 10 interleaved: stump passes 3.1% faster; CPU time 3.2-4.4% lower on macbeth, stump and cloud; peak memory 0.6-3.6%
+  lower on all five scenes; nothing slower. cornell, macbeth, stump, cloud and 2AFC are bit-identical in EXR and PNG, as is every
+  contact-sheet AOV but Pixel Cost, which is wall-clock time and differs between two runs of one binary.
+
 ## Profile camera in render_beauty
 
 `render_beauty` took its lens and lattice from flags alone, so a run on the profile's camera was logged as rectilinear and square, and

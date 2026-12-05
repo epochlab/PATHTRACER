@@ -12,6 +12,7 @@ import json
 import math
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -718,3 +719,11 @@ def test_invalid_pose_is_rejected_by_name(renderer: Renderer, pose: dict, messag
         renderer.render(aovs=("depth",), width=8, height=8, **pose)
 
 
+def test_import_loads_no_openmp_runtime() -> None:
+    """The library's load closure holds no OpenMP runtime: beside torch's own libomp, a second one segfaults in its fork barrier."""
+    script = ("import ctypes, pathtracer; dyld = ctypes.CDLL(None); dyld._dyld_get_image_name.restype = ctypes.c_char_p; "
+              "print(*(dyld._dyld_get_image_name(i).decode() for i in range(dyld._dyld_image_count())), sep='\\n')")
+    images = subprocess.run([sys.executable, "-c", script], check=True, capture_output=True, text=True).stdout.splitlines()
+    assert any(Path(image).name.startswith("libpathtracer_c") for image in images), "the import should load the library"
+    openmp = [image for image in images if Path(image).name.startswith(("libomp", "libgomp", "libiomp5"))]
+    assert not openmp, f"an OpenMP runtime is loaded: {openmp}"
