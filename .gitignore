@@ -17,3 +17,5 @@ __pycache__/
 !**/cornell/*.bin
 !**/macbeth/*.gltf
 !**/macbeth/*.bin
+!**/corridor/*.gltf
+!**/corridor/*.bin

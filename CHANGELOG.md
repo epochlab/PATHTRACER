@@ -3,6 +3,27 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Corridor scene
+
+A navigation test scene for NN's agent: a corridor with a goal at the far end and hazards in staggered side alcoves, rendered through
+the profile's 64x32 hexagonal omnidirectional retina.
+
+- feat: `scenes/corridor.json` over `geometry/corridor/corridor_v001.gltf`. The corridor is 2 m wide, 2.5 m tall and 17 m long, with an
+  open top; four 2 m x 1.5 m alcoves alternate sides at z -4, -7, -10 and -13, each holding a 0.4 m hazard sphere, and the 0.5 m goal
+  sphere stands at z -15. The camera starts at (0, 1, 0) facing -Z. Nodes are `walls`, `floor`, `hazard0`-`hazard3` (nearest first) and
+  `goal`.
+  - Colours, checker levels and checker seeds are inline `materialOverrides`, so a trial varies them by rewriting the scene file alone.
+    Walls and floor are 0.2/0.8 random checkers (Michelson contrast 0.6); the rest are clay-like.
+  - The checker cell is 0.25 m. At the 1 m wall distance a cell spans 14.3 degrees, 2.5 of the retina's 5.6-degree columns, so the
+    texture that drives motion detection (Bertrand et al. 2015, PLoS Comput Biol 11: e1004339) is resolved, not aliased.
+  - `environment.lux` is 765.6, the illuminance at which the profile camera (f/2.8, 1/125 s, ISO 400) reads a grey card's albedo:
+    312.5 N^2 / (t S).
+- feat: `tools/build_corridor.py` writes the glTF from `tools/corridor_layout.json`, which holds every dimension. Wall polylines in plan
+  are extruded into boxes whose ends stop 1 mm short of the neighbouring face, so no two faces are coplanar and objectID has no
+  z-fighting speckle. The script also writes metric uv, so a checker's `cellSize` is a length, and analytic-normal spheres without the
+  pole's degenerate triangles. There is no COLOR_0: colour is the scene's.
+- chore: `.gitignore` admits `corridor/*.gltf` and `corridor/*.bin`, as for cornell and macbeth.
+
 ## Inline materials in materialOverrides
 
 A scene could only point a node at a material file, so varying a colour or a checker seed between trials meant writing material files.
