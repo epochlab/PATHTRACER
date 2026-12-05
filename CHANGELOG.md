@@ -18,11 +18,12 @@ the profile's 64x32 hexagonal omnidirectional retina.
     texture that drives motion detection (Bertrand et al. 2015, PLoS Comput Biol 11: e1004339) is resolved, not aliased.
   - `environment.lux` is 765.6, the illuminance at which the profile camera (f/2.8, 1/125 s, ISO 400) reads a grey card's albedo:
     312.5 N^2 / (t S).
-- feat: `tools/build_corridor.py` writes the glTF from `tools/corridor_layout.json`, which holds every dimension. Wall polylines in plan
+- feat: `tools/build_environment.py` writes the glTF from a layout JSON, here `tools/corridor_layout.json`, which holds every dimension. Wall polylines in plan
   are extruded into boxes whose ends stop 1 mm short of the neighbouring face, so no two faces are coplanar and objectID has no
   z-fighting speckle. The script also writes metric uv, so a checker's `cellSize` is a length, and analytic-normal spheres without the
   pole's degenerate triangles. There is no COLOR_0: colour is the scene's.
 - chore: `.gitignore` admits `corridor/*.gltf` and `corridor/*.bin`, as for cornell and macbeth.
+- chore: `materials/checker.json` writes its levels explicitly, `min` 0 and `max` 1: the binary reference, unchanged.
 
 ## Inline materials in materialOverrides
 
@@ -32,7 +33,8 @@ A scene could only point a node at a material file, so varying a colour or a che
   material file is: the same closed key set, ranges, checkers and measured bindings, with errors naming `<scene>: materialOverrides.<node>`.
   Any other JSON type is refused by name. `SceneConfig::materialOverrides` holds a `MaterialSource`, `std::variant<std::string,
   MaterialConfig>`. `loadMaterialConfig` is now a file read over `parseMaterialConfig`, which serves both.
-- feat: `applySceneMaterials` binds inline materials directly and still parses each file once; it stays all-or-nothing. The Objects tab
+- feat: `applySceneMaterials` resolves each override once per node, each file parsed once and each inline material built once however
+  many primitives share it; it stays all-or-nothing. The Objects tab
   files a node with an inline material under `inline`.
 - test: `scene_config_reads_inline_material_overrides` reads a path, a constant and a levelled checker override side by side; the
   malformed-scene table adds a numeric override and inline overrides with an unknown key, an out-of-range colour and a bad checker;

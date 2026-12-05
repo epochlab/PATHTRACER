@@ -1,6 +1,6 @@
-"""Builds the corridor glTF from tools/corridor_layout.json: wall polylines extruded to boxes, a floor, hazard spheres and a goal sphere.
+"""Builds an environment glTF from a layout JSON (tools/corridor_layout.json): wall polylines as boxes, a floor, hazards and a goal.
 
-Usage: python tools/build_corridor.py ASSET_ROOT [LAYOUT]
+Usage: python tools/build_environment.py ASSET_ROOT LAYOUT
 
 Geometry only, in metres, +Y up, the corridor running down -Z: colours, checkers and lighting are the scene file's, so trials can vary them
 without regenerating. Nodes: walls, floor, hazard0.. (nearest first), goal. uv is in metres, so a checker's cellSize is a length.
@@ -52,7 +52,8 @@ def wall_box(p0: Point, p1: Point, wall: Layout) -> list[Quad]:
     d = (b - a) / np.linalg.norm(b - a)
     half = wall["thickness"] / 2
     # Lengthened by half the thickness, less the recess, each end: corners close and no two boxes share a coplanar face.
-    a, b = a - d * (half - wall["jointRecess"]), b + d * (half - wall["jointRecess"])
+    extension = d * (half - wall["jointRecess"])
+    a, b = a - extension, b + extension
     side = np.array([-d[1], d[0]]) * half
     plan = (a - side, b - side, b + side, a + side)
     lo = [np.array([c[0], 0.0, c[1]]) for c in plan]
@@ -91,19 +92,27 @@ def floor_quad(segments: list[Segment], wall: Layout) -> Quad:
     return np.array([x0, 0.0, z1]), np.array([x1, 0.0, z1]), np.array([x1, 0.0, z0]), np.array([x0, 0.0, z0])
 
 
-def sphere(centre: tuple[float, float, float], radius: float, rings: int, sectors: int) -> Mesh:
-    """Latitude-longitude sphere with analytic normals, wound outward; uv is longitude and latitude scaled to the circumference."""
+UnitSphere = tuple[Vec, Vec, NDArray[np.int64]]  # unit normals, (longitude, latitude) in radians, indices
+
+
+def unit_sphere(rings: int, sectors: int) -> UnitSphere:
+    """Latitude-longitude unit sphere wound outward, built once and placed per sphere by sphere()."""
     theta, phi = np.meshgrid(np.linspace(0.0, np.pi, rings + 1), np.linspace(0.0, 2.0 * np.pi, sectors + 1), indexing="ij")
     normals = np.stack([np.sin(theta) * np.cos(phi), np.cos(theta), np.sin(theta) * np.sin(phi)], axis=-1).reshape(-1, 3)
-    uvs = (radius * np.stack([phi, theta], axis=-1)).reshape(-1, 2)
+    angles = np.stack([phi, theta], axis=-1).reshape(-1, 2)
     ring, sector = np.meshgrid(np.arange(rings), np.arange(sectors), indexing="ij")
     i0 = (ring * (sectors + 1) + sector).ravel()
     i1 = i0 + sectors + 1
     upper, lower = np.stack([i0, i0 + 1, i1], axis=-1), np.stack([i0 + 1, i1 + 1, i1], axis=-1)
     # Each pole ring collapses one triangle of its quad to zero area: the north drops the upper, the south the lower.
     keep_upper, keep_lower = ring.ravel() > 0, ring.ravel() < rings - 1
-    indices = np.concatenate([upper[keep_upper], lower[keep_lower]]).ravel()
-    return np.asarray(centre) + radius * normals, normals, uvs, indices
+    return normals, angles, np.concatenate([upper[keep_upper], lower[keep_lower]]).ravel()
+
+
+def sphere(centre: tuple[float, float, float], radius: float, unit: UnitSphere) -> Mesh:
+    """The unit sphere placed at centre and scaled to radius; uv is longitude and latitude scaled to the circumference."""
+    normals, angles, indices = unit
+    return np.asarray(centre) + radius * normals, normals, radius * angles, indices
 
 
 def nodes(layout: Layout) -> list[tuple[str, Mesh]]:
@@ -113,12 +122,12 @@ def nodes(layout: Layout) -> list[tuple[str, Mesh]]:
     walls = quad_mesh([q for p0, p1 in segments for q in wall_box(p0, p1, wall)])
     alcove_x = corridor["halfWidth"] + alcove["depth"] / 2
     hazards = sorted([*((-alcove_x, z) for z in alcove["leftZ"]), *((alcove_x, z) for z in alcove["rightZ"])], key=lambda p: -p[1])
-    r, rings, sectors = layout["hazardRadius"], layout["sphere"]["rings"], layout["sphere"]["sectors"]
+    r, unit = layout["hazardRadius"], unit_sphere(layout["sphere"]["rings"], layout["sphere"]["sectors"])
     return [
         ("walls", walls),
         ("floor", quad_mesh([floor_quad(segments, wall)])),
-        *((f"hazard{i}", sphere((x, r, z), r, rings, sectors)) for i, (x, z) in enumerate(hazards)),
-        ("goal", sphere((0.0, goal["radius"], goal["z"]), goal["radius"], rings, sectors)),
+        *((f"hazard{i}", sphere((x, r, z), r, unit)) for i, (x, z) in enumerate(hazards)),
+        ("goal", sphere((0.0, goal["radius"], goal["z"]), goal["radius"], unit)),
     ]
 
 
@@ -149,9 +158,9 @@ def write_gltf(named: list[tuple[str, Mesh]], gltf_path: Path) -> None:
         meshes.append({"primitives": [{"attributes": attributes, "indices": accessor(indices, UINT, "SCALAR", ELEMENT_ARRAY_BUFFER)}]})
     bin_path = gltf_path.with_name(gltf_path.stem + "_data.bin")
     document = {
-        "asset": {"version": "2.0", "generator": "PATHTRACER tools/build_corridor.py"},
+        "asset": {"version": "2.0", "generator": "PATHTRACER tools/build_environment.py"},
         "scene": 0,
-        "scenes": [{"name": "corridor", "nodes": list(range(len(named)))}],
+        "scenes": [{"name": gltf_path.parent.name, "nodes": list(range(len(named)))}],
         "nodes": [{"name": name, "mesh": i} for i, (name, _) in enumerate(named)],
         "meshes": meshes,
         "accessors": accessors,
@@ -172,4 +181,4 @@ def main(asset_root: str, layout_path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else str(Path(__file__).with_name("corridor_layout.json")))
+    main(sys.argv[1], sys.argv[2])

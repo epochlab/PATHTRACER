@@ -1,7 +1,7 @@
 {
  "asset": {
   "version": "2.0",
-  "generator": "PATHTRACER tools/build_corridor.py"
+  "generator": "PATHTRACER tools/build_environment.py"
  },
  "scene": 0,
  "scenes": [
