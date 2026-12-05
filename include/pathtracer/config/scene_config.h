@@ -125,14 +125,17 @@ struct MaterialConfig : pathtracer::scene::OpenPbrInputs<pathtracer::scene::Cons
     std::shared_ptr<const pathtracer::scene::MeasuredMaterial> measuredData;  // what measured views; null where nothing is measured
 };
 
+// A node's material: a material file's path relative to ASSET_ROOT_DIR, or a material written in place in the scene file.
+using MaterialSource = std::variant<std::string, MaterialConfig>;
+
 // The asset to load and how to shade and light it: what is specific to this scene, as against ProfileConfig's session-wide defaults.
 struct SceneConfig {
     ModelConfig model;  // optional in the file: absent is no glTF at the identity pose
     EnvironmentConfig environment;
     // Relative to ASSET_ROOT_DIR, a material JSON (materials/clay.json), matching ModelConfig::gltfPath; required exactly with a model.
     std::optional<std::string> materialPath;
-    // glTF node name -> material JSON path, overriding materialPath for that instance. Optional; absent means every instance uses it.
-    std::map<std::string, std::string> materialOverrides;
+    // glTF node name -> material path or inline material, overriding materialPath for that instance. Optional; absent means none.
+    std::map<std::string, MaterialSource> materialOverrides;
     // glTF node name -> {OpenPBR input name -> texture}, a path string or a TextureConfig object; the only texture source. Optional.
     std::map<std::string, std::map<std::string, TextureConfig>> textures;
     // glTF node names manifold NEE walks through: smooth all-delta surfaces only, checked once materials bind. Optional; absent is none.
