@@ -1,4 +1,4 @@
-.DS_Store
+/**/.DS_Store
 
 *.gltf
 *.vdb
@@ -6,8 +6,6 @@
 *.exr
 
 /build
-/results
-/papers
 
 __pycache__/
 *.egg-info/
