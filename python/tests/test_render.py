@@ -659,12 +659,10 @@ def test_invalid_light_kelvin_is_rejected_by_name(renderer: Renderer, kelvin: tu
         renderer.render(aovs=("beauty",), width=8, height=8, light_kelvins=kelvin)
 
 
-def _light_variant(tmp_path: Path, scene: str, lights: list[dict]) -> str:
-    """An asset root of symlinks plus `scene` re-authored with these light sources, so a test sets a light without editing assets."""
-    assets = REPO_ROOT / "assets"
-    for entry in assets.iterdir():
+def _light_variant(tmp_path: Path, authored: dict, lights: list[dict]) -> str:
+    """An asset root of symlinks plus the scene `authored` with these light sources, so a test sets a light without editing assets."""
+    for entry in (REPO_ROOT / "assets").iterdir():
         (tmp_path / entry.name).symlink_to(entry)
-    authored = json.loads((assets / scene).read_text())
     for light, source in zip(authored["lights"], lights, strict=True):
         for key in ("color", "kelvin", "illuminant", "spectrum", "filter"):
             light.pop(key, None)
@@ -674,12 +672,18 @@ def _light_variant(tmp_path: Path, scene: str, lights: list[dict]) -> str:
 
 
 def test_light_kelvins_keep_each_lights_illuminant(tmp_path: Path) -> None:
-    """2AFC's spheres as daylight at 6504 K: overriding them with 6504 K must reproduce the authored render bit for bit.
+    """Two sphere lamps as daylight at 6504 K: overriding them with 6504 K must reproduce the authored render bit for bit.
 
     A blackbody override would resolve 6504 K off the daylight locus and recolour them; below 4000 K daylight is undefined.
     """
     common = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1}
-    daylit = _light_variant(tmp_path, "scenes/2AFC.json", [{"kelvin": 6504, "illuminant": "daylight"}] * 2)
+    lamp = {"type": "sphere", "rotation": [0.0, 0.0, 0.0], "radius": 0.05, "illuminant": "LED-B5", "lumens": 500.0}
+    lamps = {
+        "environment": {"hdriPath": "textures/republiqueHDR_2k.exr", "lightEnabled": False},
+        "lights": [lamp | {"position": [x, 0.0, 0.0]} for x in (-0.5, 0.5)],
+        "camera": {"position": [0.0, 0.0, 4.0], "rotation": [0.0, 0.0, 0.0], "farClip": 100.0},
+    }
+    daylit = _light_variant(tmp_path, lamps, [{"kelvin": 6504, "illuminant": "daylight"}] * 2)
     with Renderer(daylit, asset_root=str(tmp_path)) as daylight:
         common["camera"] = _planar_camera(daylight)
         authored = daylight.render(**common)["beauty"]
@@ -695,7 +699,8 @@ def test_light_kelvins_keep_each_lights_filter(tmp_path: Path) -> None:
     common = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1}
     with Renderer(SCENE) as clear:
         unfiltered = clear.render(**common, light_kelvins=(4000.0,))["beauty"]
-    filtered_scene = _light_variant(tmp_path, SCENE, [{"kelvin": 4000, "filter": "gel.csv"}])
+    cornell = json.loads((REPO_ROOT / "assets" / SCENE).read_text())
+    filtered_scene = _light_variant(tmp_path, cornell, [{"kelvin": 4000, "filter": "gel.csv"}])
     with Renderer(filtered_scene, asset_root=str(tmp_path)) as filtered:
         authored = filtered.render(**common)["beauty"]
         assert not np.array_equal(authored, unfiltered), "the gel must recolour the render, or equality holds vacuously"
