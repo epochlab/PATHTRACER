@@ -3,6 +3,18 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## 2AFC scene removed
+
+- chore: `scenes/2AFC.json` is deleted; `test_light_kelvins_keep_each_lights_illuminant` authors the same two-lamp scene in its own
+  asset root, through `_light_variant`, which now takes a scene's contents. The entries below that measured 2AFC stand as history.
+
+## Corridor moves to HOST
+
+The corridor is HOST's environment, not a renderer asset: HOST's scene reaches its own glTF through the asset root by `../../`.
+
+- chore: `scenes/corridor.json`, `geometry/corridor/`, `tools/build_environment.py` and `tools/corridor_layout.json` move to HOST.
+- chore: `.gitignore` no longer admits `corridor/*.gltf` and `corridor/*.bin`.
+
 ## Corridor scene
 
 A navigation test scene for NN's agent: a corridor with a goal at the far end and hazards in staggered side alcoves, rendered through
