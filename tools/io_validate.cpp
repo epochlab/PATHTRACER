@@ -1099,7 +1099,7 @@ PT_CHECK(profile_config_render_display_settings, Fast, Exact) {
     }
 }
 
-// camera.lens parses its projection name, four coefficients and integer healpixOrder here; ranges are camera_validate's, on the Camera.
+// camera.lens parses its projection name and four coefficients here; value ranges are camera_validate's, on the assembled Camera.
 PT_CHECK(profile_config_camera_lens, Fast, Exact) {
     struct Case {
         std::string name;
@@ -1108,19 +1108,11 @@ PT_CHECK(profile_config_camera_lens, Fast, Exact) {
     };
     const nlohmann::json rectilinear = {{"projection", "rectilinear"},
                                       {"maxFieldOfViewDegrees", 180.0},
-                                      {"radialCoefficients", {0.0, 0.0, 0.0, 0.0}},
-                                      {"healpixOrder", 0}};
+                                      {"radialCoefficients", {0.0, 0.0, 0.0, 0.0}}};
     nlohmann::json fisheye = rectilinear;
     fisheye["projection"] = "fisheyePolynomial";
     nlohmann::json omnidirectional = rectilinear;
     omnidirectional["projection"] = "omnidirectional";
-    nlohmann::json healpix = rectilinear;
-    healpix["projection"] = "healpix";
-    healpix["healpixOrder"] = 4;
-    nlohmann::json fractionalOrder = healpix;
-    fractionalOrder["healpixOrder"] = 4.5;
-    nlohmann::json missingOrder = healpix;
-    missingOrder.erase("healpixOrder");
     nlohmann::json threeCoefficients = rectilinear;
     threeCoefficients["radialCoefficients"] = {0.0, 0.0, 0.0};
     nlohmann::json unknownProjection = rectilinear;
@@ -1132,9 +1124,6 @@ PT_CHECK(profile_config_camera_lens, Fast, Exact) {
         {"rectilinear with a zero polynomial", rectilinear, pathtracer::scene::LensProjection::Rectilinear},
         {"fisheyePolynomial with an equidistant polynomial", fisheye, pathtracer::scene::LensProjection::FisheyePolynomial},
         {"omnidirectional", omnidirectional, pathtracer::scene::LensProjection::Omnidirectional},
-        {"healpix at order 4", healpix, pathtracer::scene::LensProjection::Healpix},
-        {"a fractional healpixOrder", fractionalOrder, std::nullopt},
-        {"no healpixOrder at all", missingOrder, std::nullopt},
         {"an unknown projection name", unknownProjection, std::nullopt},
         {"no projection at all", missingProjection, std::nullopt},
         {"three coefficients instead of four", threeCoefficients, std::nullopt},

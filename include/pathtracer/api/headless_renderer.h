@@ -37,7 +37,7 @@ public:
         pathtracer::scene::Camera camera;
         // The view MotionVector measures motion from, either lens; nullopt is camera itself, so motion reads exactly zero.
         std::optional<pathtracer::scene::Camera> previousCamera;
-        // The frame in column pitches, outputs width x latticeRows(lattice, height); the healpix lens's must be camera.frameSize's film.
+        // The frame in column pitches; outputs are width x latticeRows(camera's lattice, height), so either lattice spans one FOV.
         int width = 0;
         int height = 0;
         // Path-traced passes at one sample each, averaged. Ignored when every requested AOV comes from the G-buffer.
@@ -93,7 +93,7 @@ public:
     [[nodiscard]] int defaultSamples() const { return profile_.pathTracer.samplesPerPixel; }  // 0 = unbounded
     [[nodiscard]] float defaultBloomStrength() const { return profile_.render.bloomStrength; }
 
-    // Blocking. outputs parallels request.aovs at width * rows * aovChannels(aovs[i]), healpix's at cells * channels in nested order.
+    // Blocking. outputs parallels request.aovs, caller-allocated at width * rows * aovChannels(aovs[i]); each producer runs at most once.
     [[nodiscard]] bool render(const Request& request, std::span<float* const> outputs,
                                std::string& error);
 

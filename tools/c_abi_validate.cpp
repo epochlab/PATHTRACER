@@ -217,7 +217,7 @@ PT_CHECK(render_writes_exactly_the_declared_extent, Slow, Exact) {
     PT_EXPECT(ctx, nonFinite.empty(), "left a non-finite or unwritten texel:" + nonFinite);
 }
 
-// Every planar-film PT_LENS_* value renders finite Beauty and depth through the ABI alone; healpix_render_writes_nested_maps has the last.
+// Every PT_LENS_* value decodes and renders finite Beauty and depth through the ABI alone, the lat-long included.
 PT_CHECK(render_accepts_every_lens_projection, Slow, Exact) {
     constexpr std::array<int, 3> kLenses{PT_LENS_RECTILINEAR, PT_LENS_FISHEYE_POLYNOMIAL, PT_LENS_OMNIDIRECTIONAL};
     ctx.plan(static_cast<int>(kLenses.size()));
@@ -243,64 +243,6 @@ PT_CHECK(render_accepts_every_lens_projection, Slow, Exact) {
         PT_EXPECT(ctx, rendered && finite,
                   "lens_projection " + std::to_string(lens) + ": " + (rendered ? "non-finite output" : err.data()));
     }
-}
-
-// The healpix lens sizes its own film and writes 12 * 4^order cells in NESTED order: healpixCell's map is then its own index.
-PT_CHECK(healpix_render_writes_nested_maps, Slow, Exact) {
-    constexpr int kOrder = 2;
-    ctx.plan(4);
-    const OpenRenderer renderer;
-    if (renderer.handle == nullptr) {
-        for (int i = 0; i < 4; ++i) {
-            PT_EXPECT(ctx, false, "scene load failed: " + renderer.error);
-        }
-        return;
-    }
-    const int cells = pt_healpix_cells(kOrder);
-    const std::vector<int> aovs{beautyId(), pt_aov_id("depth"), pt_aov_id("healpixCell")};
-    std::vector<GuardedBuffer> outputs;
-    for (const int aov : aovs) {
-        outputs.emplace_back(static_cast<std::size_t>(cells) * static_cast<std::size_t>(pt_aov_channels(aov)));
-    }
-    const std::vector<float*> pointers = pointersTo(outputs);
-    PtRenderRequest request = makeRequest(renderer.handle, aovs, 1);
-    request.camera.lens_projection = PT_LENS_HEALPIX;
-    request.camera.healpix_order = kOrder;
-    request.width = PT_DEFAULT;
-    request.height = PT_DEFAULT;
-    std::vector<char> err(kErrorCapacity, '\0');
-    PT_EXPECT(ctx, pt_render(renderer.handle, &request, pointers.data(), err.data(), kErrorCapacity) == PT_OK,
-              std::string("healpix render failed: ") + err.data());
-    PT_EXPECT(ctx, std::all_of(outputs.begin(), outputs.end(), [](const GuardedBuffer& b) { return b.guardsIntact(); }),
-              "wrote past cells * channels floats");
-    PT_EXPECT(ctx, std::all_of(outputs[0].storage.begin(), outputs[0].storage.begin() + static_cast<std::ptrdiff_t>(outputs[0].extent),
-                               [](float value) { return std::isfinite(value); }),
-              "a beauty cell is non-finite or unwritten");
-    bool identity = true;
-    for (int cell = 0; cell < cells; ++cell) {
-        identity = identity && outputs[2].storage[static_cast<std::size_t>(cell)] == static_cast<float>(cell);
-    }
-    PT_EXPECT(ctx, identity, "row p of the healpix map is not cell p, so the outputs are not in NESTED order");
-}
-
-// pt_healpix_cells sizes the maps, -1 outside [0, 10]; pt_healpix_directions writes unit vectors and refuses a bad order unwritten.
-PT_CHECK(healpix_cells_and_directions, Fast, Exact) {
-    ctx.plan(3);
-    PT_EXPECT(ctx, pt_healpix_cells(0) == 12 && pt_healpix_cells(3) == 768 && pt_healpix_cells(10) == 12582912,
-              "pt_healpix_cells is not 12 * 4^order");
-    PT_EXPECT(ctx, pt_healpix_cells(-1) == -1 && pt_healpix_cells(11) == -1, "an order outside [0, 10] was not refused with -1");
-    constexpr int kOrder = 3;
-    GuardedBuffer directions(static_cast<std::size_t>(3 * pt_healpix_cells(kOrder)));
-    std::vector<char> err(kErrorCapacity, '\0');
-    bool unit = pt_healpix_directions(kOrder, directions.storage.data(), err.data(), kErrorCapacity) == PT_OK && directions.guardsIntact();
-    for (std::size_t i = 0; unit && i < directions.extent; i += 3) {
-        const float* d = directions.storage.data() + i;
-        unit = std::abs(std::hypot(d[0], d[1], d[2]) - 1.0F) <= 4.0F * std::numeric_limits<float>::epsilon();
-    }
-    GuardedBuffer untouched(3);
-    const bool refused = pt_healpix_directions(11, untouched.storage.data(), err.data(), kErrorCapacity) == PT_ERROR &&
-                         pt_healpix_directions(kOrder, nullptr, err.data(), kErrorCapacity) == PT_ERROR && untouched.allUntouched();
-    PT_EXPECT(ctx, unit && refused, std::string("directions are not unit vectors, or a bad call wrote: ") + err.data());
 }
 
 // Both PT_LATTICE_* values decode and render finite Beauty and depth through the ABI.
@@ -347,46 +289,21 @@ PT_CHECK(render_rejects_invalid_requests_without_writing, Slow, Exact) {
     static const std::array<float, 1> kColdKelvin{10.0F};
     // Denoised in Beauty's three-channel slot, so the request's buffers fit it: refused for its square-trained network before any write.
     static const std::array<int, 2> kDenoisedAovs{pt_aov_id("denoised"), pt_aov_id("depth")};
-    const std::array<Case, 23> cases{{
+    const std::array<Case, 18> cases{{
         {"aov_count 0", "no AOVs", [](PtRenderRequest& r, std::vector<float*>&) { r.aov_count = 0; }},
         {"null aovs", "no AOVs", [](PtRenderRequest& r, std::vector<float*>&) { r.aovs = nullptr; }},
         {"show_sky 2", "show_sky", [](PtRenderRequest& r, std::vector<float*>&) { r.show_sky = 2; }},
         {"env_light_enabled 2", "env_light_enabled", [](PtRenderRequest& r, std::vector<float*>&) { r.env_light_enabled = 2; }},
         {"lens_projection 7", "lens_projection", [](PtRenderRequest& r, std::vector<float*>&) { r.camera.lens_projection = 7; }},
         {"lens_projection one past the last", "lens_projection",
-         [](PtRenderRequest& r, std::vector<float*>&) { r.camera.lens_projection = PT_LENS_HEALPIX + 1; }},
+         [](PtRenderRequest& r, std::vector<float*>&) { r.camera.lens_projection = PT_LENS_OMNIDIRECTIONAL + 1; }},
         {"pixel_lattice 2", "pixel_lattice", [](PtRenderRequest& r, std::vector<float*>&) { r.camera.pixel_lattice = 2; }},
         {"acceptance_angle_degrees -1", "acceptance angle", [](PtRenderRequest& r, std::vector<float*>&) { r.camera.acceptance_angle_degrees = -1.0F; }},
         {"acceptance_angle_degrees 361", "acceptance angle", [](PtRenderRequest& r, std::vector<float*>&) { r.camera.acceptance_angle_degrees = 361.0F; }},
-        {"hexagonal denoised", "trained on planar square images",
+        {"hexagonal denoised", "trained on square images",
          [](PtRenderRequest& r, std::vector<float*>&) {
              r.camera.pixel_lattice = PT_LATTICE_HEXAGONAL;
              r.aovs = kDenoisedAovs.data();
-         }},
-        {"healpix with a width", "PT_DEFAULT", [](PtRenderRequest& r, std::vector<float*>&) { r.camera.lens_projection = PT_LENS_HEALPIX; }},
-        {"healpix order 11", "HEALPix order",
-         [](PtRenderRequest& r, std::vector<float*>&) {
-             r.camera.lens_projection = PT_LENS_HEALPIX;
-             r.camera.healpix_order = 11;
-             r.width = r.height = PT_DEFAULT;
-         }},
-        {"healpix hexagonal", "must be square",
-         [](PtRenderRequest& r, std::vector<float*>&) {
-             r.camera.lens_projection = PT_LENS_HEALPIX;
-             r.camera.pixel_lattice = PT_LATTICE_HEXAGONAL;
-             r.width = r.height = PT_DEFAULT;
-         }},
-        {"healpix denoised", "HEALPix lens",
-         [](PtRenderRequest& r, std::vector<float*>&) {
-             r.camera.lens_projection = PT_LENS_HEALPIX;
-             r.width = r.height = PT_DEFAULT;
-             r.aovs = kDenoisedAovs.data();
-         }},
-        {"healpix bloom", "bloom and aberration",
-         [](PtRenderRequest& r, std::vector<float*>&) {
-             r.camera.lens_projection = PT_LENS_HEALPIX;
-             r.width = r.height = PT_DEFAULT;
-             r.bloom_strength = 0.5F;
          }},
         {"null out[1]", "output buffer 1", [](PtRenderRequest&, std::vector<float*>& p) { p[1] = nullptr; }},
         {"width 0", "resolution", [](PtRenderRequest& r, std::vector<float*>&) { r.width = 0; }},

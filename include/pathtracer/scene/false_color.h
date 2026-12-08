@@ -6,16 +6,11 @@
 
 namespace pathtracer::scene {
 
-// Golden-ratio fractional hues, well spread, in Real: double keeps the fraction of indices past float's 2^23 / 0.618.
-template <typename Real>
-[[nodiscard]] glm::vec3 goldenRatioHues(Real index) {
-    return glm::vec3(std::fmod(index * Real(0.6180339887), Real(1)), std::fmod((index * Real(0.3247179572)) + Real(0.5), Real(1)),
-                     std::fmod((index * Real(0.1231234)) + Real(0.25), Real(1)));
-}
-
-// Deterministic per-index false colour for ObjectID, in float. Keyed by instanceIndex.
+// Deterministic per-index false colour for ObjectID: a golden-ratio fractional hash, well spread. Keyed by instanceIndex.
 [[nodiscard]] inline glm::vec3 falseColorForId(int id) {
-    return goldenRatioHues(static_cast<float>(id));
+    const auto f = static_cast<float>(id);
+    return {std::fmod(f * 0.6180339887F, 1.0F), std::fmod((f * 0.3247179572F) + 0.5F, 1.0F),
+            std::fmod((f * 0.1231234F) + 0.25F, 1.0F)};
 }
 
 }  // namespace pathtracer::scene

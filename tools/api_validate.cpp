@@ -327,12 +327,12 @@ PT_CHECK(the_exposure_reaches_only_radiance_lanes, Fast, Exact) {
 }
 
 // A nonlinear pre-map costs a full frame copy, so it must apply only where the affine map genuinely cannot express the display.
-PT_CHECK(display_premap_applies_to_exactly_five_aovs, Fast, Exact) {
+PT_CHECK(display_premap_applies_to_exactly_four_aovs, Fast, Exact) {
     ctx.plan(kAovCount);
     for (int i = 0; i < kAovCount; ++i) {
         const auto aov = static_cast<AovId>(i);
         const bool premapped =
-            aov == AovId::SNR || aov == AovId::BounceCount || aov == AovId::SampleCount || aov == AovId::PixelCost || aov == AovId::HealpixCell;
+            aov == AovId::SNR || aov == AovId::BounceCount || aov == AovId::SampleCount || aov == AovId::PixelCost;
         PT_EXPECT(ctx, pathtracer::debug::aovDisplay(aov, aovFrame(aov), {1024, 8, kAovFrameMax}).mapped.texels.empty() != premapped,
                       std::string(pathtracer::debug::kAovNames[i]) +
                           (premapped ? " lost its pre-map" : " gained a pre-map it does not need"));
@@ -492,8 +492,8 @@ PT_CHECK(hexagonal_lattice_refuses_only_denoised, Slow, Exact) {
     bool framesFilled = true;
     for (int i = 0; i < kAovCount; ++i) {
         const auto aov = static_cast<AovId>(i);
-        squareTakesAll = squareTakesAll && pathtracer::debug::aovSupportsCamera(aov, camera.lens().projection, pathtracer::gfx::PixelLattice::Square);
-        const bool supported = pathtracer::debug::aovSupportsCamera(aov, camera.lens().projection, pathtracer::gfx::PixelLattice::Hexagonal);
+        squareTakesAll = squareTakesAll && pathtracer::debug::aovSupportsLattice(aov, pathtracer::gfx::PixelLattice::Square);
+        const bool supported = pathtracer::debug::aovSupportsLattice(aov, pathtracer::gfx::PixelLattice::Hexagonal);
         const pathtracer::api::HeadlessRenderer::Request request{
             .camera = camera, .width = kWidth, .height = kHeight, .samples = 2, .scrambleSeed = 1, .aovs = {aov}};
         std::vector<float> buffer(static_cast<std::size_t>(kWidth) * static_cast<std::size_t>(rows) *

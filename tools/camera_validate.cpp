@@ -21,7 +21,6 @@
 #include "pathtracer/gfx/pixel_lattice.h"
 #include "pathtracer/scene/camera.h"
 #include "pathtracer/scene/debug_camera_controller.h"
-#include "pathtracer/scene/healpix.h"
 #include "pathtracer/scene/lens.h"
 #include "pathtracer/scene/path_tracer.h"
 #include "pathtracer/scene/rotation.h"
@@ -73,12 +72,11 @@ struct CameraArgs {
     float shutterSeconds = 0.008F;
     float iso = 400.0F;
     Lens lens{};
-    pathtracer::gfx::PixelLattice pixelLattice = pathtracer::gfx::PixelLattice::Square;
     float acceptanceAngleDegrees = 0.0F;
 
     [[nodiscard]] Camera build() const {
         return Camera{position, rotationDegrees, filmBack, focalLengthMm, nearClip, farClip, aperture,
-                      shutterSeconds, iso, lens, pixelLattice, acceptanceAngleDegrees};
+                      shutterSeconds, iso, lens, pathtracer::gfx::PixelLattice::Square, acceptanceAngleDegrees};
     }
 };
 
@@ -91,59 +89,6 @@ Lens fisheye(const std::array<float, 4>& coefficients, float fieldOfViewDegrees)
 }
 
 constexpr Lens kOmnidirectional{LensProjection::Omnidirectional};
-
-Lens healpixLens(int order) {
-    Lens lens{LensProjection::Healpix};
-    lens.healpixOrder = order;
-    return lens;
-}
-
-// Gorski 2005 eqs 17-18 continued to face points, in double: base-face rows and phases, independent of the library's tables.
-constexpr std::array<int, 12> kFaceRing{2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4};
-constexpr std::array<int, 12> kFacePhase{1, 3, 5, 7, 0, 2, 4, 6, 1, 3, 5, 7};
-
-// A face point's camera-frame direction: HEALPix (x, y, z) to (right, up, forward) = (-y, z, -x), phi = pi straight ahead.
-glm::dvec3 healpixDirectionDouble(int face, double x, double y) {
-    const double ring = kFaceRing[static_cast<std::size_t>(face)] - x - y;
-    double rings = 1.0;
-    double z = (2.0 - ring) * 2.0 / 3.0;
-    if (ring < 1.0 || ring > 3.0) {
-        rings = ring < 1.0 ? ring : 4.0 - ring;
-        z = std::copysign(1.0 - (rings * rings / 3.0), 2.0 - ring);
-    }
-    const double phi = rings > 0.0 ? 0.25 * std::numbers::pi * (kFacePhase[static_cast<std::size_t>(face)] * rings + x - y) / rings : 0.0;
-    const double sine = std::sqrt((1.0 - z) * (1.0 + z));
-    return {-sine * std::sin(phi), z, -sine * std::cos(phi)};
-}
-
-// The staircase (Calabretta & Roukema 2007, Fig. 2) read back from NDC: the face under a film point, or nullopt in a gap.
-struct HealpixFacePoint {
-    int face;
-    double x;
-    double y;
-    bool cap;
-};
-
-std::optional<HealpixFacePoint> healpixFacePoint(double ndcX, double ndcY) {
-    const double filmX = 2.5 * (ndcX + 1.0);
-    const double filmY = 2.5 * (1.0 - ndcY);
-    const int column = static_cast<int>(std::floor(filmX));
-    const int row = static_cast<int>(std::floor(filmY));
-    int face = -1;
-    if (column >= 0 && column < 4) {
-        face = row == column ? 4 + column : row == column + 1 ? 8 + column : face;
-    }
-    if (row >= 0 && row < 4 && column == row + 1) {
-        face = row;
-    }
-    if (face < 0) {
-        return std::nullopt;
-    }
-    const double x = filmX - column;
-    const double y = 1.0 - (filmY - row);
-    const double ring = kFaceRing[static_cast<std::size_t>(face)] - x - y;
-    return HealpixFacePoint{face, x, y, ring < 1.0 || ring > 3.0};
-}
 
 // Rounding budget of a lat-long direction whose trig arguments reach `angle`: the closed form's ulps, scaled by the argument's magnitude.
 float latLongBudget(float angle) {
@@ -501,104 +446,6 @@ PT_CHECK(omnidirectional_differential_area_is_the_solid_angle_jacobian, Fast, Ex
     PT_EXPECT(ctx, skewed == 0, std::to_string(skewed) + " differentials had non-orthogonal meridian and parallel columns");
 }
 
-// Every square texel centre of the 5 Nside film is one library cell's centre or no ray: 12 Nside^2 rays, each a distinct nested cell.
-PT_CHECK(healpix_pixel_centres_are_the_library_cells, Fast, Exact) {
-    constexpr int kOrder = 3;
-    ctx.plan(3);
-    const Camera camera = makeCamera(35.0F, healpixLens(kOrder));
-    const Camera::ViewBasis basis = camera.viewBasis(1.0F);
-    const pathtracer::scene::HealpixGrid grid(kOrder);
-    const int side = pathtracer::scene::healpixFilmSide(kOrder);
-    std::vector<int> texelOf(static_cast<std::size_t>(pathtracer::scene::healpixCells(kOrder)), -1);
-    int rays = 0;
-    int misplaced = 0;
-    for (int y = 0; y < side; ++y) {
-        for (int x = 0; x < side; ++x) {
-            const float ndcX = (((static_cast<float>(x) + 0.5F) / static_cast<float>(side)) * 2.0F) - 1.0F;
-            const float ndcY = 1.0F - (((static_cast<float>(y) + 0.5F) / static_cast<float>(side)) * 2.0F);
-            const std::optional<Ray> ray = camera.primaryRay(basis, ndcX, ndcY);
-            if (!ray) {
-                continue;
-            }
-            ++rays;
-            const glm::vec3 local(glm::dot(ray->dir, basis.right), glm::dot(ray->dir, basis.up), glm::dot(ray->dir, basis.forward));
-            const int cell = grid.nest(local);
-            texelOf[static_cast<std::size_t>(cell)] = (y * side) + x;
-            misplaced += angleBetween(local, grid.centre(cell)) > kClosedFormUlps * kEps || grid.texel(cell) != (y * side) + x ? 1 : 0;
-        }
-    }
-    PT_EXPECT(ctx, rays == pathtracer::scene::healpixCells(kOrder), std::to_string(rays) + " texels cast a ray, not the 12 Nside^2 cells");
-    PT_EXPECT(ctx, std::find(texelOf.begin(), texelOf.end(), -1) == texelOf.end(), "a cell has no texel, so two texels share one");
-    PT_EXPECT(ctx, misplaced == 0, std::to_string(misplaced) + " texel centres are not their cell's pix2vec centre or texel()");
-}
-
-// Gorski's face map in double at a grid of film points: forward at the centre, north up-right, phi rising rightward, gaps without rays.
-PT_CHECK(healpix_primary_rays_match_the_closed_form, Fast, Exact) {
-    ctx.plan(3);
-    const Camera camera{glm::vec3(0.0F), glm::vec3(-21.0F, 37.0F, 0.0F), kFullFrame, 35.0F, 0.01F, 100.0F, 2.8F, 0.008F, 400.0F,
-                        healpixLens(4)};
-    const Camera::ViewBasis basis = camera.viewBasis(1.0F);
-    constexpr int kGrid = 97;
-    int mismatches = 0;
-    for (int iy = 0; iy < kGrid; ++iy) {
-        for (int ix = 0; ix < kGrid; ++ix) {
-            const double ndcX = ((ix + 0.5) / kGrid * 2.0) - 1.0;
-            const double ndcY = ((iy + 0.5) / kGrid * 2.0) - 1.0;
-            const std::optional<Ray> ray = camera.primaryRay(basis, static_cast<float>(ndcX), static_cast<float>(ndcY));
-            const std::optional<HealpixFacePoint> point = healpixFacePoint(ndcX, ndcY);
-            if (ray.has_value() != point.has_value()) {
-                ++mismatches;
-                continue;
-            }
-            if (point) {
-                const glm::dvec3 local = healpixDirectionDouble(point->face, point->x, point->y);
-                const glm::vec3 expected = glm::vec3((local.x * glm::dvec3(basis.right)) + (local.y * glm::dvec3(basis.up)) +
-                                                     (local.z * glm::dvec3(basis.forward)));
-                mismatches += angleBetween(ray->dir, expected) > latLongBudget(std::numbers::pi_v<float>) ? 1 : 0;
-            }
-        }
-    }
-    PT_EXPECT(ctx, mismatches == 0, std::to_string(mismatches) + " film points departed from Gorski's face map or its gaps");
-    const float budget = latLongBudget(std::numbers::pi_v<float>);
-    PT_EXPECT(ctx, angleBetween(camera.primaryRay(basis, 0.0F, 0.0F)->dir, basis.forward) <= budget, "the film centre is not forward");
-    // Equatorial face 6 spans the centre: its diagonal (x + y) climbs the meridian, its anti-diagonal (x - y) the equator rightward.
-    const glm::vec3 north = camera.primaryRay(basis, 0.1F, 0.1F)->dir;
-    const glm::vec3 east = camera.primaryRay(basis, 0.1F, -0.1F)->dir;
-    PT_EXPECT(ctx, glm::dot(north, basis.up) > 0.0F && std::abs(glm::dot(north, basis.right)) <= budget &&
-                       glm::dot(east, basis.right) > 0.0F && std::abs(glm::dot(east, basis.up)) <= budget,
-              "up-right on the film is not north, or down-right is not along the equator to the right");
-}
-
-// Equal area: |d(dir)/d(ndcX) x d(dir)/d(ndcY)| is (4 pi / 12) / (2 / 5)^2 everywhere on the faces, the caps and poles included.
-PT_CHECK(healpix_differential_area_is_constant, Fast, Exact) {
-    ctx.plan(2);
-    const Camera camera{glm::vec3(0.0F), glm::vec3(-21.0F, 37.0F, 0.0F), kFullFrame, 35.0F, 0.01F, 100.0F, 2.8F, 0.008F, 400.0F,
-                        healpixLens(4)};
-    const Camera::ViewBasis basis = camera.viewBasis(1.0F);
-    const double expected = (std::numbers::pi / 3.0) / (0.4 * 0.4);
-    constexpr int kGrid = 97;
-    int imaged = 0;
-    int mismatches = 0;
-    double worst = 0.0;
-    for (int iy = 0; iy < kGrid; ++iy) {
-        for (int ix = 0; ix < kGrid; ++ix) {
-            const float ndcX = (((static_cast<float>(ix) + 0.5F) / static_cast<float>(kGrid)) * 2.0F) - 1.0F;
-            const float ndcY = (((static_cast<float>(iy) + 0.5F) / static_cast<float>(kGrid)) * 2.0F) - 1.0F;
-            const std::optional<Camera::RayDifferential> differential = camera.primaryRayDifferential(basis, ndcX, ndcY);
-            if (!differential) {
-                continue;
-            }
-            ++imaged;
-            const double area = glm::length(glm::cross(glm::dvec3(differential->dirPerNdc[0]), glm::dvec3(differential->dirPerNdc[1])));
-            worst = std::max(worst, std::abs(area - expected) / expected);
-            mismatches += std::abs(area - expected) > latLongBudget(std::numbers::pi_v<float>) * expected ? 1 : 0;
-        }
-    }
-    std::cout << "camera_validate: healpix area -- " << imaged << " imaged, worst relative error " << worst << "\n";
-    PT_EXPECT(ctx, imaged > 0, "no film point was imaged");
-    PT_EXPECT(ctx, mismatches == 0, std::to_string(mismatches) + " differentials departed from the constant equal-area Jacobian");
-}
-
 // The HUD's FOV readout: the angle at the top of the gate, saturating at thetaMax once the circle falls inside it.
 PT_CHECK(fisheye_vertical_extent_saturates_at_the_image_circle, Fast, Exact) {
     ctx.plan(3);
@@ -685,10 +532,8 @@ PT_CHECK(fisheye_theta_distribution_matches_the_area_jacobian, Slow, Statistical
 
 // project is primaryRay's inverse: re-casting at the projected ndc recovers the direction, for points at any depth and at infinity.
 PT_CHECK(project_inverts_primary_rays, Fast, Exact) {
-    const std::array<std::pair<const char*, Lens>, 4> lenses{{{"rectilinear", Lens{}},
-                                                              {"equisolid fisheye", fisheye(kEquisolidTaylor, 180.0F)},
-                                                              {"omnidirectional", kOmnidirectional},
-                                                              {"healpix", healpixLens(4)}}};
+    const std::array<std::pair<const char*, Lens>, 3> lenses{
+        {{"rectilinear", Lens{}}, {"equisolid fisheye", fisheye(kEquisolidTaylor, 180.0F)}, {"omnidirectional", kOmnidirectional}}};
     ctx.plan((4 * static_cast<int>(lenses.size())) + 1);
     for (const auto& [name, lens] : lenses) {
         // Posed off every axis, so the basis rows are all exercised; at the origin, p - w * position is exact for both w.
@@ -731,14 +576,12 @@ PT_CHECK(project_inverts_primary_rays, Fast, Exact) {
         PT_EXPECT(ctx, unprojected == 0, std::string(name) + ": " + std::to_string(unprojected) + " imaged points did not project back");
         PT_EXPECT(ctx, mismatches == 0,
                   std::string(name) + ": " + std::to_string(mismatches) + " round trips departed from the cast direction");
-        // Straight behind: no pinhole image, past a 180-degree circle's thetaMax, on the lat-long's seam, at healpix face 4's centre.
+        // Straight behind: no pinhole image, theta = pi lies past a 180-degree circle's thetaMax, and the lat-long images it on its seam.
         const std::optional<glm::vec2> behind = camera.project(basis, glm::vec4(-basis.forward, 0.0F));
-        bool behindExpected = !behind;
-        if (lens.projection == LensProjection::Omnidirectional) {
-            behindExpected = behind && std::abs(std::abs(behind->x) - 1.0F) <= latLongBudget(1.0F) && std::abs(behind->y) <= latLongBudget(1.0F);
-        } else if (lens.projection == LensProjection::Healpix) {
-            behindExpected = behind && glm::length(*behind - glm::vec2(-0.8F, 0.8F)) <= latLongBudget(1.0F);
-        }
+        const bool behindExpected = lens.projection == LensProjection::Omnidirectional
+                                        ? behind && std::abs(std::abs(behind->x) - 1.0F) <= latLongBudget(1.0F) &&
+                                              std::abs(behind->y) <= latLongBudget(1.0F)
+                                        : !behind;
         PT_EXPECT(ctx, behindExpected, std::string(name) + ": the direction straight behind the camera was imaged wrongly");
     }
     // The eye itself is the one point the lat-long cannot image: it has no direction.
@@ -780,18 +623,6 @@ double radiusDouble(const std::array<float, 4>& k, double theta) {
     return theta * (1.0 + (u * (k[0] + (u * (k[1] + (u * (k[2] + (u * k[3]))))))));
 }
 
-// True where a central-difference stencil's points lie on different faces or on both sides of a cap boundary.
-bool straddlesHealpixRegion(double ndcX, double ndcY, double step) {
-    const HealpixFacePoint centre = *healpixFacePoint(ndcX, ndcY);
-    for (const glm::dvec2 offset : {glm::dvec2(step, 0.0), glm::dvec2(-step, 0.0), glm::dvec2(0.0, step), glm::dvec2(0.0, -step)}) {
-        const std::optional<HealpixFacePoint> point = healpixFacePoint(ndcX + offset.x, ndcY + offset.y);
-        if (!point || point->face != centre.face || point->cap != centre.cap) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // primaryRay's direction re-derived in double: the pinhole and lat-long closed forms, or bisection on theta_d to the last bit.
 glm::dvec3 directionDouble(const Camera::ViewBasis& basis, double ndcX, double ndcY) {
     const glm::dvec3 forward(basis.forward);
@@ -799,11 +630,6 @@ glm::dvec3 directionDouble(const Camera::ViewBasis& basis, double ndcX, double n
     const glm::dvec3 up(basis.up);
     if (basis.lens.projection == LensProjection::Rectilinear) {
         return glm::normalize(forward + (ndcX * basis.halfWidth * right) + (ndcY * basis.halfHeight * up));
-    }
-    if (basis.lens.projection == LensProjection::Healpix) {
-        const std::optional<HealpixFacePoint> point = healpixFacePoint(ndcX, ndcY);
-        const glm::dvec3 local = healpixDirectionDouble(point->face, point->x, point->y);
-        return (local.x * right) + (local.y * up) + (local.z * forward);
     }
     if (basis.lens.projection == LensProjection::Omnidirectional) {
         const double longitude = std::numbers::pi * ndcX;
@@ -827,11 +653,10 @@ glm::dvec3 directionDouble(const Camera::ViewBasis& basis, double ndcX, double n
 
 // The closed form against central differences of the double direction: h = 1e-6 leaves O(h^2) and O(1e-16 / h) far below float.
 PT_CHECK(primary_ray_differential_matches_central_differences, Fast, Exact) {
-    const std::array<std::pair<const char*, Lens>, 5> lenses{{{"rectilinear", Lens{}},
+    const std::array<std::pair<const char*, Lens>, 4> lenses{{{"rectilinear", Lens{}},
                                                               {"equidistant 220", fisheye(std::array<float, 4>{}, 220.0F)},
                                                               {"equisolid fisheye", fisheye(kEquisolidTaylor, 180.0F)},
-                                                              {"omnidirectional", kOmnidirectional},
-                                                              {"healpix", healpixLens(4)}}};
+                                                              {"omnidirectional", kOmnidirectional}}};
     ctx.plan(2 * static_cast<int>(lenses.size()));
     constexpr double kStep = 1e-6;
     constexpr int kGrid = 33;
@@ -839,8 +664,7 @@ PT_CHECK(primary_ray_differential_matches_central_differences, Fast, Exact) {
         const Camera camera{glm::vec3(0.0F), glm::vec3(-21.0F, 37.0F, 0.0F), kFullFrame, 10.0F, 0.01F, 100.0F, 2.8F, 0.008F, 400.0F, lens};
         const Camera::ViewBasis basis = camera.viewBasis(kAspect);
         // The lat-long's trig arguments reach pi, so its closed form rounds relative to pi rather than to 1.
-        const bool spherical = lens.projection == LensProjection::Omnidirectional || lens.projection == LensProjection::Healpix;
-        const float closedForm = latLongBudget(spherical ? std::numbers::pi_v<float> : 1.0F);
+        const float closedForm = latLongBudget(lens.projection == LensProjection::Omnidirectional ? std::numbers::pi_v<float> : 1.0F);
         int imaged = 0;
         int mismatches = 0;
         double worst = 0.0;
@@ -858,10 +682,6 @@ PT_CHECK(primary_ray_differential_matches_central_differences, Fast, Exact) {
                 // A stencil straddling the rim samples past the image circle, where the direction has no derivative.
                 const auto step = static_cast<float>(kStep);
                 if (!ray || !camera.primaryRay(basis, ndcX + step, ndcY + step) || !camera.primaryRay(basis, ndcX - step, ndcY - step)) {
-                    continue;
-                }
-                // HEALPix is C0 across a face's cap boundary, x + y = 1, where the one-sided derivatives differ.
-                if (lens.projection == LensProjection::Healpix && straddlesHealpixRegion(ndcX, ndcY, kStep)) {
                     continue;
                 }
                 ++imaged;
@@ -961,15 +781,6 @@ PT_CHECK(camera_validate_rejects_each_invalid_parameter, Fast, Exact) {
         {"field of view NaN", with([&](CameraArgs& a) { a.lens.maxFieldOfViewDegrees = kNaN; }), false},
         {"fisheye, equidistant", with([](CameraArgs& a) { a.lens = fisheye({}, 180.0F); }), true},
         {"omnidirectional", with([](CameraArgs& a) { a.lens.projection = LensProjection::Omnidirectional; }), true},
-        {"healpix order 0", with([](CameraArgs& a) { a.lens = healpixLens(0); }), true},
-        {"healpix order 10", with([](CameraArgs& a) { a.lens = healpixLens(10); }), true},
-        {"healpix order 11, past float32's exact indices", with([](CameraArgs& a) { a.lens = healpixLens(11); }), false},
-        {"healpix order -1", with([](CameraArgs& a) { a.lens = healpixLens(-1); }), false},
-        {"healpix order 11 under rectilinear, read by healpixCell", with([](CameraArgs& a) { a.lens.healpixOrder = 11; }), false},
-        {"healpix on the hexagonal lattice", with([](CameraArgs& a) {
-             a.lens = healpixLens(4);
-             a.pixelLattice = pathtracer::gfx::PixelLattice::Hexagonal;
-         }), false},
         {"non-monotone polynomial under rectilinear", with([&](CameraArgs& a) { a.lens.radialCoefficients = nonMonotone; }), false},
         {"non-monotone polynomial under fisheye", with([&](CameraArgs& a) { a.lens = fisheye(nonMonotone, 180.0F); }), false},
         {"acceptance 0, a camera", with([](CameraArgs& a) { a.acceptanceAngleDegrees = 0.0F; }), true},
