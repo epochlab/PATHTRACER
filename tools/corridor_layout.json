@@ -1,9 +1,0 @@
-{
-    "gltfPath": "geometry/corridor/corridor_v001.gltf",
-    "wall": { "height": 2.5, "thickness": 0.2, "jointRecess": 0.001 },
-    "corridor": { "halfWidth": 1.0, "startZ": 1.0, "endZ": -16.0 },
-    "alcove": { "depth": 1.5, "halfLength": 1.0, "leftZ": [-4.0, -10.0], "rightZ": [-7.0, -13.0] },
-    "hazardRadius": 0.4,
-    "goal": { "z": -15.0, "radius": 0.5 },
-    "sphere": { "rings": 24, "sectors": 48 }
-}
