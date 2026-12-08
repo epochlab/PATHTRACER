@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 
 from pathtracer import (AOVS, LENS_PROJECTIONS, PIXEL_LATTICES, Camera, Renderer, aov_channels, aov_needs_samples, display_encode,
-                        healpix_directions, lattice_preview, meter_ev100)
+                        lattice_preview, meter_ev100)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCENE = "scenes/cornell.json"
@@ -51,7 +51,7 @@ def renderer() -> Renderer:
 
 
 def test_aov_table_is_populated() -> None:
-    assert len(AOVS) == 35
+    assert len(AOVS) == 34
     names = ("beauty", "depth", "normal", "luminance", "hsv", "motionVector", "snr", "sampleCount", "directVolume", "indirectVolume",
              "directSubsurface", "indirectSubsurface")
     for name in names:
@@ -198,10 +198,8 @@ def test_fisheye_lens_changes_the_image(renderer: Renderer) -> None:
 def test_fisheye_gbuffer_depth_is_the_ray_distance(renderer: Renderer) -> None:
     """Depth is |worldPos - eye| under every lens: the one depth a fisheye past 90 degrees or the lat-long still defines."""
     for lens in LENS_PROJECTIONS:
-        camera = dataclasses.replace(renderer.default_camera, lens=lens, focal_length_mm=10.0, pixel_lattice="square", healpix_order=3)
-        # The healpix lens sizes its own film; every other lens takes the frame.
-        size = {} if lens == "healpix" else {"width": 48, "height": 32}
-        frame = renderer.render(aovs=("depth", "worldPos"), camera=camera, **size)
+        camera = dataclasses.replace(renderer.default_camera, lens=lens, focal_length_mm=10.0)
+        frame = renderer.render(aovs=("depth", "worldPos"), camera=camera, width=48, height=32)
         hit = frame["depth"][..., 0] > 0.0
         assert hit.any(), f"{lens}: the camera should see geometry"
         distance = np.linalg.norm(frame["worldPos"][hit] - np.asarray(camera.position, dtype=np.float32), axis=-1)
@@ -256,7 +254,7 @@ def test_hexagonal_pixels_are_the_documented_centres(renderer: Renderer) -> None
 
 def test_hexagonal_lattice_refuses_denoised_by_name(renderer: Renderer) -> None:
     camera = dataclasses.replace(renderer.default_camera, pixel_lattice="hexagonal")
-    with pytest.raises(RuntimeError, match="denoised runs a network trained on planar square images"):
+    with pytest.raises(RuntimeError, match="denoised runs a network trained on square images"):
         renderer.render(aovs=("denoised",), camera=camera, width=8, height=8, samples=1)
 
 
@@ -724,111 +722,6 @@ def test_invalid_pose_is_rejected_by_name(renderer: Renderer, pose: dict, messag
     """A wrong shape is caught before the ABI, which reads raw triples; a non-finite angle by the renderer, by name."""
     with pytest.raises((ValueError, RuntimeError), match=message):
         renderer.render(aovs=("depth",), width=8, height=8, **pose)
-
-
-def _healpix_camera(renderer: Renderer, order: int) -> Camera:
-    """The profile's pose through the healpix lens, pinned square so the test does not inherit the authored lattice."""
-    return dataclasses.replace(renderer.default_camera, lens="healpix", pixel_lattice="square", healpix_order=order)
-
-
-def test_healpix_renders_nested_maps(renderer: Renderer) -> None:
-    """Every AOV comes back as (12 * 4**order, channels), and healpixCell's map is its own index: row p is NESTED cell p."""
-    order = 2
-    frame = renderer.render(aovs=("beauty", "depth", "healpixCell"), camera=_healpix_camera(renderer, order), samples=2)
-    cells = 12 * 4**order
-    assert frame["beauty"].shape == (cells, 3) and frame["depth"].shape == (cells, 1)
-    assert np.array_equal(frame["healpixCell"][:, 0], np.arange(cells, dtype=np.float32))
-    assert np.isfinite(frame["beauty"]).all()
-
-
-def test_healpix_directions_are_healpys_pix2vec() -> None:
-    """The library's NESTED centres in the camera frame: healpy's (x, y, z) is (-forward, -right, up)."""
-    healpy = pytest.importorskip("healpy")
-    order = 3
-    x, y, z = healpy.pix2vec(2**order, np.arange(12 * 4**order), nest=True)
-    expected = np.stack((-y, z, -x), axis=-1)
-    assert np.allclose(healpix_directions(order), expected, rtol=0.0, atol=4.0 * np.finfo(np.float32).eps)
-
-
-def test_healpix_hits_lie_in_their_cells(renderer: Renderer) -> None:
-    """Each cell's G-buffer hit, seen from the eye, falls in that cell by healpy's own vec2pix: the lens images the documented grid."""
-    healpy = pytest.importorskip("healpy")
-    order = 3
-    camera = dataclasses.replace(_healpix_camera(renderer, order), rotation=(20.0, 30.0, 40.0))
-    frame = renderer.render(aovs=("worldPos", "depth"), camera=camera)
-    hit = frame["depth"][:, 0] > 0.0
-    assert hit.any(), "the healpix lens should see the scene"
-    rotation = _rotation_xyz(camera.rotation)
-    right, up, forward = rotation[:, 0], rotation[:, 1], -rotation[:, 2]
-    view = frame["worldPos"][hit].astype(np.float64) - np.asarray(camera.position)
-    cells = healpy.vec2pix(2**order, -(view @ forward), -(view @ right), view @ up, nest=True)
-    assert np.array_equal(cells, np.flatnonzero(hit))
-
-
-def test_healpix_neighbours_and_degrade_are_healpys(renderer: Renderer) -> None:
-    """healpy reads the maps as they are: ud_grade to a coarser order is the mean of each parent's four NESTED children."""
-    healpy = pytest.importorskip("healpy")
-    order = 3
-    beauty = renderer.render(aovs=("beauty",), camera=_healpix_camera(renderer, order), samples=2)["beauty"]
-    coarse = np.stack([healpy.ud_grade(beauty[:, c], 2 ** (order - 1), order_in="NEST", order_out="NEST") for c in range(3)], axis=-1)
-    assert np.allclose(coarse, beauty.reshape(-1, 4, 3).mean(axis=1), rtol=1e-6, atol=0.0)
-    neighbours = healpy.get_all_neighbours(2**order, np.arange(12 * 4**order), nest=True)
-    assert neighbours.shape == (8, 12 * 4**order) and (neighbours == -1).sum() == 24
-
-
-def test_healpix_matches_render_beauty_cli(renderer: Renderer, tmp_path: Path) -> None:
-    """The CLI writes the staircase film; read through its own healpixCell film, it is Python's NESTED map bit for bit."""
-    openexr = pytest.importorskip("OpenEXR", reason="reading the reference EXR needs the OpenEXR module")
-    imath = pytest.importorskip("Imath")
-    binary = Path(os.environ.get("PATHTRACER_RENDER_BEAUTY", REPO_ROOT / "build" / "render_beauty"))
-    if not binary.exists():
-        pytest.skip("render_beauty is not built")
-    order = 2
-    side = 5 * 2**order
-
-    def film(aov: str, channels: tuple[str, ...]) -> np.ndarray:
-        path = tmp_path / f"{aov}.exr"
-        subprocess.run([str(binary), "--scene", SCENE, "--healpix", str(order), "--passes", "4", "--seed", "1", "--aov", aov,
-                        "--out", str(tmp_path / f"{aov}.png"), "--out-exr", str(path)], check=True, capture_output=True)
-        exr = openexr.InputFile(str(path))
-        pixel = imath.PixelType(imath.PixelType.FLOAT)
-        return np.stack([np.frombuffer(exr.channel(c, pixel), dtype=np.float32).reshape(side, side) for c in channels], axis=-1)
-
-    index = film("healpixCell", ("R",))[..., 0]
-    beauty = film("beauty", ("R", "G", "B"))
-    on_sphere = index >= 0.0
-    assert on_sphere.sum() == 12 * 4**order
-    expected = np.empty((12 * 4**order, 3), dtype=np.float32)
-    expected[index[on_sphere].astype(int)] = beauty[on_sphere]
-    actual = renderer.render(aovs=("beauty",), camera=_healpix_camera(renderer, order), samples=4, seed=1)["beauty"]
-    assert np.array_equal(actual, expected)
-
-
-def test_healpix_refuses_a_frame_and_a_lattice_preview(renderer: Renderer) -> None:
-    """Its film is sized by the order, so a width is refused, and a NESTED map is not a lattice image to preview."""
-    camera = _healpix_camera(renderer, 1)
-    with pytest.raises(ValueError, match="width and height must be None"):
-        renderer.render(aovs=("beauty",), camera=camera, width=10, height=10, samples=1)
-    with pytest.raises(ValueError, match="healpix_order must lie in"):
-        renderer.render(aovs=("beauty",), camera=dataclasses.replace(camera, healpix_order=11), samples=1)
-    with pytest.raises(ValueError, match="NESTED HEALPix map"):
-        lattice_preview(np.zeros((48, 3), dtype=np.float32), camera)
-
-
-def test_healpix_cell_numbers_every_lens(renderer: Renderer) -> None:
-    """Under the lat-long, each hit's healpixCell is healpy's vec2pix of its direction from the eye, at the camera's own order."""
-    healpy = pytest.importorskip("healpy")
-    order = 3
-    camera = dataclasses.replace(renderer.default_camera, lens="omnidirectional", pixel_lattice="square", healpix_order=order,
-                                 rotation=(20.0, 30.0, 40.0))
-    frame = renderer.render(aovs=("worldPos", "depth", "healpixCell"), camera=camera, width=64, height=32)
-    hit = frame["depth"][..., 0] > 0.0
-    assert hit.any(), "the lat-long should see the scene"
-    rotation = _rotation_xyz(camera.rotation)
-    right, up, forward = rotation[:, 0], rotation[:, 1], -rotation[:, 2]
-    view = frame["worldPos"][hit].astype(np.float64) - np.asarray(camera.position)
-    cells = healpy.vec2pix(2**order, -(view @ forward), -(view @ right), view @ up, nest=True)
-    assert np.array_equal(frame["healpixCell"][..., 0][hit], cells.astype(np.float32))
 
 
 def test_import_loads_no_openmp_runtime() -> None:

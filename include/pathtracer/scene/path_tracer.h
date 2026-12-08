@@ -27,11 +27,6 @@ namespace pathtracer::scene {
 // Blackman-Harris (Harris 1978) at Arnold's default 1.5 px radius, importance-sampled (Ernst et al. 2006): pdf proportional to f, weight 1.
 inline constexpr float kFilterRadius = 1.5F;
 
-// The film filter's support in column pitches: the healpix lens's pixels are cell averages, a box reaching only its own half-pitch.
-[[nodiscard]] constexpr float filmFilterRadius(LensProjection projection) {
-    return projection == LensProjection::Healpix ? 0.5F : kFilterRadius;
-}
-
 // A direction a facet's acceptance lobe draws, and its density per steradian.
 struct AcceptanceSample {
     glm::vec3 dir;
@@ -177,7 +172,6 @@ struct PathTraceResult {
     std::uint64_t generation = 0;  // the request whose accumulation this is, stamped by PathTraceDriver at publish; 0 from renderPathTraced
     bool wrapsHorizontally = false;  // the lens it was traced through joins its left and right edges, so neighbour reads wrap in x
     pathtracer::gfx::PixelLattice pixelLattice = pathtracer::gfx::PixelLattice::Square;  // where its texels sit on the film
-    float filterRadius = kFilterRadius;  // filmFilterRadius of the lens it was traced through: how far a texel's samples reach
     int samples = 0;  // passes averaged in, stamped with generation so image and count publish as one snapshot
 };
 

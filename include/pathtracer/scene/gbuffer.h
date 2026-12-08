@@ -22,8 +22,6 @@ struct GBuffer {
     pathtracer::gfx::HdrImage uv;
     // x_now - x_previous in column pitches of the point at the pixel centre, the short way round a lat-long; 0 where a view has no image.
     pathtracer::gfx::HdrImage motionVector;
-    // Nested HEALPix cell of the pixel-centre ray at the lens's healpixOrder; -1 with no ray or when renderGBuffer's healpixCell is false.
-    pathtracer::gfx::HdrImage healpixCell;
     pathtracer::gfx::HdrImage normal;
     pathtracer::gfx::HdrImage geomNormal;
     pathtracer::gfx::HdrImage albedo;
@@ -44,7 +42,6 @@ struct GBuffer {
 // Row-parallel over disjoint rows, through the path tracer's own accel and bounce-0 sampling; previousCamera sets motionVector's origin.
 void renderGBuffer(const Camera& camera, const Camera& previousCamera, const EmbreeAccel& accel,
                    const std::vector<ShadingTriangle>& shadingTriangles, const std::vector<MeshInstance>& instances,
-                   const std::vector<AabbBounds>& instanceBounds, int width, int height, bool healpixCell, ThreadPool& threadPool,
-                   GBuffer& out);
+                   const std::vector<AabbBounds>& instanceBounds, int width, int height, ThreadPool& threadPool, GBuffer& out);
 
 }  // namespace pathtracer::scene

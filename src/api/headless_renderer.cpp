@@ -15,7 +15,6 @@
 #include "pathtracer/debug/aov_routing.h"
 #include "pathtracer/debug/render_stats.h"
 #include "pathtracer/scene/cie.h"
-#include "pathtracer/scene/healpix.h"
 #include "pathtracer/scene/material_binding.h"
 #include "pathtracer/scene/path_trace_driver.h"
 
@@ -143,41 +142,6 @@ struct SceneInputs {
     return true;
 }
 
-// The camera's invariants, every AOV having a version on its lens and lattice, and the healpix lens's own film without display optics.
-[[nodiscard]] bool validCameraRequest(const HeadlessRenderer::Request& request, std::string& error) {
-    if (!request.camera.validate(error)) {
-        return false;
-    }
-    const pathtracer::scene::LensProjection projection = request.camera.lens().projection;
-    const pathtracer::gfx::PixelLattice lattice = request.camera.pixelLattice();
-    const auto unsupported = std::find_if(request.aovs.begin(), request.aovs.end(), [projection, lattice](AovId aov) {
-        return !pathtracer::debug::aovSupportsCamera(aov, projection, lattice);
-    });
-    if (unsupported != request.aovs.end()) {
-        error = std::string(pathtracer::debug::kAovNames[static_cast<int>(*unsupported)]) +
-                " runs a network trained on planar square images, so the " +
-                pathtracer::scene::kLensProjectionNames[static_cast<int>(projection)] + " lens on the " +
-                pathtracer::gfx::kPixelLatticeNames[static_cast<int>(lattice)] + " lattice cannot render it";
-        return false;
-    }
-    if (projection != pathtracer::scene::LensProjection::Healpix) {
-        return true;
-    }
-    // Its frame is its own film, each face pixel one cell: any other size would make the nested outputs some other grid.
-    const glm::ivec2 film = request.camera.frameSize(request.width, request.height);
-    if (glm::ivec2(request.width, request.height) != film) {
-        error = "the HEALPix lens at order " + std::to_string(request.camera.lens().healpixOrder) + " renders its " + std::to_string(film.x) +
-                "x" + std::to_string(film.y) + " film, not " + std::to_string(request.width) + "x" + std::to_string(request.height);
-        return false;
-    }
-    // Bloom and fringe are planar image filters: on the staircase they would leak across its cuts and into its gaps.
-    if (request.displayOptics.aberration != 0.0F || request.displayOptics.bloomStrength != 0.0F) {
-        error = "bloom and aberration filter a planar image, so the HEALPix lens cannot take them";
-        return false;
-    }
-    return true;
-}
-
 // Rejects a request no producer can serve, before any buffer is touched; error names the first fault.
 [[nodiscard]] bool validRequest(const HeadlessRenderer::Request& request, std::size_t lightCount, bool denoiserEnabled, std::string& error) {
     if (request.width <= 0 || request.height <= 0) {
@@ -196,7 +160,15 @@ struct SceneInputs {
         error = "denoised was requested, but the profile disables the denoiser";
         return false;
     }
-    if (!validCameraRequest(request, error)) {
+    if (!request.camera.validate(error)) {
+        return false;
+    }
+    const pathtracer::gfx::PixelLattice lattice = request.camera.pixelLattice();
+    const auto unsupported = std::find_if(request.aovs.begin(), request.aovs.end(),
+                                          [lattice](AovId aov) { return !pathtracer::debug::aovSupportsLattice(aov, lattice); });
+    if (unsupported != request.aovs.end()) {
+        error = std::string(pathtracer::debug::kAovNames[static_cast<int>(*unsupported)]) + " runs a network trained on square images, so the " +
+                pathtracer::gfx::kPixelLatticeNames[static_cast<int>(lattice)] + " lattice cannot render it";
         return false;
     }
     if (request.previousCamera.has_value() && !request.previousCamera->validate(error)) {
@@ -401,28 +373,10 @@ bool HeadlessRenderer::render(const Request& request, std::span<float* const> ou
         return false;
     }
     // Every lane is stored at its aovChannels count, the caller's layout, so the boundary costs one straight copy.
-    if (request.camera.lens().projection != pathtracer::scene::LensProjection::Healpix) {
-        for (std::size_t i = 0; i < request.aovs.size(); ++i) {
-            const std::vector<float>& texels = lastImage(request.aovs[i]).texels;
-            std::copy(texels.begin(), texels.end(), outputs[i]);
-        }
-        return true;
+    for (std::size_t i = 0; i < request.aovs.size(); ++i) {
+        const std::vector<float>& texels = lastImage(request.aovs[i]).texels;
+        std::copy(texels.begin(), texels.end(), outputs[i]);
     }
-    // The healpix lens hands over HEALPix maps: cell p's texel copied to row p, the nested order the library numbers cells in.
-    const pathtracer::scene::HealpixGrid grid(request.camera.lens().healpixOrder);
-    const int cells = pathtracer::scene::healpixCells(grid.order());
-    std::vector<const pathtracer::gfx::HdrImage*> images;
-    images.reserve(request.aovs.size());
-    for (const AovId aov : request.aovs) {
-        images.push_back(&lastImage(aov));
-    }
-    threadPool_.parallelFor(cells, [&](int cell) {
-        const auto texel = static_cast<std::size_t>(grid.texel(cell));
-        for (std::size_t i = 0; i < images.size(); ++i) {
-            const auto channels = static_cast<std::size_t>(images[i]->channels);
-            std::copy_n(images[i]->texels.data() + (texel * channels), channels, outputs[i] + (static_cast<std::size_t>(cell) * channels));
-        }
-    });
     return true;
 }
 
@@ -563,9 +517,7 @@ void HeadlessRenderer::renderGBufferLanes(const Request& request) {
     const auto gbufferStart = std::chrono::steady_clock::now();
     pathtracer::scene::renderGBuffer(request.camera, request.previousCamera.value_or(request.camera), geometry_.accel,
                                      geometry_.model.shadingTriangles, geometry_.model.instances, geometry_.instanceBounds,
-                                     bufferWidth_, bufferHeight_,
-                                     std::find(request.aovs.begin(), request.aovs.end(), AovId::HealpixCell) != request.aovs.end(),
-                                     threadPool_, gbuffer_);
+                                     bufferWidth_, bufferHeight_, threadPool_, gbuffer_);
     stats_.gbufferMilliseconds =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gbufferStart).count();
 }

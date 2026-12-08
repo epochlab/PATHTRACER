@@ -9,7 +9,7 @@
 C++20, built with CMake. Currently developed against macOS only.
 
 ```
-brew install cmake glfw glew glm imath openexr opencolorio embree open-image-denoise openvdb boost healpix pkgconf \
+brew install cmake glfw glew glm imath openexr opencolorio embree open-image-denoise openvdb boost \
     libpng libtiff jpeg-turbo freetype fmt robin-map
 ```
 ```
@@ -45,8 +45,6 @@ The first `cmake -B build` also builds the vendored OpenImageIO (about a minute)
 ## Python
 
 ```python
-from dataclasses import replace
-
 from pathtracer import Renderer
 
 renderer = Renderer("scenes/cornell.json")  # defaults from assets/config/profile.json
@@ -54,10 +52,6 @@ frame = renderer.render(aovs=("beauty", "depth", "normal"), width=128, height=64
 
 frame["beauty"]   # (64, 128, 3) float32, linear ACEScg radiance, luminance in cd/m^2
 frame["depth"]    # (64, 128, 1) float32, camera-space Z
-
-# The whole sphere as equal-area HEALPix cells: every AOV is a NESTED map, which healpy reads directly.
-sphere = replace(renderer.default_camera, lens="healpix", pixel_lattice="square", healpix_order=4)
-cells = renderer.render(camera=sphere, aovs=("beauty",), samples=8)["beauty"]  # (3072, 3), 12 * 4**4 cells
 ```
 
 ## Roadmap
@@ -82,7 +76,6 @@ cells = renderer.render(camera=sphere, aovs=("beauty",), samples=8)["beauty"]  #
 | Performance | Manifold solve cost | Manifold next event estimation costs 3.2x per pass on choppy water, 60% in Newton trials that find and count solutions. Specular polynomials (Fan et al. 2024) find every solution of a short chain in closed form, no trials, unbiased. | high | 6 h | ready |
 | Sampling | Bidirectional paths | Paths start only at the camera, so caustics are slow. Also traces from lights and joins both (Veach and Guibas 1995), for caustics off rough or textured surfaces that manifold next event estimation's casters exclude. | high | 8 h | ready |
 | Output | Upscaling | Outputs a larger image from a smaller render, spatial or temporal (Xiao et al. 2020). Never replaces the converged Beauty. | medium | 3 h | ready |
-| Output | Foveated HEALPix partition | The HEALPix map is one resolution everywhere. Sends fine cells near the gaze and coarse cells elsewhere, a mixed-order nested partition (MOC, Fernique et al. 2014), so each frame carries fewer values. | medium | 2 h | ready |
 | Geometry | Scene graph and instancing | Every copy of an object is stored in full. Stores each mesh once and places copies by transform in a hierarchy (Embree). | high | 5 h | ready |
 | Geometry | OpenUSD scenes | Reads OpenUSD, the industry scene format: meshes, transforms, instances, lights and OpenPBR materials. Waits for scene graph. | high | 6 h | blocked |
 | Geometry | Subdivision surfaces | Coarse meshes render faceted. Smooths them at load with OpenSubdiv, following USD's subdivision settings. Waits for OpenUSD. | high | 2 h | blocked |

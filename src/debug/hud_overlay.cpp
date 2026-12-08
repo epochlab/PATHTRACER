@@ -201,14 +201,13 @@ void drawResolutionAndSceneSection(const HudFrameData& frame) {
     ImGui::Separator();
 }
 
-// Labels/order come from the shared AovId enum (pathtracer/debug/aov.h); entries the camera's lens or lattice cannot render are greyed.
-void drawAovSection(int& aov, int aovCount, int lensProjection, int pixelLattice) {
+// Labels/order come from the shared AovId enum (pathtracer/debug/aov.h); entries the camera's lattice cannot render are greyed.
+void drawAovSection(int& aov, int aovCount, int pixelLattice) {
     ImGui::TextColored(kCyan, "AOV");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     if (ImGui::BeginCombo("##aov", kAovLabels[aov])) {
         for (int i = 0; i < aovCount; ++i) {
-            const bool supported = aovSupportsCamera(static_cast<AovId>(i), static_cast<pathtracer::scene::LensProjection>(lensProjection),
-                                                     static_cast<pathtracer::gfx::PixelLattice>(pixelLattice));
+            const bool supported = aovSupportsLattice(static_cast<AovId>(i), static_cast<pathtracer::gfx::PixelLattice>(pixelLattice));
             if (ImGui::Selectable(kAovLabels[i], i == aov, supported ? 0 : ImGuiSelectableFlags_Disabled)) {
                 aov = i;
             }
@@ -241,14 +240,10 @@ void drawCameraSection(const HudFrameData& frame, float& focalLengthMm, float& a
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     ImGui::Combo("##lensProjection", &lensProjection, pathtracer::scene::kLensProjectionNames,
                  IM_ARRAYSIZE(pathtracer::scene::kLensProjectionNames));
-    const bool healpix = lensProjection == static_cast<int>(pathtracer::scene::LensProjection::Healpix);
-    // HEALPix cells are the lattice and its film is the whole sphere: square, with no blur across the staircase's cuts.
-    ImGui::BeginDisabled(healpix);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     ImGui::Combo("##pixelLattice", &pixelLattice, pathtracer::gfx::kPixelLatticeNames, IM_ARRAYSIZE(pathtracer::gfx::kPixelLatticeNames));
-    ImGui::EndDisabled();
-    // The spherical lenses map ndc straight to angles, so the gate and focal length frame nothing: greyed, values kept for the others.
-    ImGui::BeginDisabled(healpix || lensProjection == static_cast<int>(pathtracer::scene::LensProjection::Omnidirectional));
+    // The lat-long maps ndc straight to angles, so the gate and focal length frame nothing: greyed, values kept for the other lenses.
+    ImGui::BeginDisabled(lensProjection == static_cast<int>(pathtracer::scene::LensProjection::Omnidirectional));
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     ImGui::Combo("##filmBackPreset", &filmBackPresetIndex, filmBackPresetNames.data(),
                  static_cast<int>(filmBackPresetNames.size()));
@@ -267,14 +262,12 @@ void drawCameraSection(const HudFrameData& frame, float& focalLengthMm, float& a
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     ImGui::SliderFloat("##iso", &iso, kIsoSlider.min, kIsoSlider.max, "ISO  %.0f", ImGuiSliderFlags_Logarithmic);
     ImGui::Text("EV100  %.2f", frame.camera.ev100());
-    ImGui::BeginDisabled(healpix);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     // Beauty only -- main.cpp zeroes this elsewhere -- ranged so the full sweep stays a lens effect rather than an unreadable smear.
     ImGui::SliderFloat("##aberrationStrength", &aberrationStrength, 0.0F, 0.05F, "Aberration  %.3f");
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     // The scattered fraction's whole domain, logarithmic so subtle glare gets most of the travel.
     ImGui::SliderFloat("##bloomStrength", &bloomStrength, 0.0F, 1.0F, "Bloom  %.3f", ImGuiSliderFlags_Logarithmic);
-    ImGui::EndDisabled();
     ImGui::Separator();
 }
 
@@ -429,7 +422,7 @@ void HudOverlay::draw(const HudFrameData& frame, int& renderMode, int& aov, floa
         ImGui::Separator();
     }
 
-    drawAovSection(aov, frame.aovCount, lensProjection, pixelLattice);
+    drawAovSection(aov, frame.aovCount, pixelLattice);
     drawCameraSection(frame, focalLengthMm, aperture, shutterSeconds, iso, filmBackPresetIndex,
                        filmBackPresetNames, lensProjection, pixelLattice, acceptanceAngleDegrees, aberrationStrength, bloomStrength);
     drawHdriSection(showSky, envLightEnabled, envRotationDegrees, envExposureStops);

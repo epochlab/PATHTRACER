@@ -55,9 +55,6 @@ unset(CMAKE_DISABLE_FIND_PACKAGE_pugixml)
 find_package(ZLIB REQUIRED)
 # Boost.Math, header-only: ellint_3 for the disk light's spherical-ellipse sampler; nee_validate's Gauss-Kronrod oracle reuses it.
 find_package(Boost 1.66 CONFIG REQUIRED COMPONENTS headers)
-# The official HEALPix C++ library (GPL-2.0-or-later): the healpix lens's cell numbering, centres and face map. It ships pkg-config only.
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(HEALPIX REQUIRED IMPORTED_TARGET healpix_cxx)
 # OpenVDB installs a Find module beside its library, not a package config; finding libopenvdb first rules out Houdini's _sesi build.
 find_library(OPENVDB_LIBRARY_FILE openvdb REQUIRED)
 get_filename_component(OPENVDB_LIBRARY_DIR ${OPENVDB_LIBRARY_FILE} DIRECTORY)
@@ -215,7 +212,6 @@ add_library(pathtracer_core STATIC
     src/scene/fuzz.cpp
     src/scene/gbuffer_shading.cpp
     src/scene/gltf_loader.cpp
-    src/scene/healpix.cpp
     src/scene/lens.cpp
     src/scene/light.cpp
     src/scene/manifold.cpp
@@ -251,7 +247,7 @@ target_compile_definitions(pathtracer_core PUBLIC GLM_ENABLE_EXPERIMENTAL)
 pathtracer_target_defaults(pathtracer_core NATIVE IPO TIDY)
 # OIIO first: its include dir then precedes /opt/homebrew/include, where a packaged OIIO's headers would shadow the vendored ones.
 target_link_libraries(pathtracer_core PUBLIC OpenImageIO::OpenImageIO glm::glm embree OpenColorIO::OpenColorIO ZLIB::ZLIB)
-target_link_libraries(pathtracer_core PRIVATE OpenImageDenoise openpgl Boost::headers PkgConfig::HEALPIX)
+target_link_libraries(pathtracer_core PRIVATE OpenImageDenoise openpgl Boost::headers)
 # VDB density grids, read with OpenVDB and traced as NanoVDB; private like OIDN, behind volume.h's opaque VolumeSet.
 target_link_libraries(pathtracer_core PRIVATE OpenVDB::openvdb OpenVDB::nanovdb)
 # Enables NanoVDB's OpenVDB source-grid adaptor, which createNanoGrid needs to convert an openvdb::FloatGrid.

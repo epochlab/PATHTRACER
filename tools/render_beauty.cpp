@@ -74,8 +74,6 @@ struct Options {
     float fisheyeFocalLengthMm = 0.0F;
     // The profile's camera through the 360-degree lat-long lens, which reads no focal length or gate.
     bool omnidirectional = false;
-    // The profile's camera through the HEALPix lens at this order, whose film is its own 5 * 2^order square: --width/--height refused.
-    std::optional<int> healpixOrder;
     // --square or --hexagonal, else the profile's lattice; --width x --height stays the frame, filled by latticeRows rows.
     std::optional<pathtracer::gfx::PixelLattice> lattice;
     // Positive: each pixel a compound-eye facet of this half-maximum width in degrees; Camera::validate ranges it.
@@ -201,10 +199,6 @@ bool appendTimingRecord(const Options& options, const pathtracer::scene::Camera&
     if (camera.pixelLattice() != pathtracer::gfx::PixelLattice::Square) {
         record.config["pixel_lattice"] = pathtracer::gfx::kPixelLatticeNames[static_cast<int>(camera.pixelLattice())];
     }
-    // Absent off the healpix lens, for the same reason.
-    if (lens.projection == pathtracer::scene::LensProjection::Healpix) {
-        record.config["healpix_order"] = lens.healpixOrder;
-    }
     // Absent on a camera, for the same reason.
     if (camera.acceptanceAngleDegrees() != 0.0F) {
         record.config["acceptance_angle_deg"] = camera.acceptanceAngleDegrees();
@@ -289,9 +283,6 @@ bool parseArgs(int argc, char** argv, Options& options) {
             options.rectilinear = true;
         } else if (std::strcmp(argv[i], "--omnidirectional") == 0) {
             options.omnidirectional = true;
-        } else if (std::strcmp(argv[i], "--healpix") == 0) {
-            if (!needsValue("--healpix")) { return false; }
-            options.healpixOrder = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--square") == 0 || std::strcmp(argv[i], "--hexagonal") == 0) {
             if (options.lattice) {
                 std::cerr << "render_beauty: --square and --hexagonal each select the lattice; pass one\n";
@@ -315,7 +306,7 @@ bool parseArgs(int argc, char** argv, Options& options) {
             std::cerr << "render_beauty: unknown argument '" << argv[i]
                       << "'\nusage: render_beauty [--scene scenes/x.json] (--out out.png | --contact-sheet sheet.png) [--out-exr out.exr] [--compare-exr ref.exr] "
                          "[--compare ref.png] [--error-spectrum] [--seed N] [--passes N] [--width W] [--height H] "
-                         "[--exposure EV] [--aov name] [--rectilinear | --fisheye FOCAL_MM | --omnidirectional | --healpix ORDER] [--square | --hexagonal] [--acceptance-angle DEG] [--bloom K] [--aberration A] "
+                         "[--exposure EV] [--aov name] [--rectilinear | --fisheye FOCAL_MM | --omnidirectional] [--square | --hexagonal] [--acceptance-angle DEG] [--bloom K] [--aberration A] "
                          "[--env-light 0|1] "
                          "[--bench-log log.jsonl] [--assert-deterministic] [--assert-converged]\n";
             return false;
@@ -330,19 +321,15 @@ bool parseArgs(int argc, char** argv, Options& options) {
         std::cerr << "render_beauty: --bench-log records the timing path, which the --assert-* gates do not run\n";
         return false;
     }
-    // The sheet returns before the timed loop, and its Denoised tile runs a network trained on planar square images.
+    // The sheet returns before the timed loop, and its Denoised tile runs a network trained on square images.
     if (!options.contactSheetPath.empty() &&
-        (!options.benchLogPath.empty() || options.lattice == pathtracer::gfx::PixelLattice::Hexagonal || options.healpixOrder)) {
-        std::cerr << "render_beauty: --contact-sheet records no --bench-log and renders every AOV: not --hexagonal, nor --healpix\n";
+        (!options.benchLogPath.empty() || options.lattice == pathtracer::gfx::PixelLattice::Hexagonal)) {
+        std::cerr << "render_beauty: --contact-sheet records no --bench-log and renders every AOV, so --hexagonal cannot take it\n";
         return false;
     }
     if (static_cast<int>(options.rectilinear) + static_cast<int>(options.omnidirectional) +
-            static_cast<int>(options.fisheyeFocalLengthMm > 0.0F) + static_cast<int>(options.healpixOrder.has_value()) > 1) {
-        std::cerr << "render_beauty: --rectilinear, --fisheye, --omnidirectional and --healpix each select the lens; pass one\n";
-        return false;
-    }
-    if (options.healpixOrder && (options.width || options.height)) {
-        std::cerr << "render_beauty: the healpix lens traces its own 5 * 2^order square film, so --width and --height cannot take it\n";
+            static_cast<int>(options.fisheyeFocalLengthMm > 0.0F) > 1) {
+        std::cerr << "render_beauty: --rectilinear, --fisheye and --omnidirectional each select the lens; pass one\n";
         return false;
     }
     if (options.passes.value_or(1) < 1) {
@@ -482,33 +469,22 @@ int main(int argc, char** argv) {
     // Fixed camera from the profile, no controller: what makes two runs comparable is that neither can have been nudged.
     const bool fisheye = options.fisheyeFocalLengthMm > 0.0F;
     const bool compoundEye = options.acceptanceAngleDegrees != 0.0F;
-    const bool lensFlag = options.rectilinear || fisheye || options.omnidirectional || options.healpixOrder;
+    const bool lensFlag = options.rectilinear || fisheye || options.omnidirectional;
     const pathtracer::scene::Camera camera = lensFlag || options.lattice || compoundEye ? [&] {
         // Rebuilt only for a lens, lattice or acceptance flag; each accessor returns its constructor argument, so the pose carries over.
         const pathtracer::scene::Camera& authored = renderer->defaultCamera();
         pathtracer::scene::Lens lens = authored.lens();
-        // The healpix lens's cells are its lattice, so it takes the square one unless --hexagonal asks Camera::validate to refuse it.
-        const auto latticeOf = [&](const pathtracer::scene::Lens& chosen) {
-            if (options.lattice) {
-                return *options.lattice;
-            }
-            return chosen.projection == pathtracer::scene::LensProjection::Healpix ? pathtracer::gfx::PixelLattice::Square
-                                                                                   : authored.pixelLattice();
-        };
         if (options.rectilinear) {
             lens.projection = pathtracer::scene::LensProjection::Rectilinear;
         } else if (fisheye) {
             lens.projection = pathtracer::scene::LensProjection::FisheyePolynomial;
         } else if (options.omnidirectional) {
             lens.projection = pathtracer::scene::LensProjection::Omnidirectional;
-        } else if (options.healpixOrder) {
-            lens.projection = pathtracer::scene::LensProjection::Healpix;
-            lens.healpixOrder = *options.healpixOrder;
         }
         return pathtracer::scene::Camera{authored.position(), authored.rotationDegrees(), authored.filmBack(),
                                          fisheye ? options.fisheyeFocalLengthMm : authored.focalLengthMm(), authored.nearClip(),
                                          authored.farClip(), authored.aperture(), authored.shutterSeconds(),
-                                         authored.iso(), lens, latticeOf(lens),
+                                         authored.iso(), lens, options.lattice.value_or(authored.pixelLattice()),
                                          compoundEye ? options.acceptanceAngleDegrees : authored.acceptanceAngleDegrees()};
     }() : renderer->defaultCamera();
     std::string invalid;
@@ -516,9 +492,9 @@ int main(int argc, char** argv) {
         std::cerr << "render_beauty: " << invalid << "\n";
         return EXIT_FAILURE;
     }
-    if (!pathtracer::debug::aovSupportsCamera(options.aov, camera.lens().projection, camera.pixelLattice())) {
+    if (!pathtracer::debug::aovSupportsLattice(options.aov, camera.pixelLattice())) {
         std::cerr << "render_beauty: " << pathtracer::debug::kAovNames[static_cast<int>(options.aov)]
-                  << " runs a network trained on planar square images, so this lens or lattice cannot render it\n";
+                  << " runs a network trained on square images, so the hexagonal lattice cannot render it\n";
         return EXIT_FAILURE;
     }
     // The octave bands are a square-grid FFT's, which has no meaning over offset rows.
@@ -526,10 +502,8 @@ int main(int argc, char** argv) {
         std::cerr << "render_beauty: --error-spectrum bands a square grid's spectrum, so the hexagonal lattice cannot take it\n";
         return EXIT_FAILURE;
     }
-    const glm::ivec2 frame =
-        camera.frameSize(options.width.value_or(renderer->defaultWidth()), options.height.value_or(renderer->defaultHeight()));
-    const int width = frame.x;
-    const int height = frame.y;
+    const int width = options.width.value_or(renderer->defaultWidth());
+    const int height = options.height.value_or(renderer->defaultHeight());
     const int passes = options.passes.value_or(renderer->defaultSamples());
     if (passes < 1) {
         std::cerr << "render_beauty: the profile's samplesPerPixel is 0 (unbounded), so --passes is required\n";

@@ -13,12 +13,11 @@ typedef struct PtRenderer PtRenderer;
 #define PT_OK 0
 #define PT_ERROR 1
 /* PtCamera is passed by value, so a caller built against a different layout must be caught rather than reading the fields as garbage. */
-#define PT_ABI_VERSION 16
-/* Lens projections, PtCamera.lens_projection: the pinhole, Kannala & Brandt's polynomial fisheye, the lat-long, and HEALPix. */
+#define PT_ABI_VERSION 17
+/* Lens projections, PtCamera.lens_projection: the pinhole, Kannala & Brandt's polynomial fisheye, and the 360-degree lat-long. */
 #define PT_LENS_RECTILINEAR 0
 #define PT_LENS_FISHEYE_POLYNOMIAL 1
 #define PT_LENS_OMNIDIRECTIONAL 2
-#define PT_LENS_HEALPIX 3
 /* PtCamera.pixel_lattice: pixel (x, y) at (x+0.5, y+0.5), or hexagonal (x+0.25+0.5*(y&1), (y+0.5)*sqrt(3)/2) column pitches. */
 #define PT_LATTICE_SQUARE 0
 #define PT_LATTICE_HEXAGONAL 1
@@ -57,18 +56,16 @@ typedef struct {
     float aperture; /* f-number; aperture, shutter_seconds and iso each finite, > 0, with a finite EV100 and display gain */
     float shutter_seconds;
     float iso;
-    /* PT_LENS_*. Every AOV but denoised renders under every projection; G-buffer depth is distance along the primary ray. */
+    /* PT_LENS_*. Every AOV renders under either projection; G-buffer depth is distance along the primary ray. */
     int lens_projection;
     /* k1..k4 of r(theta) = focal_length_mm * (theta + k1*t^3 + k2*t^5 + k3*t^7 + k4*t^9), as OpenCV `fisheye` reports them. */
     float fisheye_coefficients[4];
     /* Full angle across the image circle; half it is the polynomial's domain. Must lie in (0, 360] whichever projection is selected. */
     float fisheye_field_of_view_degrees;
-    /* PT_LATTICE_*. Hexagonal refuses denoised: OIDN is trained on square images. PT_LENS_HEALPIX takes square only. */
+    /* PT_LATTICE_*. Hexagonal refuses denoised: OIDN is trained on square images. */
     int pixel_lattice;
     /* A compound-eye facet's full width at half maximum in [0, 360] degrees, replacing the film filter; 0 is the camera's filter. */
     float acceptance_angle_degrees;
-    /* HEALPix order in [0, 10], Nside = 2^order, read whichever lens is selected: healpixCell's grid, and PT_LENS_HEALPIX's cells. */
-    int healpix_order;
 } PtCamera;
 
 /* The profile's authored camera, image size, samplesPerPixel and bloomStrength -- the defaults a caller overrides one field at a time. */
@@ -89,7 +86,7 @@ typedef struct {
     PtCamera camera;
     /* The view motionVector measures motion from, either lens; NULL is camera itself, so motion reads exactly zero. */
     const PtCamera* previous_camera;
-    /* The frame in column pitches, outputs pt_lattice_rows(lattice, height) rows; PT_DEFAULT both under PT_LENS_HEALPIX, its own film. */
+    /* The frame in column pitches; outputs have pt_lattice_rows(camera.pixel_lattice, height) rows, so either lattice spans one FOV. */
     int width;
     int height;
     /* Path-traced passes at one sample each, averaged. Ignored by a request whose AOVs are all G-buffer-backed. */
@@ -116,7 +113,7 @@ typedef struct {
     float aberration;
 } PtRenderRequest;
 
-/* Renders every AOV into out, parallel to aovs: width * rows * channels floats row-major; PT_LENS_HEALPIX's cells * channels NESTED. */
+/* Renders every requested AOV. out parallels request->aovs at width * rows * pt_aov_channels(aovs[i]) floats, row-major top-left. */
 int pt_render(PtRenderer* renderer, const PtRenderRequest* request, float* const* out, char* err, int err_cap);
 
 /* Linear cd/m^2 to 8-bit sRGB, the viewer's chain: gain is camera's exposure (1 if NULL) times 2^exposure_ev. Buffers hold w*h*3. */
@@ -133,11 +130,6 @@ float pt_meter_ev100(float luminance);
 /* Draws a w*h*channels image's cells over camera's frame onto out_w*out_h*channels, each texel its nearest pixel, as the viewer does. */
 int pt_lattice_preview(const float* image, int width, int height, int channels, const PtCamera* camera, int out_width,
                        int out_height, float* out, char* err, int err_cap);
-
-/* Cells of a HEALPix order, 12 * 4^order, the rows pt_render writes under PT_LENS_HEALPIX; -1 outside [0, 10]. */
-int pt_healpix_cells(int order);
-/* Unit centre directions of the 12 * 4^order NESTED cells into out[3 * cells], camera frame (right, up, forward), as pt_render maps. */
-int pt_healpix_directions(int order, float* out, char* err, int err_cap);
 
 #ifdef __cplusplus
 }  /* extern "C" */

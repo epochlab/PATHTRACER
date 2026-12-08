@@ -12,7 +12,6 @@
 #include "pathtracer/scene/bsdf.h"
 #include "pathtracer/scene/false_color.h"
 #include "pathtracer/scene/gbuffer_shading.h"
-#include "pathtracer/scene/healpix.h"
 #include "pathtracer/scene/sampler.h"
 
 namespace pathtracer::scene {
@@ -96,7 +95,6 @@ struct GBufferView {
     glm::mat2 ndcPerPixel;  // d(ndc) per pixel side, the equal-area square: the unit of dirPerPixel, so of footprints and line widths
     std::vector<ViewBox> boxes;
     bool wrapsHorizontally;  // both views wrap, so a motion's x lives on a circle rather than a line
-    std::optional<HealpixGrid> cells;  // the lens's healpixOrder grid on the camera frame, healpixCell's partition; nullopt unrequested
 };
 
 // A pixel-centre ray in the local linear image model d(p + dp) = d + J dp (Igehy 1999), J's columns d(dir) per pixel side in x, y.
@@ -293,12 +291,6 @@ void renderPixel(GBuffer& result, const GBufferView& view, const GBufferScene& s
     if (!pixel) {
         return;
     }
-    if (view.cells) {
-        const Camera::ViewBasis& basis = view.current.basis;
-        const glm::vec3& dir = pixel->ray.dir;
-        const glm::vec3 local(glm::dot(dir, basis.right), glm::dot(dir, basis.up), glm::dot(dir, basis.forward));
-        writeTexel(result.healpixCell, x, y, static_cast<float>(view.cells->nest(local)));
-    }
     std::optional<Hit> hit = scene.accel.intersect(pixel->ray);
     // OpenPBR's presence with one uniform per pixel, fixed so the buffer is stable: a cutout shows what lies behind where u >= alpha.
     std::optional<float> presence;
@@ -350,7 +342,7 @@ void ensureLanes(GBuffer& result, int width, int height) {
     }
 }
 
-// Clearing a row of every lane is what makes the buffers reusable: zeroed while cache-warm, IOR's and healpixCell's -1 included.
+// Clearing a row of every lane is what makes the buffers reusable: zeroed while cache-warm, IOR's background -1 included.
 void clearRow(GBuffer& result, int y) {
     const int width = result.depth.width;
     const std::size_t rowStart = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
@@ -362,7 +354,6 @@ void clearRow(GBuffer& result, int y) {
     }
     for (int x = 0; x < width; ++x) {
         writeTexel(result.iorAov, x, y, -1.0F);
-        writeTexel(result.healpixCell, x, y, -1.0F);
     }
 }
 
@@ -370,8 +361,7 @@ void clearRow(GBuffer& result, int y) {
 
 void renderGBuffer(const Camera& camera, const Camera& previousCamera, const EmbreeAccel& accel,
                    const std::vector<ShadingTriangle>& shadingTriangles, const std::vector<MeshInstance>& instances,
-                   const std::vector<AabbBounds>& instanceBounds, int width, int height, bool healpixCell, ThreadPool& threadPool,
-                   GBuffer& result) {
+                   const std::vector<AabbBounds>& instanceBounds, int width, int height, ThreadPool& threadPool, GBuffer& result) {
     ensureLanes(result, width, height);
     ++result.generation;
     result.wrapsHorizontally = wrapsHorizontally(camera.lens().projection);
@@ -384,8 +374,7 @@ void renderGBuffer(const Camera& camera, const Camera& previousCamera, const Emb
     const float pixelSide = pathtracer::gfx::pixelSide(lattice);
     GBufferView view{camera, lattice, projectorFor(camera, aspect), projectorFor(previousCamera, aspect), pixelsPerNdc,
                      glm::mat2(pixelSide / pixelsPerNdc.x, 0.0F, 0.0F, pixelSide / pixelsPerNdc.y), {},
-                     result.wrapsHorizontally && wrapsHorizontally(previousCamera.lens().projection),
-                     healpixCell ? std::optional<HealpixGrid>(camera.lens().healpixOrder) : std::nullopt};
+                     result.wrapsHorizontally && wrapsHorizontally(previousCamera.lens().projection)};
     // One box per instance in its ObjectID false colour; an instance that contributed no triangles has an empty box and no edges.
     view.boxes.reserve(instanceBounds.size());
     for (std::size_t i = 0; i < instanceBounds.size(); ++i) {

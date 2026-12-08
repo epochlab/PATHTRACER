@@ -3,7 +3,6 @@
 #include "pathtracer/debug/aov_filters.h"
 #include "pathtracer/debug/aov_routing.h"
 #include "pathtracer/debug/colormap.h"
-#include "pathtracer/scene/false_color.h"
 
 #include <algorithm>
 #include <array>
@@ -44,13 +43,12 @@ AovSource aovSource(AovId aov) {
         case AovId::Denoised:
             return AovSource::BeautyFilter;
 
-        // The 14 primary-hit lanes renderGBuffer ray-casts. No default: -Werror makes an unclassified AovId a compile error.
+        // The 13 primary-hit lanes renderGBuffer ray-casts. No default: -Werror makes an unclassified AovId a compile error.
         case AovId::Wireframe:
         case AovId::Depth:
         case AovId::WorldPos:
         case AovId::UV:
         case AovId::MotionVector:
-        case AovId::HealpixCell:
         case AovId::Normal:
         case AovId::GeomNormal:
         case AovId::Albedo:
@@ -80,7 +78,6 @@ int aovChannels(AovId aov) {
         case AovId::SNR:
         case AovId::SampleCount:
         case AovId::Luminance:
-        case AovId::HealpixCell:
             return 1;
 
         // Two-component lanes: UV and image-plane motion have no third axis.
@@ -135,7 +132,6 @@ bool aovCarriesRadiance(AovId aov) {
         // Ratios, reflectances, counts, lengths, directions and frequencies: scaling any of them by an exposure means nothing.
         case AovId::HSV:
         case AovId::MotionVector:
-        case AovId::HealpixCell:
         case AovId::Wireframe:
         case AovId::Alpha:
         case AovId::Depth:
@@ -188,7 +184,6 @@ bool aovIsColour(AovId aov) {
         case AovId::Luminance:
         case AovId::HSV:
         case AovId::MotionVector:
-        case AovId::HealpixCell:
         case AovId::Wireframe:
         case AovId::Alpha:
         case AovId::Depth:
@@ -299,20 +294,6 @@ void mapCostForDisplay(const pathtracer::gfx::HdrImage& cost, pathtracer::gfx::H
     }
 }
 
-// One false colour per cell, so neighbouring cells differ and the partition reads at a glance; -1, no cell, stays black.
-void mapCellForDisplay(const pathtracer::gfx::HdrImage& cells, pathtracer::gfx::HdrImage& out) {
-    out = pathtracer::gfx::makeImage(cells.width, cells.height, pathtracer::gfx::kRgbChannels);
-    for (std::size_t pixel = 0; pixel < cells.texels.size(); ++pixel) {
-        const float cell = cells.texels[pixel];
-        // ObjectID's hues in double: float's lose the fraction past 2^23 / 0.618, below order 10's 12.6 M cells.
-        const glm::vec3 mapped = cell >= 0.0F ? pathtracer::scene::goldenRatioHues(static_cast<double>(cell)) : glm::vec3(0.0F);
-        float* texel = out.texels.data() + (pixel * pathtracer::gfx::kRgbChannels);
-        texel[0] = mapped.r;
-        texel[1] = mapped.g;
-        texel[2] = mapped.b;
-    }
-}
-
 }  // namespace
 
 AovDisplay aovDisplay(AovId aov, const pathtracer::gfx::HdrImage& image, const AovDisplayContext& context) {
@@ -339,9 +320,6 @@ AovDisplay aovDisplay(AovId aov, const pathtracer::gfx::HdrImage& image, const A
             return display;
         case AovId::PixelCost:
             mapCostForDisplay(image, display.mapped);
-            return display;
-        case AovId::HealpixCell:
-            mapCellForDisplay(image, display.mapped);
             return display;
         // dx and dy share the pixel, so one pooled range keeps the direction; the swizzle's zero third lane stays black.
         case AovId::MotionVector: {
@@ -393,7 +371,6 @@ GBufferLane gbufferLane(AovId aov) {
         case AovId::Roughness:  return &GBuffer::roughness;
         case AovId::Tangent:    return &GBuffer::tangent;
         case AovId::ObjectID:   return &GBuffer::objectId;
-        case AovId::HealpixCell: return &GBuffer::healpixCell;
         case AovId::Wireframe:  return &GBuffer::wireframe;
         default:                return nullptr;
     }
@@ -431,11 +408,14 @@ std::span<const GBufferLane> gbufferLanes() {
     return lanes;
 }
 
-bool aovSupportsCamera(AovId aov, pathtracer::scene::LensProjection projection, pathtracer::gfx::PixelLattice lattice) {
+bool aovSupportsLattice(AovId aov, pathtracer::gfx::PixelLattice lattice) {
+    if (lattice == pathtracer::gfx::PixelLattice::Square) {
+        return true;
+    }
     switch (aov) {
-        // OIDN's network is trained on planar square images: not offset rows, nor the healpix staircase's cut and gapped faces.
+        // OIDN's network is trained on square images, so it has no meaning over offset rows.
         case AovId::Denoised:
-            return lattice == pathtracer::gfx::PixelLattice::Square && projection != pathtracer::scene::LensProjection::Healpix;
+            return false;
 
         // One texel each: a primary ray at the pixel's own centre, or a per-texel function of accumulated lanes.
         case AovId::Beauty:
@@ -447,7 +427,6 @@ bool aovSupportsCamera(AovId aov, pathtracer::scene::LensProjection projection, 
         case AovId::WorldPos:
         case AovId::UV:
         case AovId::MotionVector:
-        case AovId::HealpixCell:
         case AovId::Normal:
         case AovId::GeomNormal:
         case AovId::Albedo:

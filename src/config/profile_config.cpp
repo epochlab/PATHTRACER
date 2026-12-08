@@ -57,11 +57,9 @@ std::optional<pathtracer::scene::Lens> parseLens(const nlohmann::json& lens, con
         parsed.projection = pathtracer::scene::LensProjection::FisheyePolynomial;
     } else if (projection == "omnidirectional") {
         parsed.projection = pathtracer::scene::LensProjection::Omnidirectional;
-    } else if (projection == "healpix") {
-        parsed.projection = pathtracer::scene::LensProjection::Healpix;
     } else {
         std::cerr << "loadProfileConfig: " << path << " has lens.projection " << projection
-                  << ", expected rectilinear, fisheyePolynomial, omnidirectional or healpix\n";
+                  << ", expected rectilinear, fisheyePolynomial or omnidirectional\n";
         return std::nullopt;
     }
     const nlohmann::json& coefficients = lens.at("radialCoefficients");
@@ -74,13 +72,6 @@ std::optional<pathtracer::scene::Lens> parseLens(const nlohmann::json& lens, con
         parsed.radialCoefficients[i] = toFloat(coefficients[i]);
     }
     parsed.maxFieldOfViewDegrees = toFloat(lens.at("maxFieldOfViewDegrees"));
-    // Integer-typed first, as the bit depths are: get<int>() would truncate 4.5 to 4.
-    const nlohmann::json& order = lens.at("healpixOrder");
-    if (!order.is_number_integer()) {
-        std::cerr << "loadProfileConfig: " << path << " has lens.healpixOrder " << order.dump() << ", expected an integer\n";
-        return std::nullopt;
-    }
-    parsed.healpixOrder = order.get<int>();
     return parsed;
 }
 
@@ -196,8 +187,8 @@ bool servedDefaultAov(int defaultAov, const DenoiserConfig& denoiser, const Came
         std::cerr << "loadProfileConfig: " << path << ": defaultAOV is denoised, but the denoiser is disabled\n";
         return false;
     }
-    if (!pathtracer::debug::aovSupportsCamera(static_cast<pathtracer::debug::AovId>(defaultAov), camera.lens.projection, camera.pixelLattice)) {
-        std::cerr << "loadProfileConfig: " << path << ": defaultAOV's network is trained on planar square images, not the camera's\n";
+    if (!pathtracer::debug::aovSupportsLattice(static_cast<pathtracer::debug::AovId>(defaultAov), camera.pixelLattice)) {
+        std::cerr << "loadProfileConfig: " << path << ": defaultAOV's network is trained on square images, not the camera's pixelLattice\n";
         return false;
     }
     return true;
