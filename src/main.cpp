@@ -224,6 +224,8 @@ struct AppResources {
     pathtracer::debug::FrameStats frameStats{};
     pathtracer::debug::PassRate passRate{};  // the HUD's FPS, fed every finished pass by renderFrame
     pathtracer::debug::GpuTimer postTimer{};
+    // Read once per frame: every millisecondsElapsed() call flips the timer's ping-pong slot.
+    float presentGpuMs = 0.0F;
     pathtracer::debug::Histogram histogram{};
     // Zeroed at the top of every frame -- see FrameStageTimes.
     pathtracer::debug::FrameStageTimes stages{};
@@ -1009,7 +1011,7 @@ void updateHud(AppResources& app, const pathtracer::platform::Window& window,
         app.gpuInfo,
         app.refreshHz,
         app.frameStats,
-        app.postTimer.millisecondsElapsed(),
+        app.presentGpuMs,
         app.ramBytes,
         pathtracer::debug::gpuAllocatedBytes(),
         app.systemAvailableBytes,
@@ -1090,7 +1092,7 @@ void captureBenchFrame(pathtracer::platform::Window& window, AppResources& app, 
     }
     bench.frames.push_back(app.stages);
     bench.frameMs.push_back(frameMs);
-    bench.presentGpuMs.push_back(app.postTimer.millisecondsElapsed());
+    bench.presentGpuMs.push_back(app.presentGpuMs);
     bench.refreshHz.push_back(static_cast<float>(app.refreshHz));
     bench.framebuffer = window.framebufferSize();
     // Only uploads the displayed AOV's producer issued: a superseded request can still publish; a G-buffer upload is never the driver's.
@@ -1333,7 +1335,7 @@ void updateMonitor(AppResources& app, const std::vector<pathtracer::debug::PassR
     {
         const pathtracer::debug::ScopedCpuTimer monitorTimer(app.stages.monitorMs);
         actions = app.monitor->draw({app.frameProfile, app.samplesPerPixel, app.monitorSampling, app.monitorSamplesPerSecond, app.stages,
-                                     app.frameStats, frameMs, app.postTimer.millisecondsElapsed(), app.refreshHz, app.vsync, app.ramBytes,
+                                     app.frameStats, frameMs, app.presentGpuMs, app.refreshHz, app.vsync, app.ramBytes,
                                      pathtracer::debug::gpuAllocatedBytes(), app.bvhBytes, app.systemAvailableBytes, app.systemTotalBytes});
     }
     // Stop keeps the figures on screen; Start begins a fresh frame, since the passes run while stopped were never sampled.
@@ -1388,6 +1390,7 @@ void renderFrame(pathtracer::platform::Window& window, pathtracer::platform::Dis
         presentFrame(app, pathTraceSnapshot, viewportWidth, viewportHeight, imageRect);
     }
     app.postTimer.end();
+    app.presentGpuMs = app.postTimer.millisecondsElapsed();
 
     // Captured after the composited image lands in the default framebuffer, before the HUD draws on top of it.
     sampleDisplayedFrame(app, pathTraceSnapshot, imageRect);
