@@ -21,7 +21,6 @@
 #include <GLFW/glfw3.h>
 
 #include <glm/glm.hpp>
-#include <glm/gtc/constants.hpp>
 
 #include "pathtracer/config/profile_config.h"
 #include "pathtracer/config/scene_config.h"
@@ -46,7 +45,6 @@
 #include "pathtracer/gfx/ocio_cpu_transform.h"
 #include "pathtracer/gfx/ocio_display_transform.h"
 #include "pathtracer/gfx/post_process_pass.h"
-#include "pathtracer/gfx/shader_program.h"
 #include "pathtracer/gfx/texture.h"
 #include "pathtracer/gfx/viewport.h"
 #include "pathtracer/platform/display_link.h"
@@ -56,7 +54,6 @@
 #include "pathtracer/scene/debug_camera_controller.h"
 #include "pathtracer/scene/embree_accel.h"
 #include "pathtracer/scene/environment_map.h"
-#include "pathtracer/scene/false_color.h"
 #include "pathtracer/scene/gltf_loader.h"
 #include "pathtracer/scene/light.h"
 #include "pathtracer/scene/material_binding.h"
@@ -248,7 +245,6 @@ struct AppResources {
     int filmBackPresetIndex;
     int channelView = 0;
     pathtracer::gfx::OcioDisplayTransform::Lut userLut;
-    pathtracer::debug::FramingOverlayState framingState{};
     // "Show/Hide Background" HDRI-section checkbox, starting at the shared default; visible only in the Beauty AOV, see presentFrame.
     bool showSky = pathtracer::scene::kDefaultShowSky;
     // Whether the environment is in LightSet at all, unlike showSky. Off is what makes the classic Goral 1984 Cornell reachable.
@@ -738,9 +734,10 @@ std::optional<std::pair<int, int>> cursorInImageRect(const pathtracer::platform:
 pathtracer::debug::PixelProbeSample samplePixelProbe(
     const pathtracer::platform::Window& window,
     const std::shared_ptr<const pathtracer::scene::PathTraceResult>& pathTraceSnapshot, AppResources& app,
-    pathtracer::debug::AovId aovId, pathtracer::gfx::ViewportRect imageRect, float& probeMs) {
+    pathtracer::gfx::ViewportRect imageRect) {
     // Timed here so updateHud stays one screen. A filter AOV hits the cache presentFrame filled, so this stays a single texel fetch.
-    const pathtracer::debug::ScopedCpuTimer probeTimer(probeMs);
+    const pathtracer::debug::ScopedCpuTimer probeTimer(app.stages.probeMs);
+    const auto aovId = static_cast<pathtracer::debug::AovId>(app.aov);
     const std::optional<std::pair<int, int>> cursor = cursorInImageRect(window, imageRect);
     if (!cursor.has_value()) {
         return {};
@@ -975,16 +972,18 @@ void applyCameraEdits(AppResources& app, const CameraEdits& edits) {
 // The Frame section's accumulation readout; offline counts the accumulation in flight, progressive the one on screen.
 pathtracer::debug::PathTracedStatus pathTracedStatusOf(const AppResources& app,
                                                        const std::shared_ptr<const pathtracer::scene::PathTraceResult>& pathTraceSnapshot) {
-    const pathtracer::debug::PassRecord lastPass = app.pathTraceDriver->lastPassRecord();
     // Offline always shows a finished image, so its counters follow the accumulation in flight, whose latest pass is lastPass.
     const bool offline = app.renderMode == pathtracer::debug::RenderMode::Offline;
     bool hasResult = offline;  // before its first pass the accumulation in flight reads 0, not "no render yet"
     int samples = 0;
     double samplingFraction = 1.0;
-    if (offline && lastPass.generation == app.traceGeneration) {
-        samples = lastPass.passIndex;
-        samplingFraction = static_cast<double>(lastPass.activeTexels) / (static_cast<double>(lastPass.width) * lastPass.height);
-    } else if (!offline && pathTraceSnapshot != nullptr) {
+    if (offline) {
+        const pathtracer::debug::PassRecord lastPass = app.pathTraceDriver->lastPassRecord();
+        if (lastPass.generation == app.traceGeneration) {
+            samples = lastPass.passIndex;
+            samplingFraction = static_cast<double>(lastPass.activeTexels) / (static_cast<double>(lastPass.width) * lastPass.height);
+        }
+    } else if (pathTraceSnapshot != nullptr) {
         hasResult = true;
         samples = pathTraceSnapshot->samples;
         samplingFraction =
@@ -1033,8 +1032,7 @@ void updateHud(AppResources& app, const pathtracer::platform::Window& window,
     // Only the HUD reads it, so with the HUD hidden or the probe off the fetch is skipped rather than computed and thrown away.
     const pathtracer::debug::PixelProbeSample pixelProbe =
         app.showHud && app.pixelProbeReadout != pathtracer::debug::PixelProbeReadout::None
-            ? samplePixelProbe(window, pathTraceSnapshot, app, static_cast<pathtracer::debug::AovId>(app.aov), imageRect,
-                               app.stages.probeMs)
+            ? samplePixelProbe(window, pathTraceSnapshot, app, imageRect)
             : pathtracer::debug::PixelProbeSample{};
     const pathtracer::debug::ScopedCpuTimer hudTimer(app.stages.hudMs);
     if (app.showHud) {
@@ -1042,7 +1040,7 @@ void updateHud(AppResources& app, const pathtracer::platform::Window& window,
                      edits.filmBackPresetIndex, app.filmBackPresetNames, edits.lensProjection, edits.pixelLattice,
                      edits.acceptanceAngleDegrees, app.showSky,
                      app.envLightEnabled, app.envRotationDegrees, app.envExposureStops, app.aberrationStrength,
-                     app.bloomStrength, app.framingState, pixelProbe);
+                     app.bloomStrength, pixelProbe);
     }
     applyCameraEdits(app, edits);
     app.renderMode = static_cast<pathtracer::debug::RenderMode>(renderMode);

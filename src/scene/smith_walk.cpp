@@ -6,8 +6,6 @@
 #include <numbers>
 
 #include "microfacet.h"
-#include "pathtracer/scene/fresnel_dielectric.h"
-#include "shading_math.h"
 
 namespace pathtracer::scene {
 

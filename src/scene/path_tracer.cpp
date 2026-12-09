@@ -17,7 +17,6 @@
 #include "pathtracer/debug/aov_routing.h"
 #include "pathtracer/debug/profiler.h"
 #include "pathtracer/scene/bsdf.h"
-#include "pathtracer/scene/cie.h"
 #include "pathtracer/scene/gbuffer_shading.h"
 #include "pathtracer/scene/sampler.h"
 #include "pathtracer/scene/shading_scene.h"
@@ -861,10 +860,7 @@ TraceResult tracePath(const Ray& primaryRay, const glm::mat2x3& dirFootprint, fl
         const float hitWidth = coneWidth + (coneSpread * hit->t);
         const pathtracer::gfx::TextureFootprint footprint =
             bounce == 0 ? primaryHitFootprint(triangle, ray, hit->t, dirFootprint) : coneHitFootprint(triangle, ray, hitWidth);
-        // True flat plane normal, for light-leak rejection and ray-origin offsets: both need geometry, not the shading normal.
-        const glm::vec3 geoNormal = geometricNormalOf(triangle);
         ShadingVertex shading = interpolateShading(triangle, hit->u, hit->v);
-        shading.normal = viewAdaptedNormal(shading.normal, geoNormal, -ray.dir);
 
         // OpenPBR's presence, mix(ambient, surface, alpha) (spec eq. 23): absent, the same ray continues, no bounce and no vertex.
         if (scene.mayPassThrough[instance]) {
@@ -875,6 +871,9 @@ TraceResult tracePath(const Ray& primaryRay, const glm::mat2x3& dirFootprint, fl
                 continue;
             }
         }
+        // True flat plane normal, for light-leak rejection and ray-origin offsets: both need geometry, not the shading normal.
+        const glm::vec3 geoNormal = geometricNormalOf(triangle);
+        shading.normal = viewAdaptedNormal(shading.normal, geoNormal, -ray.dir);
 
         // Surface emission, absent from LightSet, so the hit takes MIS weight 1. Before the depth cap, as an emitter hit.
         const SampledSpectrum emitted =
@@ -1205,7 +1204,7 @@ TraceResult tracePath(const Ray& primaryRay, const glm::mat2x3& dirFootprint, fl
         // Manifold NEE: light through a chain of casters, this vertex's every lobe evaluated toward it; casters themselves have no lobe to.
         const bool walks = !casters.empty() && casters.isCaster[instance] == 0 && bounce < settings.maxBounces;
         const std::optional<MediumEntry> crossing =
-            bulk ? std::optional(MediumEntry{triangle.instanceIndex, interior.value_or(HomogeneousMedium{}), bulkIndexOf(inputs)}) : std::nullopt;
+            bulk && walks ? std::optional(MediumEntry{triangle.instanceIndex, interior.value_or(HomogeneousMedium{}), bulkIndexOf(inputs)}) : std::nullopt;
         const ManifoldStart surfaceStart{shading.position, &triangle, hit->u, hit->v, geoNormal, woAbove, crossing};
         const float firing = walks ? walkOdds() : 0.0F;
         if (walks && walkFires(firing)) {

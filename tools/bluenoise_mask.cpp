@@ -11,7 +11,6 @@
 #include <numeric>
 #include <random>
 #include <string>
-#include <vector>
 
 #include "pathtracer/gfx/hdr_image.h"
 
@@ -161,7 +160,7 @@ std::array<std::uint16_t, kPixels> rankPattern(const std::array<std::uint8_t, kP
     for (int i = 0; i < kPixels; ++i) {
         complement[static_cast<std::size_t>(i)] = field.marked()[static_cast<std::size_t>(i)] ^ 1U;
     }
-    int ones = kPixels - std::accumulate(complement.begin(), complement.end(), 0);
+    int ones = field.markedCount();
     field.reset(complement);
     while (field.markedCount() > 0) {
         const int i = field.tightestCluster();

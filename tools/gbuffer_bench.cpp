@@ -22,7 +22,6 @@
 #include "pathtracer/scene/embree_accel.h"
 #include "pathtracer/scene/gbuffer.h"
 #include "pathtracer/scene/gltf_loader.h"
-#include "pathtracer/scene/path_tracer.h"
 #include "pathtracer/scene/shading_scene.h"
 #include "pathtracer/scene/thread_pool.h"
 #include "fixtures.h"

@@ -14,7 +14,6 @@
 #include <limits>
 #include <numeric>
 #include <thread>
-#include <utility>
 #include <vector>
 
 #include "shading_math.h"
@@ -566,8 +565,6 @@ void PathTraceDriver::publishPassRecord(std::uint64_t generation, int passIndex,
                                                .publishMs = publishMs,
                                                .passMs = passMs,
                                                .rays = passStats_.rays(),
-                                               .chunksCompleted = passStats_.chunksCompleted(),
-                                               .chunksCancelled = passStats_.chunksCancelled(),
                                                .coreUse = passStats_.coreUse(),
                                                .activeTexels = activeTexels_.size(),
                                                .cancelled = cancelled,

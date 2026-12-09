@@ -428,9 +428,8 @@ ChainLight evaluate(Walker& walker, const std::vector<Vertex>& chain, const Endp
     return result;
 }
 
-// Kay and Kajiya's slabs: whether the segment from origin along dir to reach crosses box.
-bool crosses(const AabbBounds& box, const glm::vec3& origin, const glm::vec3& dir, float reach) {
-    const glm::vec3 inverse = 1.0F / dir;
+// Kay and Kajiya's slabs: whether the segment from origin along 1 / inverse to reach crosses box.
+bool crosses(const AabbBounds& box, const glm::vec3& origin, const glm::vec3& inverse, float reach) {
     const glm::vec3 t0 = (box.min - origin) * inverse;
     const glm::vec3 t1 = (box.max - origin) * inverse;
     const glm::vec3 near = glm::min(t0, t1);
@@ -496,10 +495,11 @@ bool throughCaster(const ManifoldContext& context, const ManifoldStart& start, c
     }
     const glm::vec3 dir = toward / length;
     const glm::vec3 origin = startOrigin(start, dir);
+    const glm::vec3 inverse = 1.0F / dir;
     const float reach = light.lightIndex >= 0 ? glm::length(light.point - origin) * (1.0F - kShadowDistanceEpsilon) : std::numeric_limits<float>::max();
     // The boxes are exact bounds, so a segment clear of them all meets no caster and needs no ray.
     if (std::none_of(context.casters.bounds.begin(), context.casters.bounds.end(),
-                     [&](const AabbBounds& box) { return crosses(box, origin, dir, reach); })) {
+                     [&](const AabbBounds& box) { return crosses(box, origin, inverse, reach); })) {
         return false;
     }
     ++rays.shadow;

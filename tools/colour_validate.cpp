@@ -20,6 +20,7 @@
 
 #include "check.h"
 #include "conductor_reference.h"
+#include "fixtures.h"
 #include "pathtracer/config/scene_config.h"
 #include "pathtracer/config/spectral_data.h"
 #include "pathtracer/gfx/ocio_display_transform.h"
@@ -257,15 +258,10 @@ glm::dvec3 interpolantXyz(const cie::Spectrum& power) {
 
 // The sensor over 2^16 stratified heroes reads a unit-luminance light (CIE summation) at xyzToScene of its interpolant's XYZ.
 void expectSensorReads(tools::check::Context& ctx, const char* name, const cie::Spectrum& power) {
-    constexpr int kStrata = 1 << 16;
     const glm::dvec3 expected = cie::xyzToScene() * (interpolantXyz(power) / spectrumXyz(power).y);
     const pathtracer::scene::EmissionSpectrum light(power);
-    glm::dvec3 projected(0.0);
-    for (int k = 0; k < kStrata; ++k) {
-        const pathtracer::scene::SampledWavelengths lambda = pathtracer::scene::sampleWavelengths((static_cast<float>(k) + 0.5F) / kStrata);
-        projected += glm::dvec3(pathtracer::scene::toScene(light(lambda), lambda).vec3());
-    }
-    projected /= kStrata;
+    const glm::dvec3 projected =
+        tools::fixtures::expectedSceneRgb([&](const pathtracer::scene::SampledWavelengths& lambda) { return light(lambda); }, false);
     char detail[192];
     std::snprintf(detail, sizeof(detail), "%s reads (%.5f, %.5f, %.5f), its tristimulus colour is (%.5f, %.5f, %.5f)", name, projected.x,
                   projected.y, projected.z, expected.x, expected.y, expected.z);

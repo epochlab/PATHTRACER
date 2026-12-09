@@ -4,9 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
-#include <iostream>
 #include <limits>
 #include <memory>
 #include <numbers>
@@ -203,6 +201,7 @@ PT_CHECK(environment_pdf_tracks_stored_luminance, Fast, Exact) {
 // MIS-combined NEE + BSDF estimator mirroring tracePath: power heuristic, and with no geometry both strategies reach the environment.
 float misCombinedLo(const OpenPbrInputs<Constant>& params, const glm::vec3& wo, const EnvironmentMap& env,
                      int sampleCount, std::uint32_t seed) {
+    const pathtracer::scene::BsdfClosure closure = tools::fixtures::closureOf(params, wo);
     SampledSpectrum accum(0.0F);
     for (int i = 0; i < sampleCount; ++i) {
         Sampler sampler(0, 0, i, sampleCount, seed);
@@ -211,8 +210,8 @@ float misCombinedLo(const OpenPbrInputs<Constant>& params, const glm::vec3& wo, 
         const EnvironmentMap::EnvSample lightSample =
             env.importanceSampleDirection(sampler.next2D());
         if (lightSample.direction.z > 0.0F) {
-            const SampledSpectrum bsdfValue = tools::fixtures::evaluateBsdf(params, wo, lightSample.direction, sampler);
-            const float bsdfPdf = tools::fixtures::pdfBsdf(params, wo, lightSample.direction);
+            const SampledSpectrum bsdfValue = pathtracer::scene::evaluateBsdfSplit(closure, lightSample.direction, sampler).total();
+            const float bsdfPdf = pathtracer::scene::pdfBsdf(closure, lightSample.direction);
             if (bsdfPdf > 0.0F && pathtracer::scene::maxChannel(bsdfValue) > 0.0F) {
                 const float lightPdf2 = lightSample.pdf * lightSample.pdf;
                 const float bsdfPdf2 = bsdfPdf * bsdfPdf;
@@ -222,9 +221,9 @@ float misCombinedLo(const OpenPbrInputs<Constant>& params, const glm::vec3& wo, 
         }
 
         // BSDF-sampled.
-        const std::optional<pathtracer::scene::BsdfSample> sample = tools::fixtures::sampleBsdf(params, wo, sampler);
+        const std::optional<pathtracer::scene::BsdfSample> sample = pathtracer::scene::sampleBsdf(closure, sampler, sampler);
         if (sample.has_value() && sample->type != LobeType::Transmission) {
-            const float bsdfPdf = tools::fixtures::pdfBsdf(params, wo, sample->wiLocal);
+            const float bsdfPdf = pathtracer::scene::pdfBsdf(closure, sample->wiLocal);
             const float lightPdf = env.pdf(sample->wiLocal);
             const float bsdfPdf2 = bsdfPdf * bsdfPdf;
             const float lightPdf2 = lightPdf * lightPdf;
@@ -672,8 +671,8 @@ PT_CHECK(disk_light_samples_land_on_the_disk, Fast, Exact) {
 
 // A smooth, asymmetric test function of direction: uniform sampling's mean of it must equal its solid-angle average.
 double probe(const glm::dvec3& dir) {
-    const glm::dvec3 e1 = glm::normalize(glm::dvec3(0.3, -0.5, 0.81));
-    const glm::dvec3 e2 = glm::normalize(glm::dvec3(0.7, 0.2, -0.68));
+    static const glm::dvec3 e1 = glm::normalize(glm::dvec3(0.3, -0.5, 0.81));
+    static const glm::dvec3 e2 = glm::normalize(glm::dvec3(0.7, 0.2, -0.68));
     const double along = glm::dot(dir, e2);
     return glm::dot(dir, e1) + (along * along);
 }
@@ -786,8 +785,9 @@ PT_CHECK(area_light_sample_and_hit_pdfs_agree, Fast, Exact) {
         const LightSet set(nullptr, glm::vec3(0.0F), 1.0F, lights);
         for (const glm::vec3& p : points) {
             int disagreements = 0;
+            const auto seed = static_cast<std::uint32_t>(ctx.subSeed(label));
             for (int i = 0; i < kDraws; ++i) {
-                Sampler sampler(0, 0, i, kDraws, static_cast<std::uint32_t>(ctx.subSeed(label)));
+                Sampler sampler(0, 0, i, kDraws, seed);
                 const std::optional<LightSample> drawn = set.sample(p, sampler, pinnedWavelengths());
                 if (!drawn) {
                     continue;
@@ -814,12 +814,13 @@ PT_CHECK(area_light_sample_and_hit_pdfs_agree, Fast, Exact) {
 float referenceLoArea(const OpenPbrInputs<Constant>& params, const glm::vec3& wo, const AreaLight& light, const glm::vec3& p,
                       int sampleCount, std::mt19937& rng) {
     constexpr float kUniformPdf = 1.0F / (2.0F * kPi);
+    const pathtracer::scene::BsdfClosure closure = tools::fixtures::closureOf(params, wo);
     SampledSpectrum accum(0.0F);
     for (int i = 0; i < sampleCount; ++i) {
         const glm::vec3 wi = sampleUniformHemisphere(rng);
         if (const std::optional<LightHit> hit = hitLight(light, p, wi)) {
             Sampler walk(0, 0, 0, 1, rng());
-            accum += tools::fixtures::evaluateBsdf(params, wo, wi, walk) * emittedAlong(light, wi, hit->normal) / kUniformPdf;
+            accum += pathtracer::scene::evaluateBsdfSplit(closure, wi, walk).total() * emittedAlong(light, wi, hit->normal) / kUniformPdf;
         }
     }
     return pathtracer::scene::maxChannel(accum) / static_cast<float>(sampleCount);
@@ -830,6 +831,7 @@ float misCombinedLoArea(const OpenPbrInputs<Constant>& params, const glm::vec3& 
                         int sampleCount, std::uint32_t seed) {
     const std::vector<AreaLight> lights{light};
     const LightSet set(nullptr, glm::vec3(0.0F), 1.0F, lights);
+    const pathtracer::scene::BsdfClosure closure = tools::fixtures::closureOf(params, wo);
     SampledSpectrum accum(0.0F);
     for (int i = 0; i < sampleCount; ++i) {
         Sampler sampler(0, 0, i, sampleCount, seed);
@@ -837,8 +839,8 @@ float misCombinedLoArea(const OpenPbrInputs<Constant>& params, const glm::vec3& 
         // NEE.
         const std::optional<LightSample> lightSample = set.sample(p, sampler, pinnedWavelengths());
         if (lightSample.has_value() && lightSample->direction.z > 0.0F) {
-            const SampledSpectrum bsdfValue = tools::fixtures::evaluateBsdf(params, wo, lightSample->direction, sampler);
-            const float bsdfPdf = tools::fixtures::pdfBsdf(params, wo, lightSample->direction);
+            const SampledSpectrum bsdfValue = pathtracer::scene::evaluateBsdfSplit(closure, lightSample->direction, sampler).total();
+            const float bsdfPdf = pathtracer::scene::pdfBsdf(closure, lightSample->direction);
             if (bsdfPdf > 0.0F && pathtracer::scene::maxChannel(bsdfValue) > 0.0F) {
                 const float lightPdf2 = lightSample->pdf * lightSample->pdf;
                 const float misWeight = lightPdf2 / (lightPdf2 + (bsdfPdf * bsdfPdf));
@@ -847,10 +849,10 @@ float misCombinedLoArea(const OpenPbrInputs<Constant>& params, const glm::vec3& 
         }
 
         // BSDF-sampled.
-        const std::optional<pathtracer::scene::BsdfSample> sample = tools::fixtures::sampleBsdf(params, wo, sampler);
+        const std::optional<pathtracer::scene::BsdfSample> sample = pathtracer::scene::sampleBsdf(closure, sampler, sampler);
         if (sample.has_value() && sample->type != LobeType::Transmission) {
             if (const std::optional<LightHit> hit = hitLight(light, p, sample->wiLocal)) {
-                const float bsdfPdf = tools::fixtures::pdfBsdf(params, wo, sample->wiLocal);
+                const float bsdfPdf = pathtracer::scene::pdfBsdf(closure, sample->wiLocal);
                 const float lightPdf = set.pdfArea(0, p, hit->point, hit->normal);
                 const float bsdfPdf2 = bsdfPdf * bsdfPdf;
                 const float misWeight = bsdfPdf2 / (bsdfPdf2 + (lightPdf * lightPdf));

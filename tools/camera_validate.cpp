@@ -13,7 +13,6 @@
 #include <vector>
 
 #include <glm/glm.hpp>
-#include <glm/gtc/matrix_transform.hpp>
 
 #include "check.h"
 #include "stats.h"
@@ -218,10 +217,11 @@ PT_CHECK(kannala_brandt_inverse_round_trips, Fast, Exact) {
             const float theta = thetaMax * (static_cast<float>(i) / static_cast<float>(kSamples));
             const float radius = kannalaBrandtRadius(k, theta);
             const float recovered = kannalaBrandtTheta(k, radius, thetaMax);
-            if (std::abs(recovered - theta) > thetaTolerance(k, theta, thetaMax)) {
+            const float tolerance = thetaTolerance(k, theta, thetaMax);
+            if (std::abs(recovered - theta) > tolerance) {
                 ++mismatches;
             }
-            if (std::abs(recovered - bisectTheta(k, radius, thetaMax)) > thetaTolerance(k, theta, thetaMax)) {
+            if (std::abs(recovered - bisectTheta(k, radius, thetaMax)) > tolerance) {
                 ++mismatches;
             }
         }
@@ -322,8 +322,9 @@ PT_CHECK(fisheye_image_circle_bounds_the_frame, Fast, Exact) {
     const float thetaMax = 0.5F * glm::radians(kFovDegrees);
     const float cornerMm = std::hypot(kAspect * 0.5F * kFullFrame.heightMm, 0.5F * kFullFrame.heightMm);
     // r_max = f*theta_d(thetaMax) scales with focal length, so a long focal length puts the circle outside the gate and a short one inside.
-    const float circleFocalMm = (0.5F * cornerMm) / kannalaBrandtRadius(lens.radialCoefficients, thetaMax);
-    const float fullFrameFocalMm = (2.0F * cornerMm) / kannalaBrandtRadius(lens.radialCoefficients, thetaMax);
+    const float edgeRadius = kannalaBrandtRadius(lens.radialCoefficients, thetaMax);
+    const float circleFocalMm = (0.5F * cornerMm) / edgeRadius;
+    const float fullFrameFocalMm = (2.0F * cornerMm) / edgeRadius;
 
     const Camera circular = makeCamera(circleFocalMm, lens);
     const Camera::ViewBasis circularBasis = circular.viewBasis(kAspect);
@@ -1242,13 +1243,13 @@ PT_CHECK(acceptance_lobe_matches_the_von_mises_fisher_cdf, Slow, Statistical) {
     std::mt19937 rng(static_cast<std::uint32_t>(ctx.subSeed("acceptance-lobe")));
     std::uniform_real_distribution<float> unit(0.0F, 1.0F);
     const double alpha = tools::stats::sidak(ctx.alpha(), 2);
+    // An oblique axis, so the lobe's own frame is exercised away from the identity it has about +z.
+    const glm::vec3 axis = glm::normalize(glm::vec3(0.3F, -0.5F, 0.81F));
+    const glm::vec3 tangent = glm::normalize(glm::cross(axis, glm::vec3(1.0F, 0.0F, 0.0F)));
+    const glm::vec3 bitangent = glm::cross(axis, tangent);
     for (const float degrees : anglesDegrees) {
         const float kappa = pathtracer::scene::acceptanceConcentration(degrees);
         const double mass = -std::expm1(-2.0 * static_cast<double>(kappa));
-        // An oblique axis, so the lobe's own frame is exercised away from the identity it has about +z.
-        const glm::vec3 axis = glm::normalize(glm::vec3(0.3F, -0.5F, 0.81F));
-        const glm::vec3 tangent = glm::normalize(glm::cross(axis, glm::vec3(1.0F, 0.0F, 0.0F)));
-        const glm::vec3 bitangent = glm::cross(axis, tangent);
         std::array<long long, kBins> polar{};
         std::array<long long, kBins> azimuth{};
         double worstPdf = 0.0;

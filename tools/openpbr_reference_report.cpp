@@ -353,11 +353,12 @@ void reportAlbedoSweep() {
                 std::mt19937_64 rng(0x9E3779B97F4A7C15ULL + static_cast<std::uint64_t>(batch));
                 const auto uniform = [&] { return std::min(static_cast<float>(std::uniform_real_distribution<double>(0.0, 1.0)(rng)), 0x1.fffffep-1F); };
                 const OpenPBR_PreparedBsdf prepared = openpbr_prepare(reference, vec3(1.0F), OpenPBR_BaseRgbWavelengths_nm, OpenPBR_VacuumIor, wo);
+                const scene::BsdfClosure closure = tools::fixtures::closureOf(m.inputs, wo);
+                // Entering from the ambient the radiance compression is (1/specular_ior)^2; a thin wall returns to the ambient.
+                const float compression = m.inputs.geometryThinWalled ? 1.0F : m.inputs.specularIor * m.inputs.specularIor;
                 for (int s = 0; s < per; ++s) {
                     scene::Sampler sampler(0, 0, (batch * per) + s, kSamples, 0x5EEDU);
-                    if (const std::optional<scene::BsdfSample> sample = scene::sampleBsdf(tools::fixtures::closureOf(m.inputs, wo), sampler, sampler)) {
-                        // Entering from the ambient the radiance compression is (1/specular_ior)^2; a thin wall returns to the ambient.
-                        const float compression = m.inputs.geometryThinWalled ? 1.0F : m.inputs.specularIor * m.inputs.specularIor;
+                    if (const std::optional<scene::BsdfSample> sample = scene::sampleBsdf(closure, sampler, sampler)) {
                         const scene::SampledSpectrum energy = sample->throughputWeight + (sample->transmitWeight * (compression - 1.0F));
                         sumOurs += scene::channelMean(energy);
                     }

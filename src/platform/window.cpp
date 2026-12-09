@@ -47,30 +47,6 @@ Window::~Window() {
     }
 }
 
-Window::Window(Window&& other) noexcept
-    : window_(std::exchange(other.window_, nullptr)),
-      keyCallback_(std::move(other.keyCallback_)),
-      mouseButtonCallback_(std::move(other.mouseButtonCallback_)) {
-    if (window_ != nullptr) {
-        glfwSetWindowUserPointer(window_, this);
-    }
-}
-
-Window& Window::operator=(Window&& other) noexcept {
-    if (this != &other) {
-        if (window_ != nullptr) {
-            glfwDestroyWindow(window_);
-        }
-        window_ = std::exchange(other.window_, nullptr);
-        keyCallback_ = std::move(other.keyCallback_);
-        mouseButtonCallback_ = std::move(other.mouseButtonCallback_);
-        if (window_ != nullptr) {
-            glfwSetWindowUserPointer(window_, this);
-        }
-    }
-    return *this;
-}
-
 bool Window::shouldClose() const {
     return glfwWindowShouldClose(window_) != 0;
 }

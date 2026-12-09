@@ -6,7 +6,6 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <cstdio>
 #include <optional>
 #include <span>
 #include <string>
@@ -120,7 +119,7 @@ PT_CHECK(motion_vector_range_caps_a_lone_outlier, Fast, Exact) {
                   "a constant-magnitude field gained " + std::to_string(flat) + ", not the unit-range offset");
 
     wave[0] = 1024.0F;
-    const float outlier = motionGain(wave);
+    const float outlier = motionGain(std::move(wave));
     PT_EXPECT(ctx, outlier > pathtracer::debug::kBipolarDisplayOffset / 1024.0F,
                   "a lone outlier still set the range to its own peak, gaining " + std::to_string(outlier));
     // One sample of 1024 among 4096 unit samples lifts the RMS to sqrt(1 + 1024^2/4096) = 16.03, and sqrt(2 ln 4096) = 4.08 scales it.
@@ -146,7 +145,7 @@ PT_CHECK(motion_vector_display_maps_the_range_to_the_unit_interval, Fast, Exact)
         for (int i = 0; i < kPixels; ++i) {
             wave[static_cast<std::size_t>(i)] = (i % 2) == 0 ? amplitude : -amplitude;
         }
-        const pathtracer::debug::BipolarDisplay display = pathtracer::debug::aovDisplay(AovId::MotionVector, frame(2, wave), {}).affine;
+        const pathtracer::debug::BipolarDisplay display = pathtracer::debug::aovDisplay(AovId::MotionVector, frame(2, std::move(wave)), {}).affine;
         const float low = (-amplitude * display.gain[0]) + display.offset[0];
         const float high = (amplitude * display.gain[0]) + display.offset[0];
         // A zero amplitude is the one degenerate case: there is nothing to map, and both ends must land on mid-grey rather than diverge.

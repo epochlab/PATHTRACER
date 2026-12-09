@@ -1,9 +1,5 @@
 #include "pathtracer/debug/hud_overlay.h"
 
-// GLEW before GLFW: see gl_debug.cpp for why.
-#include <GL/glew.h>
-#include <GLFW/glfw3.h>
-
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -36,16 +32,12 @@ constexpr float kHistogramHeight = 72.0F;
 void drawHistogramCurve(ImDrawList* drawList, ImVec2 origin, float histogramWidth,
                          const HistogramCurve& vals, ImU32 fillColor, ImU32 lineColor) {
     const float binWidth = histogramWidth / 256.0F;
-    std::array<ImVec2, 256> edge{};
-    for (int bin = 0; bin < 256; ++bin) {
-        edge[static_cast<std::size_t>(bin)] = ImVec2(
-            origin.x + ((static_cast<float>(bin) + 0.5F) * binWidth),
-            origin.y + (kHistogramHeight * (1.0F - vals[static_cast<std::size_t>(bin)])));
-    }
     std::array<ImVec2, 258> poly{};
     poly[0] = ImVec2(origin.x, origin.y + kHistogramHeight);
     for (int bin = 0; bin < 256; ++bin) {
-        poly[static_cast<std::size_t>(bin) + 1] = edge[static_cast<std::size_t>(bin)];
+        poly[static_cast<std::size_t>(bin) + 1] = ImVec2(
+            origin.x + ((static_cast<float>(bin) + 0.5F) * binWidth),
+            origin.y + (kHistogramHeight * (1.0F - vals[static_cast<std::size_t>(bin)])));
     }
     poly[257] = ImVec2(origin.x + histogramWidth, origin.y + kHistogramHeight);
 
@@ -54,7 +46,7 @@ void drawHistogramCurve(ImDrawList* drawList, ImVec2 origin, float histogramWidt
     drawList->Flags &= ~ImDrawListFlags_AntiAliasedFill;
     drawList->AddConcavePolyFilled(poly.data(), 258, fillColor);
     drawList->Flags = savedFlags;
-    drawList->AddPolyline(edge.data(), 256, lineColor, 0, 1.0F);
+    drawList->AddPolyline(poly.data() + 1, 256, lineColor, 0, 1.0F);
 }
 
 // Grayscale AOVs, R==G==B, collapse to one curve on a full-range unsmoothed scale so 0/255 clipping spikes stay where they are.
@@ -115,10 +107,7 @@ void drawHistogramPanel(const HistogramBins& bins, float overRangeFraction, floa
 }
 
 // Centre crosshair framing overlay on the foreground draw list, independent of the panel, so it never contaminates the AOV buffers.
-void drawFramingOverlays(const FramingOverlayState& state, ImVec2 displaySize) {
-    if (!state.crosshair) {
-        return;
-    }
+void drawFramingOverlays(ImVec2 displaySize) {
     ImDrawList* drawList = ImGui::GetForegroundDrawList();
     constexpr ImU32 kGuideColor = IM_COL32(255, 255, 255, 140);
     const float cx = displaySize.x * 0.5F;
@@ -401,8 +390,7 @@ void HudOverlay::draw(const HudFrameData& frame, int& renderMode, int& aov, floa
                        float& shutterSeconds, float& iso, int& filmBackPresetIndex,
                        const std::vector<const char*>& filmBackPresetNames, int& lensProjection, int& pixelLattice,
                        float& acceptanceAngleDegrees, bool& showSky, bool& envLightEnabled, int& envRotationDegrees, float& envExposureStops,
-                       float& aberrationStrength, float& bloomStrength, const FramingOverlayState& framing,
-                       const PixelProbeSample& pixelProbe) const {
+                       float& aberrationStrength, float& bloomStrength, const PixelProbeSample& pixelProbe) const {
     ImGui::SetCurrentContext(context_);
     ImGui::SetNextWindowPos(ImVec2(8, 8), ImGuiCond_Always);
     constexpr ImGuiWindowFlags flags =
@@ -430,7 +418,7 @@ void HudOverlay::draw(const HudFrameData& frame, int& renderMode, int& aov, floa
     ImGui::End();
 
     drawChannelViewCorner(frame.channelView);
-    drawFramingOverlays(framing, ImGui::GetIO().DisplaySize);
+    drawFramingOverlays(ImGui::GetIO().DisplaySize);
     if (frame.pixelProbeReadout != PixelProbeReadout::None) {
         drawPixelProbePanel(pixelProbe, frame.pixelProbeReadout, frame.camera.ev100());
     }

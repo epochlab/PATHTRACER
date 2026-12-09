@@ -382,7 +382,7 @@ ShaderImage shaderBloom(const HdrImage& image, double k, bool wraps) {
                                   pathtracer::gfx::kBloomDownTaps, wraps));
         source = &down.back();
     }
-    ShaderImage up = down.back();
+    ShaderImage up = std::move(down.back());
     for (int octave = octaves - 1; octave >= 0; --octave) {
         ShaderImage next = shaderPass(up, std::max(1, image.width >> octave), std::max(1, image.height >> octave),
                                       pathtracer::gfx::kBloomUpTaps, wraps);
@@ -554,7 +554,7 @@ ShaderImage hexagonalBloomReference(const HdrImage& image, double k, bool wraps)
         down.push_back(hexagonalDownReference(*source, size(octave).x, size(octave).y, wraps));
         source = &down.back();
     }
-    ShaderImage up = down.back();
+    ShaderImage up = std::move(down.back());
     for (int octave = octaves - 1; octave >= 0; --octave) {
         ShaderImage next = hexagonalUpReference(up, size(octave).x, size(octave).y, wraps);
         for (std::size_t i = 0; i < next.rgb.size(); ++i) {
