@@ -129,7 +129,10 @@ struct DielectricSlab {
 
 // OpenPBR's diffuse slab at one wo: EON (Portsmouth, Kutz, Hill 2025) with its clipped-LTC/uniform sampling state.
 struct DiffuseSlab {
-    SampledSpectrum rho;  // base_weight * base_color: in albedo scaling OpenPBR states rho = C, no inversion to an observed albedo
+    // From rho = base_weight * base_color: in albedo scaling OpenPBR states rho = C, no inversion to an observed albedo.
+    SampledSpectrum singleScale;   // (rho / pi) * A_F, the FON single scatter's wi-free factor
+    SampledSpectrum multiScaleWo;  // (rho_ms / pi) * max(eps, 1 - E_FON(mu_o)), the multiple-scattering lobe's wo half
+    float multiNorm;               // 1 - avg E_FON, the lobe's normaliser
     float roughness;     // base_diffuse_roughness
     float uniformMix;    // the uniform hemisphere's share of the one-sample MIS, a function of mu_o and roughness alone
     glm::vec4 ltcM;      // clipped-LTC coefficients (a,b,c,d)

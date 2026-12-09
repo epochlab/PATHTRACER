@@ -14,7 +14,6 @@
 #include "pathtracer/debug/denoiser.h"
 #include "pathtracer/debug/render_stats.h"
 #include "pathtracer/gfx/display_optics.h"
-#include "pathtracer/gfx/scalar_type.h"
 #include "pathtracer/gfx/hdr_image.h"
 #include "pathtracer/scene/camera.h"
 #include "pathtracer/scene/embree_accel.h"

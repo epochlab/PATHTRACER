@@ -2,12 +2,8 @@
 
 #include <array>
 #include <cmath>
-#include <cstdio>
-#include <cstring>
 #include <fstream>
 #include <iostream>
-#include <limits>
-#include <string>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -154,9 +150,9 @@ int main(int argc, char** argv) {
     tools::parallelFor(3 * table::kResolution, tools::hardwareThreads(), [&](int lj) {
         const int l = lj / table::kResolution;
         const int j = lj % table::kResolution;
+        const double y = static_cast<double>(j) / (table::kResolution - 1);
         for (int i = 0; i < table::kResolution; ++i) {
             const double x = static_cast<double>(i) / (table::kResolution - 1);
-            const double y = static_cast<double>(j) / (table::kResolution - 1);
             const auto solve = [&](int k, glm::dvec3& coefficients) {
                 const double z = table::scaleKnot(k);
                 glm::dvec3 rgb(0.0);
@@ -171,11 +167,12 @@ int main(int argc, char** argv) {
                 out[at + 2] = static_cast<float>(nm.z);
             };
             glm::dvec3 upward(0.0);
-            for (int k = start; k < table::kResolution; ++k) {
+            solve(start, upward);
+            glm::dvec3 downward = upward;
+            for (int k = start + 1; k < table::kResolution; ++k) {
                 solve(k, upward);
             }
-            glm::dvec3 downward(0.0);
-            for (int k = start; k >= 0; --k) {
+            for (int k = start - 1; k >= 0; --k) {
                 solve(k, downward);
             }
         }

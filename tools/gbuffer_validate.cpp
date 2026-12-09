@@ -5,7 +5,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -408,13 +407,14 @@ double polylineDistancePx(const std::vector<ProjectedSample>& samples, glm::dvec
 
 // The first-order model's relative error at distance d, d/2 * |dJ/dp| / sigma_min(J), by a one-pixel central difference of J.
 double modelBand(const Camera& camera, const Camera::ViewBasis& basis, int x, int y) {
-    const std::optional<glm::mat2x3> centre = dirPerPixelAt(camera, basis, pixelNdc(camera, x, y));
-    const glm::vec2 stepX = pixelNdc(camera, x + 1, y) - pixelNdc(camera, x, y);
-    const glm::vec2 stepY = pixelNdc(camera, x, y + 1) - pixelNdc(camera, x, y);
-    const std::optional<glm::mat2x3> px = dirPerPixelAt(camera, basis, pixelNdc(camera, x, y) + stepX);
-    const std::optional<glm::mat2x3> mx = dirPerPixelAt(camera, basis, pixelNdc(camera, x, y) - stepX);
-    const std::optional<glm::mat2x3> py = dirPerPixelAt(camera, basis, pixelNdc(camera, x, y) + stepY);
-    const std::optional<glm::mat2x3> my = dirPerPixelAt(camera, basis, pixelNdc(camera, x, y) - stepY);
+    const glm::vec2 ndc = pixelNdc(camera, x, y);
+    const std::optional<glm::mat2x3> centre = dirPerPixelAt(camera, basis, ndc);
+    const glm::vec2 stepX = pixelNdc(camera, x + 1, y) - ndc;
+    const glm::vec2 stepY = pixelNdc(camera, x, y + 1) - ndc;
+    const std::optional<glm::mat2x3> px = dirPerPixelAt(camera, basis, ndc + stepX);
+    const std::optional<glm::mat2x3> mx = dirPerPixelAt(camera, basis, ndc - stepX);
+    const std::optional<glm::mat2x3> py = dirPerPixelAt(camera, basis, ndc + stepY);
+    const std::optional<glm::mat2x3> my = dirPerPixelAt(camera, basis, ndc - stepY);
     if (!centre || !px || !mx || !py || !my) {
         return std::numeric_limits<double>::infinity();
     }

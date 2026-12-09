@@ -18,8 +18,8 @@ public:
 
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
-    Window(Window&& other) noexcept;
-    Window& operator=(Window&& other) noexcept;
+    Window(Window&&) = delete;
+    Window& operator=(Window&&) = delete;
 
     [[nodiscard]] bool shouldClose() const;
     void setShouldClose(bool shouldClose);

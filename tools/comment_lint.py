@@ -96,7 +96,6 @@ def comment_spans(text: str) -> list[tuple[int, int, bool]]:
     start = 0
     state = _CODE
     raw_close = ""
-    line = 0
     only_space = True
     span_owns = False
     i, n = 0, len(text)
@@ -108,7 +107,6 @@ def comment_spans(text: str) -> list[tuple[int, int, bool]]:
                 state = _CODE
             elif state in (_STRING, _CHAR):
                 state = _CODE
-            line += 1
             i += 1
             only_space = True
             continue
@@ -145,9 +143,6 @@ def comment_spans(text: str) -> list[tuple[int, int, bool]]:
             continue
         if state in (_STRING, _CHAR):
             if c == "\\":
-                # A backslash-newline splices the literal on; count it or later comments report one line early.
-                if i + 1 < n and text[i + 1] == "\n":
-                    line += 1
                 i += 2
                 continue
             if (c == '"' and state == _STRING) or (c == "'" and state == _CHAR):
@@ -234,7 +229,8 @@ def scan(text: str, spans: SpansFn = comment_spans) -> tuple[set[int], set[int]]
         first = bisect.bisect_right(starts, begin) - 1
         last = bisect.bisect_right(starts, max(end - 1, begin)) - 1
         # A comment with code after it is an inline annotation, not prose, so it cannot start or extend a block.
-        trailing = text[end : text.find("\n", end) if "\n" in text[end:] else len(text)]
+        newline = text.find("\n", end)
+        trailing = text[end : newline if newline != -1 else len(text)]
         for ln in range(first, last + 1):
             carries.add(ln)
             if span_owns and not trailing.strip():

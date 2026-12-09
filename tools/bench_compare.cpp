@@ -6,7 +6,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -449,14 +448,17 @@ int historyCommand(const Options& options, const std::vector<json>& records) {
     }
     std::printf("bench_compare: %s history, metric %s, config %s (%zu records at other configs excluded)\n",
                 options.tool.c_str(), metric->c_str(), config.dump().c_str(), excluded);
+    std::vector<double> previous;
     for (std::size_t i = 0; i < builds.size(); ++i) {
         const std::vector<const json*>& g = builds[i];
+        std::vector<double> current = logTotals(g, *metric);
         std::printf("%s  %-28s n = %-3zu median %.6g\n", (*g.front()).value("time_utc", std::string()).c_str(),
-                    shortId(*g.front()).c_str(), g.size(), std::exp(median(logTotals(g, *metric))));
+                    shortId(*g.front()).c_str(), g.size(), std::exp(median(current)));
         if (i > 0) {
-            printRatio("    vs previous:", tools::stats::hodgesLehmannShift(logTotals(builds[i - 1], *metric), logTotals(g, *metric), options.alpha),
+            printRatio("    vs previous:", tools::stats::hodgesLehmannShift(previous, current, options.alpha),
                        options.alpha, static_cast<int>(std::min(builds[i - 1].size(), g.size())));
         }
+        previous = std::move(current);
     }
     return EXIT_SUCCESS;
 }

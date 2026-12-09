@@ -13,12 +13,11 @@ constexpr float kVanDeHulstA = 0.139F;
 constexpr float kVanDeHulstB = 1.17F;
 
 // The subsurface medium: mu_t = 1/(radius * scale) per open lane, albedo by van de Hulst; HG at g = 1 is a forward delta, so clear.
-HomogeneousMedium subsurfaceMedium(const OpenPbrInputs<Spectral>& inputs) {
+HomogeneousMedium subsurfaceMedium(const OpenPbrInputs<Spectral>& inputs, const SampledSpectrum& open) {
     const float g = inputs.subsurfaceScatterAnisotropy;
     if (g == 1.0F) {
         return {};
     }
-    const SampledSpectrum open = subsurfaceGate(inputs);
     // A gated lane takes the glossy-diffuse lobe and never enters, so its coefficients stay 0.
     const SampledSpectrum extinction = select(open, 1.0F / (inputs.subsurfaceRadius * inputs.subsurfaceRadiusScale), SampledSpectrum(0.0F));
     const SampledSpectrum albedo = singleScatterAlbedo(inputs.subsurfaceColor, g);
@@ -30,8 +29,9 @@ HomogeneousMedium transmissionMedium(const OpenPbrInputs<Spectral>& inputs) {
     const float depth = inputs.transmissionDepth;
     const SampledSpectrum extinction = -log(inputs.transmissionColor) / depth;
     // HG at g = 1 changes no direction, so its scattering is null collisions: the medium is its absorption alone.
-    const SampledSpectrum scattering = inputs.transmissionScatterAnisotropy == 1.0F ? SampledSpectrum(0.0F) : inputs.transmissionScatter / depth;
-    SampledSpectrum absorption = extinction - (inputs.transmissionScatter / depth);
+    const SampledSpectrum scatter = inputs.transmissionScatter / depth;
+    const SampledSpectrum scattering = inputs.transmissionScatterAnisotropy == 1.0F ? SampledSpectrum(0.0F) : scatter;
+    SampledSpectrum absorption = extinction - scatter;
     absorption -= std::min(minChannel(absorption), 0.0F);
     return {absorption, scattering, inputs.transmissionScatterAnisotropy};
 }
@@ -64,7 +64,8 @@ SampledSpectrum singleScatterAlbedo(const SampledSpectrum& multipleScatter, floa
 HomogeneousMedium interiorMedium(const OpenPbrInputs<Spectral>& inputs) {
     // Adobe's blend (openpbr_prepare_volume) by per-lane share of the light entering; OpenPBR leaves the mix undefined.
     const SampledSpectrum transmission(inputs.transmissionWeight);
-    const SampledSpectrum subsurface = ((1.0F - inputs.transmissionWeight) * inputs.subsurfaceWeight) * subsurfaceGate(inputs);
+    const SampledSpectrum open = subsurfaceGate(inputs);
+    const SampledSpectrum subsurface = ((1.0F - inputs.transmissionWeight) * inputs.subsurfaceWeight) * open;
     const SampledSpectrum total = transmission + subsurface;
     HomogeneousMedium blend;
     float meanCosine = 0.0F;
@@ -78,7 +79,7 @@ HomogeneousMedium interiorMedium(const OpenPbrInputs<Spectral>& inputs) {
         add(transmissionMedium(inputs), transmission / total);
     }
     if (!isBlack(subsurface)) {
-        add(subsurfaceMedium(inputs), select(positive(subsurface), subsurface / total, SampledSpectrum(0.0F)));
+        add(subsurfaceMedium(inputs, open), select(positive(subsurface), subsurface / total, SampledSpectrum(0.0F)));
     }
     // A phase mixture's mean cosine is its scattering-weighted mean of g: the blend's HG keeps that first moment exactly.
     const float scattering = channelSum(blend.scattering);

@@ -110,11 +110,7 @@ glm::dvec3 daylightComponents(int knot) {
 }
 
 const glm::dmat3& xyzToScene() {
-    static const glm::dmat3 kMatrix = [] {
-        Spectrum perfectReflector;
-        perfectReflector.fill(1.0);
-        return xyzToSceneFrom(reflectanceToXyz(perfectReflector));
-    }();
+    static const glm::dmat3 kMatrix = xyzToSceneFrom(reflectanceToXyz(kUnitSpectrum));
     return kMatrix;
 }
 
