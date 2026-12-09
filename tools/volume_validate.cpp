@@ -12,7 +12,6 @@
 #include <limits>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -275,8 +274,9 @@ PT_CHECK(bounded_medium_free_flight_is_unbiased, Slow, Statistical) {
         const SampledSpectrum odds = pathtracer::scene::channelOdds(medium, throughput);
         std::array<tools::stats::Welford, kSpectrumSamples> escaped;
         std::array<tools::stats::Welford, kSpectrumSamples> scattered;
+        const auto seed = static_cast<std::uint32_t>(ctx.subSeed(testCase.name));
         for (int i = 0; i < kTrials; ++i) {
-            Sampler sampler(0, 0, i, kTrials, static_cast<std::uint32_t>(ctx.subSeed(testCase.name)));
+            Sampler sampler(0, 0, i, kTrials, seed);
             const float d = pathtracer::scene::sampleCollision(medium, odds, sampler.next2D());
             const SampledSpectrum escape =
                 d < kLength ? SampledSpectrum(0.0F) : pathtracer::scene::passWeight(odds, pathtracer::scene::transmittance(medium, kLength));
@@ -546,8 +546,9 @@ PT_CHECK(henyey_greenstein_sampling, Slow, Statistical) {
         const glm::vec3 dir = glm::normalize(glm::vec3(0.3F, -0.5F, 0.8F));
         std::array<int, kBins> counts{};
         tools::stats::Welford meanCos;
+        const auto seed = static_cast<std::uint32_t>(ctx.subSeed(std::to_string(g)));
         for (int i = 0; i < kTrials; ++i) {
-            Sampler sampler(0, 0, i, kTrials, static_cast<std::uint32_t>(ctx.subSeed(std::to_string(g))));
+            Sampler sampler(0, 0, i, kTrials, seed);
             const glm::vec3 wi = pathtracer::scene::sampleHenyeyGreenstein(dir, g, sampler.next2D());
             const float cosTheta = glm::dot(dir, wi);
             meanCos.add(cosTheta);

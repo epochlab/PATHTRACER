@@ -82,10 +82,10 @@ SampledSpectrum transmittanceAlong(Ray ray, const PassThroughScene& scene, const
         }
         const Material& material = scene.instances[instance].material;
         ShadingVertex shading = interpolateShading(triangle, hit->u, hit->v);
-        shading.normal = viewAdaptedNormal(shading.normal, geometricNormalOf(triangle), -ray.dir);
         const float opacity = opacityAt(material, shading.uv, {});
         SampledSpectrum crossing(1.0F - opacity);
         if (opacity > 0.0F) {
+            shading.normal = viewAdaptedNormal(shading.normal, geometricNormalOf(triangle), -ray.dir);
             const OpenPbrInputs<Spectral> inputs = toSpectral(resolveInputs(material, shading.uv, {}, shading.colour), lambda);
             const ShadingFrame frame = buildShadingFrame(triangle, shading, material.geometryNormal);
             crossing += opacity * passThrough(closureAt(material, triangle, shading, inputs, frame, -ray.dir, lambda, heroLane, in.ior));

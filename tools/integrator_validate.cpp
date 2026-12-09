@@ -33,7 +33,6 @@
 #include "fixtures.h"
 #include "stats.h"
 #include "pathtracer/scene/bsdf.h"
-#include "pathtracer/scene/cie.h"
 #include "pathtracer/scene/gbuffer_shading.h"
 #include "pathtracer/scene/camera.h"
 #include "pathtracer/scene/embree_accel.h"
@@ -450,8 +449,7 @@ PT_CHECK(transmissive_slab_energy, Slow, Statistical) {
     ctx.plan(static_cast<int>(2 * roughnesses.size()));
     const EnvironmentMap env = makeUniformEnvironment();
     pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
-    PathTraceSettings settings = makeSettings(kSlabBounces, 999);
-    settings.samplesPerPass = kSamplesPerPixel / tools::stats::kReplicates;
+    const PathTraceSettings settings = perReplicate(makeSettings(kSlabBounces, 999));
 
     std::cout << "integrator_validate: white non-absorbing slab, uniform L0=1, Embree render vs BSDF-only walk\n";
     for (float roughness : roughnesses) {
@@ -578,11 +576,12 @@ Camera makeDiscCamera() {
 std::vector<int> rimBinOf(const Camera& camera) {
     const glm::vec2 frame = pathtracer::gfx::frameExtent(camera.pixelLattice(), kDiscWidth, kDiscHeight);
     std::vector<int> bins(static_cast<std::size_t>(kDiscWidth) * kDiscHeight, -1);
+    const Camera::ViewBasis basis = camera.viewBasis(frame.x / frame.y);
     for (int y = 0; y < kDiscHeight; ++y) {
         for (int x = 0; x < kDiscWidth; ++x) {
             const glm::vec2 centre = pathtracer::gfx::pixelCentre(camera.pixelLattice(), x, y);
             const glm::vec2 ndc = pathtracer::gfx::filmToNdc(centre, frame);
-            const std::optional<pathtracer::scene::Ray> ray = camera.primaryRay(camera.viewBasis(frame.x / frame.y), ndc.x, ndc.y);
+            const std::optional<pathtracer::scene::Ray> ray = camera.primaryRay(basis, ndc.x, ndc.y);
             const double b = glm::length(glm::cross(ray->origin, glm::normalize(ray->dir))) / kSphereRadius;
             const auto upper = std::upper_bound(kRimEdges.begin(), kRimEdges.end(), b);
             if (upper != kRimEdges.end()) {
@@ -725,8 +724,7 @@ PT_CHECK(beer_lambert_absorption, Slow, Statistical) {
 
     const EnvironmentMap env = makeUniformEnvironment();
     pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
-    PathTraceSettings settings = makeSettings(kBounces, 999);
-    settings.samplesPerPass = kSamplesPerPixel / tools::stats::kReplicates;
+    const PathTraceSettings settings = perReplicate(makeSettings(kBounces, 999));
     ctx.plan(static_cast<int>(cases.size()) * 4);
     const double t = tools::stats::studentTTwoSided(ctx.alpha(), tools::stats::kReplicates - 1);
 
@@ -764,15 +762,9 @@ PT_CHECK(beer_lambert_absorption, Slow, Statistical) {
         const double shortest =
             (testCase.sphere ? 2.0 * std::sqrt((inradius * inradius) - (centre.impact * centre.impact)) : kSlabThickness) - standOff;
 
-        std::array<tools::stats::Welford, 3> readings;
-        for (int r = 0; r < tools::stats::kReplicates; ++r) {
-            const glm::vec3 mean = centreMean(renderPass(scene, env, settings, *accel, pool, true,
-                                                         static_cast<std::uint32_t>(ctx.subSeed(testCase.name) + r), camera)
-                                                  .beauty);
-            for (int c = 0; c < 3; ++c) {
-                readings[c].add(mean[c]);
-            }
-        }
+        const std::array<tools::stats::Welford, 3> readings = replicatedChannels(ctx.subSeed(testCase.name), [&](std::uint32_t scramble) {
+            return centreMean(renderPass(scene, env, settings, *accel, pool, true, scramble, camera).beauty);
+        });
         // Each lane's own transmittance over the chord, projected: the spectral product, not the RGB channel's power.
         const glm::dvec3 atLongest = expectedTransmission({{colour, longest / testCase.depth}});
         const glm::dvec3 atShortest = expectedTransmission({{colour, shortest / testCase.depth}});
@@ -811,8 +803,7 @@ PT_CHECK(subsurface_white_furnace, Slow, Statistical) {
     }};
     const EnvironmentMap env = makeUniformEnvironment();
     pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
-    PathTraceSettings settings = makeSettings(/*maxBounces=*/1, 999);
-    settings.samplesPerPass = kSamplesPerPixel / tools::stats::kReplicates;
+    const PathTraceSettings settings = perReplicate(makeSettings(/*maxBounces=*/1, 999));
     ctx.plan(static_cast<int>(cases.size()) * 3);
     const double t = tools::stats::studentTTwoSided(ctx.alpha(), tools::stats::kReplicates - 1);
     std::cout << "integrator_validate: white subsurface sphere, uniform L0 = 1 (1.0 = energy conserved)\n";
@@ -889,8 +880,7 @@ PT_CHECK(subsurface_half_space_albedo, Slow, Statistical) {
     const double cosine = centreReach(camera).cosine;
     const EnvironmentMap env = makeUniformEnvironment();
     pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
-    PathTraceSettings settings = makeSettings(/*maxBounces=*/1, 999);
-    settings.samplesPerPass = kSamplesPerPixel / tools::stats::kReplicates;
+    const PathTraceSettings settings = perReplicate(makeSettings(/*maxBounces=*/1, 999));
     std::array<tools::stats::Welford, 3> readings;
     for (int r = 0; accel && r < tools::stats::kReplicates; ++r) {
         const glm::vec3 mean =
@@ -934,8 +924,7 @@ PT_CHECK(nested_media_attenuate_in_turn, Slow, Statistical) {
     const double cosine = centreReach(camera).cosine;
     const EnvironmentMap env = makeUniformEnvironment();
     pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
-    PathTraceSettings settings = makeSettings(/*maxBounces=*/8, 999);
-    settings.samplesPerPass = kSamplesPerPixel / tools::stats::kReplicates;
+    const PathTraceSettings settings = perReplicate(makeSettings(/*maxBounces=*/8, 999));
     std::array<tools::stats::Welford, 3> readings;
     for (int r = 0; accel && r < tools::stats::kReplicates; ++r) {
         const glm::vec3 mean =
@@ -989,8 +978,7 @@ PT_CHECK(embedded_object_of_its_ambient_index_is_invisible, Slow, Statistical) {
     appendSlab(control, -1.0F, -2.0F, glass(2.25F));
 
     pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
-    PathTraceSettings settings = makeSettings(/*maxBounces=*/16, 999);
-    settings.samplesPerPass = kSamplesPerPixel / tools::stats::kReplicates;
+    const PathTraceSettings settings = perReplicate(makeSettings(/*maxBounces=*/16, 999));
     const auto replicates = [&](const TestScene& scene, const char* name) {
         std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
         std::array<tools::stats::Welford, 3> readings;
@@ -1253,8 +1241,7 @@ PT_CHECK(emission_reaches_indirect, Slow, Statistical) {
     }
     const EnvironmentMap env = makeUniformEnvironment();
     pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
-    PathTraceSettings settings = makeSettings(1, 999);
-    settings.samplesPerPass = kSamplesPerPixel / tools::stats::kReplicates;
+    const PathTraceSettings settings = perReplicate(makeSettings(1, 999));
 
     const std::uint64_t rowSeed = ctx.subSeed("emitting ceiling");
     tools::stats::Welford enclosedMean;
@@ -1756,7 +1743,6 @@ PT_CHECK(transport_aov_partition, Slow, Exact) {
         }
     }
     finish(ctx, ok, "transport_aov_partition failed; see the rows above");
-    return;
 }
 
 // Appends a QuadLight's two emitting triangles as appendLightGeometry does, so these checks meet a real scene's self-occlusion regime.
@@ -2159,7 +2145,6 @@ PT_CHECK(rough_transmission_tint, Slow, Exact) {
     }
     std::cout << "  worst relative departure from linearity " << worstRelative << '\n';
     finish(ctx, ok, "rough_transmission_tint failed; see the rows above");
-    return;
 }
 
 // Lambert (1760) / Baum, Rushmeier & Winget 1989 polygon form factor, summing over EDGES rather than Girard's internal angles.
@@ -2337,6 +2322,7 @@ PT_CHECK(presence_and_window_transmission, Slow, Statistical) {
     sheet.transmissionWeight = 1.0F;
     sheet.specularRoughness = 0.0F;
     const double area = glm::length(glm::cross(light.edge0, light.edge1));
+    const auto radiance = light.radiance.luminance();
     // Midpoint rule over the light in double; its error is measured as the distance to the rule at twice the nodes per axis.
     const auto throughWindowAt = [&](int nodes) {
         double irradiance = 0.0;
@@ -2348,7 +2334,7 @@ PT_CHECK(presence_and_window_transmission, Slow, Statistical) {
                 const double mu = point.z / r;
                 const glm::vec3 wo(static_cast<float>(std::sqrt(1.0 - (mu * mu))), 0.0F, static_cast<float>(mu));
                 const double through = tools::fixtures::closureOf(sheet, wo).sheet.transmit[0];
-                irradiance += light.radiance.luminance() * through * mu * mu / (r * r);
+                irradiance += radiance * through * mu * mu / (r * r);
             }
         }
         return irradiance * area / (static_cast<double>(nodes) * nodes) / std::numbers::pi;
@@ -2697,11 +2683,12 @@ PT_CHECK(folded_shading_normal_is_lit, Slow, Statistical) {
     // Every ray off the open plane escapes to the sky, so a pixel is one bounce: Lambert's lobe about n' clipped to the face's hemisphere.
     const glm::vec3 geoNormal = pathtracer::scene::geometricNormalOf(scene.shadingTriangles[0]);
     double reference = 0.0;
+    const Camera::ViewBasis basis = camera.viewBasis(1.0F);
     for (int j = 0; j < kQuadrature; ++j) {
         for (int i = 0; i < kQuadrature; ++i) {
             const float ndcX = kRegionNdc * ((2.0F * (static_cast<float>(i) + 0.5F) / kQuadrature) - 1.0F);
             const float ndcY = kRegionNdc * ((2.0F * (static_cast<float>(j) + 0.5F) / kQuadrature) - 1.0F);
-            const glm::vec3 adapted = pathtracer::scene::viewAdaptedNormal(fold, geoNormal, -camera.primaryRay(camera.viewBasis(1.0F), ndcX, ndcY)->dir);
+            const glm::vec3 adapted = pathtracer::scene::viewAdaptedNormal(fold, geoNormal, -camera.primaryRay(basis, ndcX, ndcY)->dir);
             reference += 0.5 * (1.0 + static_cast<double>(glm::dot(adapted, geoNormal)));
         }
     }
@@ -2996,7 +2983,6 @@ PT_CHECK(quad_light_visibility_on_curved_receiver, Slow, Exact) {
         }
     }
     finish(ctx, ok, "quad_light_visibility_on_curved_receiver failed; see the rows above");
-    return;
 }
 
 // Shadow is 1 - direct / unoccluded direct luminance: 0 where no direct light can arrive, never the fully-shadowed 1.
@@ -3496,24 +3482,34 @@ tools::stats::Welford hexagonalTailResiduals(const TestScene& scene, EmbreeAccel
                                              bool horizontalEdge, std::uint64_t seed) {
     const pathtracer::gfx::PixelLattice lattice = camera.pixelLattice();
     const glm::vec2 edge = 0.5F * pathtracer::gfx::frameExtent(lattice, kImageSize, kImageSize);
+    // Each cut pixel's index, signed distance and oracle, fixed across scrambles, so the Simpson rules run once per pixel.
+    struct CutPixel {
+        std::size_t pixel;
+        double signedDistance;
+        double oracle;
+    };
+    std::vector<CutPixel> cuts;
+    for (int y = 0; y < kImageSize; ++y) {
+        for (int x = 0; x < kImageSize; ++x) {
+            const glm::vec2 centre = pathtracer::gfx::pixelCentre(lattice, x, y);
+            // The plane is x < 0: left of the vertical edge, and above the horizontal one under the 90-degree roll.
+            const double signedDistance = horizontalEdge ? edge.y - centre.y : edge.x - centre.x;
+            if (std::abs(signedDistance) >= 1.5) {
+                continue;
+            }
+            cuts.push_back({(static_cast<std::size_t>(y) * kImageSize) + static_cast<std::size_t>(x), signedDistance,
+                            radialTailMass(std::abs(signedDistance))});
+        }
+    }
+    const int cut = static_cast<int>(cuts.size());
     return replicatedScalar(seed, [&](std::uint32_t scramble) {
         const pathtracer::scene::PathTraceResult traced =
             renderPass(scene, env, settings, accel, pool, /*showSky=*/false, scramble, camera);
         double sum = 0.0;
-        int cut = 0;
-        for (int y = 0; y < kImageSize; ++y) {
-            for (int x = 0; x < kImageSize; ++x) {
-                const glm::vec2 centre = pathtracer::gfx::pixelCentre(lattice, x, y);
-                // The plane is x < 0: left of the vertical edge, and above the horizontal one under the 90-degree roll.
-                const double signedDistance = horizontalEdge ? edge.y - centre.y : edge.x - centre.x;
-                if (std::abs(signedDistance) >= 1.5) {
-                    continue;
-                }
-                const double alpha = traced.alpha.texels[(static_cast<std::size_t>(y) * kImageSize) + static_cast<std::size_t>(x)];
-                const double tail = signedDistance > 0.0 ? 1.0 - alpha : alpha;
-                sum += tail - radialTailMass(std::abs(signedDistance));
-                ++cut;
-            }
+        for (const CutPixel& c : cuts) {
+            const double alpha = traced.alpha.texels[c.pixel];
+            const double tail = c.signedDistance > 0.0 ? 1.0 - alpha : alpha;
+            sum += tail - c.oracle;
         }
         return sum / cut;
     });
@@ -4123,10 +4119,9 @@ PT_CHECK(manifold_environment_furnace, Slow, Statistical) {
     const EnvironmentMap env = makeUniformEnvironment();
     pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
     // Trapped by total internal reflection, light leaves only after many bounces: roulette ends them without bias, no depth cap does.
-    PathTraceSettings settings = makeSettings(1 << 16, 3);
-    settings.samplesPerPass = kSamplesPerPixel / tools::stats::kReplicates;
+    const PathTraceSettings settings = perReplicate(makeSettings(1 << 16, 3));
+    const std::vector<int> noLights(scene.instances.size(), -1);
     const tools::stats::Welford furnace = replicatedScalar(ctx.subSeed("water furnace"), [&](std::uint32_t seed) {
-        const std::vector<int> noLights(scene.instances.size(), -1);
         return static_cast<double>(pathtracer::scene::luminance(Rgb(regionMean(
             renderPassWithLights(scene, noLights, {}, &env, settings, *accel, pool, false, seed).beauty, 0, 0, kImageSize, kImageSize))));
     });

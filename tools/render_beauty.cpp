@@ -2,12 +2,9 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <cctype>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -22,7 +19,6 @@
 #include <OpenImageIO/imagebuf.h>
 #include <OpenImageIO/imagebufalgo.h>
 #include <OpenImageIO/imageio.h>
-#include <glm/gtc/matrix_transform.hpp>
 
 #include "pathtracer/api/headless_renderer.h"
 #include "pathtracer/debug/aov.h"
@@ -34,7 +30,6 @@
 #include "pathtracer/gfx/display_optics.h"
 #include "pathtracer/gfx/hdr_image.h"
 #include "pathtracer/gfx/ocio_cpu_transform.h"
-#include "pathtracer/gfx/ocio_display_transform.h"
 #include "pathtracer/scene/camera.h"
 #include "pathtracer/scene/cie.h"
 
@@ -609,10 +604,11 @@ int main(int argc, char** argv) {
         std::size_t worstPixel = 0;
         std::size_t examined = 0;
         std::size_t constantDisagreements = 0;
+        const glm::dvec3 weights(pathtracer::scene::cie::sceneLuminanceWeights());
         for (std::size_t px = 0; px < pixels; ++px) {
             const auto luminance = [&](const pathtracer::gfx::HdrImage& image) {
                 const glm::vec3 rgb = image.rgb(px);
-                return glm::dot(glm::dvec3(pathtracer::scene::cie::sceneLuminanceWeights()), glm::dvec3(rgb));
+                return glm::dot(weights, glm::dvec3(rgb));
             };
             tools::stats::Welford wa;
             tools::stats::Welford wb;
@@ -728,16 +724,14 @@ int main(int argc, char** argv) {
         constexpr double kRelativeEpsilon = 1e-2;
         double squaredSum = 0.0;
         double relativeSum = 0.0;
-        std::size_t counted = 0;
         for (std::size_t i = 0; i < accumulated.texels.size(); ++i) {
             const double delta = static_cast<double>(accumulated.texels[i]) - static_cast<double>(reference->texels[i]);
             const double ref = reference->texels[i];
             squaredSum += delta * delta;
             relativeSum += (delta * delta) / ((ref * ref) + kRelativeEpsilon);
-            ++counted;
         }
-        const double rmse = std::sqrt(squaredSum / static_cast<double>(counted));
-        const double relativeMse = relativeSum / static_cast<double>(counted);
+        const double rmse = std::sqrt(squaredSum / static_cast<double>(accumulated.texels.size()));
+        const double relativeMse = relativeSum / static_cast<double>(accumulated.texels.size());
         std::cout << "render_beauty: vs " << options.compareExrPath << " -- linear RMSE " << rmse
                   << ", relMSE " << relativeMse << "\n";
         if (options.errorSpectrum) {

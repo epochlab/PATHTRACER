@@ -1,6 +1,5 @@
 #include "pathtracer/scene/camera.h"
 
-#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <optional>

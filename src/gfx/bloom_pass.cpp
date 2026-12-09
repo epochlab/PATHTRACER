@@ -1,6 +1,5 @@
 #include "pathtracer/gfx/bloom_pass.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <iomanip>
 #include <limits>

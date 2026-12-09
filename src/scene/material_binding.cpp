@@ -15,7 +15,6 @@
 #include <variant>
 #include <vector>
 
-#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "pathtracer/scene/rotation.h"
@@ -418,13 +417,9 @@ float emittedLuminance(const pathtracer::config::LightConfig& light, const AreaL
     return std::get<pathtracer::config::LuminousFlux>(light.emission).lumens / fluxPerRadiance(placed);
 }
 
-glm::mat4 rootTransformOf(const pathtracer::config::ModelConfig& model) {
-    return placementTransform(model.position, model.rotation);
-}
-
 std::optional<SceneGeometry> buildSceneGeometry(const std::string& assetRoot, const pathtracer::config::ModelConfig& model,
                                                 const std::vector<pathtracer::config::LightConfig>& lights, std::string& error) {
-    const glm::mat4 rootTransform = rootTransformOf(model);
+    const glm::mat4 rootTransform = placementTransform(model.position, model.rotation);
     std::optional<LoadedModel> loaded =
         model.gltfPath ? loadGltf(assetRoot + "/" + *model.gltfPath, rootTransform, model.vertexColor) : LoadedModel{};
     if (!loaded) {

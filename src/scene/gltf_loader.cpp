@@ -42,20 +42,7 @@ glm::mat4 localNodeTransform(const cgltf_node* node) {
     return glm::make_mat4(local);
 }
 
-// Appends this primitive's triangles baked to world space: EmbreeAccel operates on one flat soup, not per-instance geometry.
-void appendWorldTriangles(const std::vector<Vertex>& vertices,
-                           const std::vector<unsigned int>& indices, const glm::mat4& transform,
-                           std::vector<Triangle>& outWorldTriangles) {
-    for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
-        const auto toWorld = [&](unsigned int index) {
-            return glm::vec3(transform * glm::vec4(vertices[index].position, 1.0F));
-        };
-        outWorldTriangles.push_back(
-            Triangle{toWorld(indices[i]), toWorld(indices[i + 1]), toWorld(indices[i + 2])});
-    }
-}
-
-// Parallel to appendWorldTriangles: normal via inverse-transpose, tangent via transform directly, handedness = sign(det M).
+// World-space corners: position via transform, normal via inverse-transpose, tangent via transform directly, handedness = sign(det M).
 void appendShadingTriangles(const std::vector<Vertex>& vertices,
                              const std::vector<unsigned int>& indices, const glm::mat4& transform,
                              float handedness, int instanceIndex, std::vector<ShadingTriangle>& outShadingTriangles) {
@@ -295,8 +282,13 @@ std::optional<MeshInstance> loadPrimitive(const cgltf_primitive& prim, const glm
             std::swap(indices[i + 1], indices[i + 2]);
         }
     }
-    appendWorldTriangles(vertices, indices, transform, outWorldTriangles);
+    const std::size_t first = outShadingTriangles.size();
     appendShadingTriangles(vertices, indices, transform, handedness, instanceIndex, outShadingTriangles);
+    // EmbreeAccel's flat soup from the corners just baked, rather than transforming every position a second time.
+    for (std::size_t t = first; t < outShadingTriangles.size(); ++t) {
+        const ShadingTriangle& tri = outShadingTriangles[t];
+        outWorldTriangles.push_back(Triangle{tri.v0.position, tri.v1.position, tri.v2.position});
+    }
 
     // Geometry only: every slot starts at its neutral default, and bindSceneTextures binds the scene JSON's maps by node name.
     return MeshInstance{

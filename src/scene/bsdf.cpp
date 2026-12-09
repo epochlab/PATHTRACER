@@ -45,9 +45,6 @@ float modulatedRatio(float eta, float specularWeight) {
     return specularWeight == 1.0F ? eta : (1.0F + epsilon) / (1.0F - epsilon);
 }
 
-// specular_ior at the path's hero wavelength: dispersion enters here alone, so every index at the vertex is spectrally consistent.
-float bulkIor(const OpenPbrInputs<Spectral>& inputs, std::optional<float> heroNm) { return indexAt(bulkIndexOf(inputs), heroNm); }
-
 // What passes beneath the fuzz toward wi, untinted (OpenPBR): 1 - F E_fuzz(wo) from outside, from inside only leaving transmission.
 float underFuzz(const BsdfClosure& closure, const glm::vec3& wi) {
     if (closure.fuzzWeight == 0.0F) {
@@ -262,7 +259,7 @@ void addCoat(BsdfClosure& closure, const OpenPbrInputs<Spectral>& inputs, const 
                                                                                     .fromBase = false},
                                                                    coatWo);
     // A view below a tilted coat plane meets no coat facet it could reflect from: the lobes stay undrawn, the absorption at its limit.
-    if ((closure.toCoat * closure.wo).z > 0.0F) {
+    if (muO > 0.0F) {
         massOf(closure, isSmooth(coat.alpha.x) ? Technique::CoatSingle : Technique::CoatWalk) = weight * walkEnergy(coat).total();
     }
     // Darkening (OpenPBR): Delta = (1-K)/(1-E_b K), K the internal reflectance between the smooth (F) and Lambertian (K_r) base limits.
@@ -508,11 +505,6 @@ SampledSpectrum dielectricMirrorValue(const BsdfClosure& closure, const glm::vec
     return (slab.tint * underFuzz(closure, mirror) * underCoat(closure, mirror)) * (closure.dielectricWeight * slab.reflectSingle);
 }
 
-BsdfSample sampleDeltaRefraction(const BsdfClosure& closure) {
-    const glm::vec3 wt = refracted(closure);
-    return deltaSample(closure, wt, refractionValue(closure, wt), Technique::DielectricRefract, LobeType::Transmission);
-}
-
 std::optional<BsdfSample> sampleTechnique(const BsdfClosure& closure, Technique technique, float uSplit, Sampler& sampler, Sampler& walk) {
     const glm::vec3& wo = closure.wo;
     const glm::vec3 mirror(-wo.x, -wo.y, wo.z);
@@ -547,8 +539,10 @@ std::optional<BsdfSample> sampleTechnique(const BsdfClosure& closure, Technique 
             }
             return weighSample(closure, sample->wi, sample->refracted ? LobeType::Transmission : LobeType::SpecularReflection, technique);
         }
-        case Technique::DielectricRefract:
-            return sampleDeltaRefraction(closure);
+        case Technique::DielectricRefract: {
+            const glm::vec3 wt = refracted(closure);
+            return deltaSample(closure, wt, refractionValue(closure, wt), technique, LobeType::Transmission);
+        }
         case Technique::DielectricWalk:
             return walkInterface(closure, closure.dielectric, glm::mat3(1.0F), closure.dielectricWeight, true, technique, walk);
         case Technique::Diffuse:
@@ -670,7 +664,7 @@ BsdfClosure makeBsdfClosure(const OpenPbrInputs<Spectral>& authored, const glm::
     const std::optional<float> hero = closure.thinWalled || !heroLane ? std::nullopt : std::optional(wavelengthNm[*heroLane]);
     const FilmLayer film = filmOf(inputs, wavelengthNm, ambientIor);
     // eta_s, the base's coat-aware index ratio to the ambient before specular_weight modulates it: darkening's F_s reads it.
-    float specularRatio = bulkIor(inputs, hero) / ambientIor;
+    float specularRatio = indexAt(bulkIndexOf(inputs), hero) / ambientIor;
     const float ior = modulatedRatio(specularRatio, inputs.specularWeight);
     float roughness = inputs.specularRoughness;
     float fresnelIor = ior;

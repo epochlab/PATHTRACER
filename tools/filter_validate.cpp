@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <limits>
 #include <numbers>
-#include <numeric>
 #include <random>
 #include <span>
 #include <stdexcept>

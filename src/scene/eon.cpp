@@ -24,23 +24,20 @@ float evalFonAlbedoApprox(float mu, float r) {
     return (1.0F + (r * gOverPi)) * af;
 }
 
-// EON value (paper eq. 16-19): FON single scatter plus the analytic multiple-scattering lobe, identically zero at r = 0 (Lambertian).
-SampledSpectrum evaluateEon(const SampledSpectrum& rho, float r, const glm::vec3& wi, const glm::vec3& wo) {
+// The paper GLSL's eps floor on each 1 - E_FON: its quartic fit overshoots 1 at mu = 0, by 3.6e-4 at r = 1.
+constexpr float kEps = 1e-7F;
+
+// EON (paper eq. 16-19, its GLSL's order): FON plus the multiple-scattering lobe, zero at r = 0; the wo-only half precomputed per slab.
+SampledSpectrum evaluateEon(const DiffuseSlab& slab, const glm::vec3& wi, const glm::vec3& wo) {
     const float muI = wi.z;
     const float muO = wo.z;
     const float s = glm::dot(wi, wo) - (muI * muO);
     const float sOverT = s > 0.0F ? s / std::max(muI, muO) : s;
-    const float af = 1.0F / (1.0F + (kConstant1Fon * r));
-    const SampledSpectrum singleScatter = (rho / kPi) * af * (1.0F + (r * sOverT));
-    if (r == 0.0F) {
+    const SampledSpectrum singleScatter = slab.singleScale * (1.0F + (slab.roughness * sOverT));
+    if (slab.roughness == 0.0F) {
         return singleScatter;
     }
-    const float avgEFon = af * (1.0F + (kConstant2Fon * r));
-    const SampledSpectrum rhoMs = (rho * rho) * avgEFon / (SampledSpectrum(1.0F) - (rho * (1.0F - avgEFon)));
-    // The paper GLSL's eps floor on each 1 - E_FON: its quartic fit overshoots 1 at mu = 0, by 3.6e-4 at r = 1.
-    constexpr float kEps = 1e-7F;
-    return singleScatter + ((rhoMs / kPi) * std::max(kEps, 1.0F - evalFonAlbedoApprox(muO, r)) *
-                            std::max(kEps, 1.0F - evalFonAlbedoApprox(muI, r)) / (1.0F - avgEFon));
+    return singleScatter + (slab.multiScaleWo * std::max(kEps, 1.0F - evalFonAlbedoApprox(muI, slab.roughness)) / slab.multiNorm);
 }
 
 // Uniform hemisphere direction, pdf = 1/(2*pi): EON's defensive-sampling companion to CLTC (Owen & Zhou 2000 one-sample MIS).
@@ -97,7 +94,12 @@ glm::mat3 toAzimuthFrame(const glm::vec3& w) {
 
 DiffuseSlab makeDiffuseSlab(const SampledSpectrum& rho, float r, const glm::vec3& wo) {
     const glm::vec4 m = eonLtcCoeffs(wo.z, r);
-    return {rho,
+    const float af = 1.0F / (1.0F + (kConstant1Fon * r));
+    const float avgEFon = af * (1.0F + (kConstant2Fon * r));
+    const SampledSpectrum rhoMs = (rho * rho) * avgEFon / (SampledSpectrum(1.0F) - (rho * (1.0F - avgEFon)));
+    return {(rho / kPi) * af,
+            (rhoMs / kPi) * std::max(kEps, 1.0F - evalFonAlbedoApprox(wo.z, r)),
+            1.0F - avgEFon,
             r,
             eonUniformMixWeight(wo.z, r),
             m,
@@ -110,7 +112,7 @@ DiffuseEval evaluateDiffuse(const DiffuseSlab& slab, const glm::vec3& wo, const 
         return {SampledSpectrum(0.0F), 0.0F};
     }
     constexpr float kUniformHemispherePdf = 1.0F / (2.0F * kPi);
-    return {evaluateEon(slab.rho, slab.roughness, wi, wo) * wi.z,
+    return {evaluateEon(slab, wi, wo) * wi.z,
             (slab.uniformMix * kUniformHemispherePdf) + ((1.0F - slab.uniformMix) * cltcPdf(slab.ltcM, slab.ltcBasisT, slab.ltcS, wi))};
 }
 

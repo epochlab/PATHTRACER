@@ -248,7 +248,8 @@ void PerfMonitorWindow::drawFeatures(const MonitorFrame& frame) const {
     }
     setupColumns("Call tree");
     const double frameMs = frame.profile.wallMs();
-    std::vector<ProfileRow> rows{frame.profile.tree()};
+    std::vector<ProfileRow> rows;
+    rows.push_back(frame.profile.tree());
     sortBySpecs(rows);
     for (const ProfileRow& row : rows) {
         drawTreeRow(row, frameMs, 0);
@@ -283,8 +284,9 @@ void PerfMonitorWindow::drawObjects(const MonitorFrame& frame) const {
     }
     setupColumns("Material / object");
     sortBySpecs(rows);
+    const double frameMs = frame.profile.wallMs();
     for (const ProfileRow& row : rows) {
-        drawTreeRow(row, frame.profile.wallMs(), 0);
+        drawTreeRow(row, frameMs, 0);
     }
     ImGui::EndTable();
 }
