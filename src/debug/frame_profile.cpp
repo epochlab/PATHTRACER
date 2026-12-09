@@ -141,16 +141,20 @@ ProfileRow FrameProfile::tree() const {
         sortByTotal(dispatch.children);
     }
     ProfileRow trace{"Trace", 0.0, traceMs_, -1.0, {}};
-    trace.children = {std::move(dispatch), timedRow("Guide training", trainMs_),
-                      timedRow("Trace setup", std::max(0.0, traceMs_ - dispatchMs_ - trainMs_))};
+    // push_back, not a braced list: an initializer_list's elements are const, so it would deep-copy the moved subtrees.
+    trace.children.reserve(3);
+    trace.children.push_back(std::move(dispatch));
+    trace.children.push_back(timedRow("Guide training", trainMs_));
+    trace.children.push_back(timedRow("Trace setup", std::max(0.0, traceMs_ - dispatchMs_ - trainMs_)));
     const double phases = traceMs_ + accumulateMs_ + retireMs_ + overRangeMs_ + publishMs_;
     ProfileRow frame{"Frame", 0.0, wallMs(), -1.0, {}};
-    frame.children = {std::move(trace),
-                      timedRow("Accumulate", accumulateMs_),
-                      timedRow("Adaptive retire", retireMs_),
-                      timedRow("Over-range", overRangeMs_),
-                      timedRow("Publish", publishMs_),
-                      timedRow("Unaccounted", std::max(0.0, wallMs() - phases))};
+    frame.children.reserve(6);
+    frame.children.push_back(std::move(trace));
+    frame.children.push_back(timedRow("Accumulate", accumulateMs_));
+    frame.children.push_back(timedRow("Adaptive retire", retireMs_));
+    frame.children.push_back(timedRow("Over-range", overRangeMs_));
+    frame.children.push_back(timedRow("Publish", publishMs_));
+    frame.children.push_back(timedRow("Unaccounted", std::max(0.0, wallMs() - phases)));
     return frame;
 }
 

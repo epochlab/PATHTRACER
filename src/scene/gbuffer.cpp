@@ -13,6 +13,7 @@
 #include "pathtracer/scene/false_color.h"
 #include "pathtracer/scene/gbuffer_shading.h"
 #include "pathtracer/scene/sampler.h"
+#include "transport.h"
 
 namespace pathtracer::scene {
 
@@ -87,7 +88,6 @@ ViewBox viewBox(const AabbBounds& box, const glm::vec3& eye, const glm::vec3& co
 
 // Everything a row needs that is constant across the call, built once rather than per pixel.
 struct GBufferView {
-    const Camera& camera;
     pathtracer::gfx::PixelLattice lattice;
     Projector current;  // its basis is the primary rays' too
     Projector previous;
@@ -113,7 +113,7 @@ std::optional<PixelRay> pixelRay(const GBufferView& view, int x, int y) {
     const glm::vec2 centre = pathtracer::gfx::pixelCentre(view.lattice, x, y);
     const float ndcX = (centre.x / view.pixelsPerNdc.x) - 1.0F;
     const float ndcY = 1.0F + (centre.y / view.pixelsPerNdc.y);
-    const std::optional<Camera::RayDifferential> differential = view.camera.primaryRayDifferential(view.current.basis, ndcX, ndcY);
+    const std::optional<Camera::RayDifferential> differential = view.current.camera.primaryRayDifferential(view.current.basis, ndcX, ndcY);
     if (!differential) {
         return std::nullopt;
     }
@@ -257,7 +257,9 @@ glm::vec3 shadeHit(GBuffer& result, int x, int y, const Hit& hit, const PixelRay
 // shadeHit's fields for a disk or sphere light: its analytic surface with Material{}'s inputs, as a quad light's triangles carry.
 glm::vec3 shadeShapeHit(GBuffer& result, int x, int y, const Hit& hit, const PixelRay& pixel, const AnalyticShape& shape) {
     const ShadingVertex shading = shadingAt(shape, pixel.ray.origin + (hit.t * pixel.ray.dir));
-    const OpenPbrInputs<Constant> inputs = resolveInputs(Material{}, shading.uv, {}, shading.colour);
+    // Built once, not per shape pixel: a default Material's inputs are fixed.
+    static const Material kDefaultMaterial{};
+    const OpenPbrInputs<Constant> inputs = resolveInputs(kDefaultMaterial, shading.uv, {}, shading.colour);
     writeSurface(result, x, y, hit.t, shading, shading.normal, glm::vec3(shading.tangent), shading.normal, inputs, shape.instanceIndex);
     return shading.position;
 }
@@ -299,6 +301,10 @@ void renderPixel(GBuffer& result, const GBufferView& view, const GBufferScene& s
     while (hit && hit->shape < 0) {
         const ShadingTriangle& triangle = scene.shadingTriangles[static_cast<std::size_t>(hit->triangleIndex)];
         const Material& material = scene.instances[static_cast<std::size_t>(triangle.instanceIndex)].material;
+        // A constant 1 is opacityAt's 1 without its uv or footprint, so neither is computed for an opaque surface.
+        if (isConstant(material.geometryOpacity, 1.0F)) {
+            break;
+        }
         const float opacity = opacityAt(material, interpolateShading(triangle, hit->u, hit->v).uv,
                                         primaryHitFootprint(triangle, ray, hit->t, pixel->dirPerPixel));
         if (!(opacity < 1.0F)) {
@@ -372,7 +378,7 @@ void renderGBuffer(const Camera& camera, const Camera& previousCamera, const Emb
     const float aspect = frame.x / frame.y;
     const glm::vec2 pixelsPerNdc(0.5F * frame.x, -0.5F * frame.y);
     const float pixelSide = pathtracer::gfx::pixelSide(lattice);
-    GBufferView view{camera, lattice, projectorFor(camera, aspect), projectorFor(previousCamera, aspect), pixelsPerNdc,
+    GBufferView view{lattice, projectorFor(camera, aspect), projectorFor(previousCamera, aspect), pixelsPerNdc,
                      glm::mat2(pixelSide / pixelsPerNdc.x, 0.0F, 0.0F, pixelSide / pixelsPerNdc.y), {},
                      result.wrapsHorizontally && wrapsHorizontally(previousCamera.lens().projection)};
     // One box per instance in its ObjectID false colour; an instance that contributed no triangles has an empty box and no edges.

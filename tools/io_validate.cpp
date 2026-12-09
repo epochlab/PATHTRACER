@@ -1617,7 +1617,7 @@ PT_CHECK(texture_footprint_filters_through_mip_levels, Fast, Exact) {
         }
     }
     const std::shared_ptr<const pathtracer::gfx::ImageTexture> texture =
-        tools::fixtures::makeTexture(kSize, kSize, pathtracer::gfx::kScalarChannels, checker);
+        tools::fixtures::makeTexture(kSize, kSize, pathtracer::gfx::kScalarChannels, std::move(checker));
     // Every level from the first is exactly 0.5, so any blend of them is too, up to float rounding of its weights.
     const pathtracer::gfx::TextureFootprint footprint{glm::vec2(16.0F / kSize, 0.0F), glm::vec2(0.0F, 16.0F / kSize)};
     std::mt19937 rng(static_cast<std::mt19937::result_type>(ctx.seed()));
@@ -1727,7 +1727,7 @@ PT_CHECK(json_float_reads_refuse_float_overflow, Fast, Exact) {
         {"materialPath", "materials/clay.json"},
         {"textures", {{"node", {{"geometry_normal", {{"bump", {{"path", "height.exr"}, {"height", 0.005}}}}}}}}}};
     std::ifstream shippedProfile(std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json");
-    const std::vector<Loader> loaders = {
+    std::vector<Loader> allLoaders = {
         {"loadSceneConfig", scene,
          [](const std::string& path) { return pathtracer::config::loadSceneConfig(path, ASSET_ROOT_DIR).has_value(); },
          {"/model/position/0", "/model/rotation/1", "/lights/0/position/2", "/lights/0/rotation/0", "/lights/0/size/1",
@@ -1749,7 +1749,6 @@ PT_CHECK(json_float_reads_refuse_float_overflow, Fast, Exact) {
          {"/0/widthMm", "/0/heightMm"}},
     };
 
-    std::vector<Loader> allLoaders = loaders;
     for (Loader& loader : allLoaders) {
         if (loader.floatFields.empty()) {
             for (const std::string& field : materialFields) {

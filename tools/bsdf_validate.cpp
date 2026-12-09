@@ -250,7 +250,6 @@ PT_CHECK(sample_density_consistency, Slow, Exact) {
     std::cout << "bsdf_validate: sample/pdf consistency, " << compared
               << " sampled directions re-evaluated (exact equality)\n";
     finish(ctx, ok, "sample_density_consistency failed; see the rows above");
-    return;
 }
 
 // One replicate's mean throughput at L0 = 1 over `draws` RQMC directions, in double: a float sum's ulp at 1e5 draws rivals the band.
@@ -313,9 +312,8 @@ bool withinBand(const ChannelEstimate& estimate, double expected, double t, doub
     return glm::all(glm::lessThanEqual(glm::abs(estimate.mean - expected), half));
 }
 
-// One-sided pass form: no channel's lower confidence limit, mean - t SE at the row's alpha Sidak-split over channels, above `bound`.
-bool belowBound(const ChannelEstimate& estimate, double bound, double rowAlpha, double tableError = 0.0) {
-    const double t = tools::stats::studentTTwoSided(2.0 * tools::stats::sidak(rowAlpha, 3), tools::stats::kReplicates - 1);
+// One-sided pass form: no channel's lower confidence limit, mean - t SE, above `bound`; t is one-sided at the channel-split row alpha.
+bool belowBound(const ChannelEstimate& estimate, double bound, double t, double tableError = 0.0) {
     return glm::all(glm::lessThanEqual(estimate.mean - (t * rowError(estimate, tableError)), glm::dvec3(bound)));
 }
 
@@ -381,7 +379,7 @@ PT_CHECK(strategy_coverage, Fast, Exact) {
                     inputs.transmissionWeight = transmission;
                 });
                 for (float ndotV : ndotVs) {
-                    const glm::vec3 wo(std::sqrt(std::max(0.0F, 1.0F - (ndotV * ndotV))), 0.0F, ndotV);
+                    const glm::vec3 wo = viewAt(ndotV);
                     const pathtracer::scene::BsdfClosure closure = tools::fixtures::closureOf(params, wo);
                     for (int mi = 0; mi < 2 * kMuNodes; ++mi) {
                         const float z = -1.0F + ((static_cast<float>(mi) + 0.5F) / kMuNodes);
@@ -425,7 +423,6 @@ PT_CHECK(strategy_coverage, Fast, Exact) {
     std::cout << "  strategy coverage: " << valued << " valued directions (" << farValued << " far-side), "
               << uncovered << " with zero mixture density\n";
     finish(ctx, ok, "strategy_coverage failed; see the rows above");
-    return;
 }
 
 // Furnace through sampleBsdf over both hemispheres: bound 1.0, except on the exiting side below the critical angle where eta^2 is correct.
@@ -465,13 +462,14 @@ PT_CHECK(furnace_energy_bound, Slow, Statistical) {
     }
 
     ctx.plan(static_cast<int>(rows.size()));
-    const double rowAlpha = ctx.alpha();
+    // One-sided t at the row alpha, Sidak-split over the three channels: the same for every row.
+    const double t = tools::stats::studentTTwoSided(2.0 * tools::stats::sidak(ctx.alpha(), 3), tools::stats::kReplicates - 1);
     for (const Row& row : rows) {
-        const glm::vec3 wo(std::sqrt(std::max(0.0F, 1.0F - (row.ndotV * row.ndotV))), 0.0F, row.ndotV);
+        const glm::vec3 wo = viewAt(row.ndotV);
         const ChannelEstimate lo = furnace(ctx, row.label, row.surface, wo, kDraws);
         // The bound is physical; the tables' asserted error lets the expected energy sit that far above it.
         const double tableError = pathtracer::scene::walkTableError(tools::fixtures::closureOf(row.surface, wo));
-        PT_EXPECT(ctx, belowBound(lo, row.bound + row.floor, rowAlpha, tableError),
+        PT_EXPECT(ctx, belowBound(lo, row.bound + row.floor, t, tableError),
                   rowDetail(row.label, lo, row.bound, 0.0, row.floor) + " (upper bound)");
     }
 }
@@ -516,7 +514,7 @@ PT_CHECK(white_furnace_two_sided, Slow, Statistical) {
     const double t = channelT(ctx.alpha());
     std::cout << "bsdf_validate: white furnace energy (1.0 = perfectly energy-conserving)\n";
     for (const WhiteFurnaceCase& entry : cases) {
-        const glm::vec3 wo(std::sqrt(std::max(0.0F, 1.0F - (entry.ndotV * entry.ndotV))), 0.0F, entry.ndotV);
+        const glm::vec3 wo = viewAt(entry.ndotV);
         for (const Lobe& lobe : lobes) {
             const std::string label = std::string(lobe.name) + " r=" + std::to_string(entry.roughness) + " mu=" + std::to_string(entry.ndotV) +
                                       (entry.offGrid ? " (off-grid)" : "");
@@ -549,7 +547,7 @@ PT_CHECK(eon_diffuse_furnace, Slow, Statistical) {
                 const float ndotV = ndotVs[v];
                 // Seeded by (metallic, ndotV) only, not diffuseRoughness: the exact assertion needs both readings to draw one sequence.
                 const std::string seedLabel = "metallic " + std::to_string(metallic) + " mu " + std::to_string(ndotV);
-                const glm::vec3 wo(std::sqrt(std::max(0.0F, 1.0F - (ndotV * ndotV))), 0.0F, ndotV);
+                const glm::vec3 wo = viewAt(ndotV);
                 const ChannelEstimate lo = furnace(ctx, seedLabel, makeParams(kRoughness, metallic, 0.0F, diffuseRoughness), wo, kDraws);
                 const std::string detail = rowDetail(seedLabel + " diffuseRoughness " + std::to_string(diffuseRoughness), lo, 1.0, t, floor);
                 std::cout << "  " << detail << '\n';
@@ -749,7 +747,6 @@ PT_CHECK(index_matched_glossy_layer, Fast, Exact) {
         ok = false;
     }
     finish(ctx, ok, "index_matched_glossy_layer failed; see the rows above");
-    return;
 }
 
 // One replicate's mean throughput with transmitted draws divided by eta^2, putting every sample in the energy domain; summed in double.
@@ -810,7 +807,7 @@ PT_CHECK(transmissive_energy_balance, Slow, Statistical) {
     const double t = channelT(ctx.alpha());
     std::cout << "bsdf_validate: transmissive energy balance (1.0 = perfectly energy-conserving)\n";
     for (const Row& row : rows) {
-        const glm::vec3 wo(std::sqrt(std::max(0.0F, 1.0F - (row.ndotV * row.ndotV))), 0.0F, row.ndotV);
+        const glm::vec3 wo = viewAt(row.ndotV);
         const ChannelEstimate lo = channelEstimate(tools::fixtures::replicated(ctx.threads(), ctx.subSeed(row.label), [&](std::uint64_t seed) {
             return transmissiveEnergyLo(row.surface, wo, kDraws, static_cast<std::uint32_t>(seed));
         }));
@@ -944,7 +941,7 @@ PT_CHECK(transmission_tint, Fast, Exact) {
     std::cout << "bsdf_validate: transmission tint convention (transmissionColor tints transmission, baseColor does not)\n";
     for (float ndotV : ndotVs) {
         ++seed;
-        const glm::vec3 wo(std::sqrt(std::max(0.0F, 1.0F - (ndotV * ndotV))), 0.0F, ndotV);
+        const glm::vec3 wo = viewAt(ndotV);
         const glm::vec3 wi = refractAboutZ(wo, 1.0F / 1.5F);
         for (float roughness : roughnesses) {
             const auto rough = [&](const glm::vec3& bc, const glm::vec3& tn) {
@@ -970,7 +967,6 @@ PT_CHECK(transmission_tint, Fast, Exact) {
         ok = false;
     }
     finish(ctx, ok, "transmission_tint failed; see the rows above");
-    return;
 }
 
 // Unpolarized dielectric Fresnel, entering orientation, in double: the reference the interface's Fresnel is measured against.
@@ -1033,7 +1029,6 @@ PT_CHECK(average_fresnel, Fast, Exact) {
     }
 
     finish(ctx, ok, "average_fresnel failed; see the rows above");
-    return;
 }
 
 // --- Independent reference for the reflect-side albedo table: the generator's measure under a different rule, Simpson in phi.
@@ -1229,7 +1224,6 @@ PT_CHECK(albedo_table_interpolation, Slow, Exact) {
         }
     }
     finish(ctx, ok, "albedo_table_interpolation failed; see the rows above");
-    return;
 }
 
 // Exact-Fresnel dielectric reflection albedo R(mu) in double, the escape table's reflect channel on the reflect side's measure.
@@ -1405,7 +1399,6 @@ PT_CHECK(cauchy_dispersion, Fast, Exact) {
         }
     }
     finish(ctx, ok, "cauchy_dispersion failed; see the rows above");
-    return;
 }
 
 // Metal F82 via the public API at the mirrored pair, smooth enough that multiple scattering is negligible: f = K * F82, so ratios are F's.
@@ -1679,7 +1672,6 @@ PT_CHECK(dielectric_fresnel, Fast, Exact) {
     std::cout << "  dielectric Fresnel: " << rowsChecked << " points vs reference, "
               << indexMatchedRows << " index-matched rows at exactly zero\n";
     finish(ctx, ok, "dielectric_fresnel failed; see the rows above");
-    return;
 }
 
 // Helmholtz reciprocity per slab: the reflections and EON are symmetric; OpenPBR's albedo-scaling weight on the diffuse is wo's alone.
@@ -1727,7 +1719,6 @@ PT_CHECK(reciprocity, Fast, Exact) {
         }
     }
     finish(ctx, ok, "reciprocity failed; see the rows above");
-    return;
 }
 
 // eta^2-corrected transmission reciprocity of the closed forms; the walks' 2+ orders hold it in expectation (dielectric_multi_reciprocity).
@@ -1753,7 +1744,7 @@ PT_CHECK(transmission_reciprocity, Fast, Exact) {
                 inputs.transmissionWeight = 1.0F;
             });
             for (float mu : cosines) {
-                const glm::vec3 wo(std::sqrt(std::max(0.0F, 1.0F - (mu * mu))), 0.0F, mu);
+                const glm::vec3 wo = viewAt(mu);
                 const glm::vec3 refracted =
                     glm::refract(-wo, glm::vec3(0.0F, 0.0F, 1.0F), 1.0F / ior);
                 for (float offset : offsets) {
@@ -1796,7 +1787,6 @@ PT_CHECK(transmission_reciprocity, Fast, Exact) {
     }
     std::cout << "  transmission reciprocity: " << pairsSeen << " non-zero pairs\n";
     finish(ctx, ok, "transmission_reciprocity failed; see the rows above");
-    return;
 }
 
 // Transmission at ior 1, needing no reference: the only check reaching the Snell block's cos^2 TIR predicate there, at every roughness.
@@ -1821,11 +1811,13 @@ PT_CHECK(index_matched_transmission, Fast, Exact) {
     int roughRejections = 0;
     int transmittedAtNormal = -1;   // set by the first row, cos 1, where no formulation can report TIR
     std::cout << "bsdf_validate: index-matched transmission, straight through at every angle (ior 1)\n";
+    Surface smoothParams = makeTransmissiveTintParams(kSmoothRoughness, glm::vec3(1.0F), tint);
+    smoothParams.specularIor = 1.0F;
+    Surface roughParams = smoothParams;
+    roughParams.specularRoughness = kRoughRoughness;
     for (float cosine : cosines) {
         const float sine = std::sqrt(std::max(0.0F, 1.0F - (cosine * cosine)));
         const glm::vec3 wo(sine, 0.0F, cosine);
-        Surface smoothParams = makeTransmissiveTintParams(kSmoothRoughness, glm::vec3(1.0F), tint);
-        smoothParams.specularIor = 1.0F;
         pathtracer::scene::Sampler sampler(0, 0, 0, 1, 9100U);
         const std::optional<pathtracer::scene::BsdfSample> smooth =
             tools::fixtures::sampleBsdf(smoothParams, wo, sampler);
@@ -1856,8 +1848,6 @@ PT_CHECK(index_matched_transmission, Fast, Exact) {
         }
 
         // The rough draws must select that same delta branch and carry that same throughput; every draw is asserted, not merely counted.
-        Surface roughParams = smoothParams;
-        roughParams.specularRoughness = kRoughRoughness;
         int rejected = 0;
         int transmitted = 0;
         int notDelta = 0;
@@ -1964,20 +1954,16 @@ PT_CHECK(index_matched_transmission, Fast, Exact) {
               << ", worst chromaticity spread " << worstChromaticity << ", rough rejections "
               << roughRejections << " of " << kRoughDraws * static_cast<int>(cosines.size()) << '\n';
     finish(ctx, ok, "index_matched_transmission failed; see the rows above");
-    return;
 }
 
 
 // --- Total internal reflection past the critical angle: the interface reflects all the energy, no transmitted direction existing.
-namespace {
 
 // cos of the critical angle leaving the denser medium, sqrt(1 - (etaT/etaI)^2), stated independently of cos2Transmitted.
 double criticalCosine(double iorDense) {
     const double ratio = 1.0 / iorDense;
     return std::sqrt(std::max(0.0, 1.0 - (ratio * ratio)));
 }
-
-}  // namespace
 
     // Inside the TIR cone there is no transmitted direction at all, so a draw reporting one is energy arriving where Snell cannot reach.
 PT_CHECK(critical_angle_onset, Fast, Exact) {
@@ -2030,7 +2016,6 @@ PT_CHECK(critical_angle_onset, Fast, Exact) {
     }
     std::cout << "  rows " << rowsChecked << ", worst reflectance just outside the cone " << worstOutside << '\n';
     finish(ctx, ok, "critical_angle_onset failed; see the rows above");
-    return;
 }
 
 // The two macro-normal TIR sites share one cos2Transmitted predicate; not asserted on the rough branch, which decides per microfacet.
@@ -2099,7 +2084,6 @@ PT_CHECK(tir_predicate_agreement, Fast, Exact) {
     }
     std::cout << "  rows " << rowsChecked << '\n';
     finish(ctx, ok, "tir_predicate_agreement failed; see the rows above");
-    return;
 }
 
 }  // namespace
@@ -2246,7 +2230,6 @@ PT_CHECK(sampling_chi_square, Slow, Statistical) {
               << kSampleCount << " draws each, worst p-value " << worstP << " against a Sidak threshold of "
               << perCase << "\n";
     finish(ctx, ok, "sampling_chi_square failed; see the rows above");
-    return;
 }
 
 // Roughness 0 reflects as a delta (OpenPBR's smooth limit): every reflection draw is the mirror at pdf 0, and there is no continuous value.
@@ -2268,7 +2251,7 @@ PT_CHECK(smooth_reflection_is_a_delta, Fast, Exact) {
     int reflections = 0;
     for (const SmoothCase& testCase : cases) {
         for (float ndotV : ndotVs) {
-            const glm::vec3 wo(std::sqrt(std::max(0.0F, 1.0F - (ndotV * ndotV))), 0.0F, ndotV);
+            const glm::vec3 wo = viewAt(ndotV);
             const glm::vec3 mirror(-wo.x, -wo.y, wo.z);
             const glm::vec3 fresnel = viewFresnel(testCase.params, ndotV);
             if (!(maxChannel(evaluateSeeded(testCase.params, wo, mirror).specular) == 0.0F)) {
@@ -2643,7 +2626,7 @@ PT_CHECK(coat_darkening, Fast, Exact) {
                 const Surface coat = coated(makeParams(0.0F, 1.0F, 0.0F), weight, glm::vec3(1.0F), 0.0F, static_cast<float>(kCoatIor), darkening);
                 Surface metal = coat;
                 metal.baseColor = Rgb(static_cast<float>(kF0));
-                const glm::vec3 wo(std::sqrt(std::max(0.0F, 1.0F - (mu * mu))), 0.0F, mu);
+                const glm::vec3 wo = viewAt(mu);
                 const pathtracer::scene::BsdfClosure closure = tools::fixtures::closureOf(metal, wo);
                 const double fresnel = referenceDielectricFresnel(mu, kCoatIor);
                 const double delta = (1.0 - fresnel) / (1.0 - (kF0 * fresnel));
@@ -2759,7 +2742,7 @@ PT_CHECK(fuzz_ltc_normalisation, Slow, Exact) {
     for (float roughness : {0.2F, 0.5F, 1.0F}) {
         for (float mu : {1.0F, 0.6F, 0.2F}) {
             const Surface fuzz = fuzzed(black, 1.0F, glm::vec3(1.0F), roughness);
-            const glm::vec3 wo(std::sqrt(std::max(0.0F, 1.0F - (mu * mu))), 0.0F, mu);
+            const glm::vec3 wo = viewAt(mu);
             const pathtracer::scene::BsdfClosure closure = tools::fixtures::closureOf(fuzz, wo);
             const auto integrate = [&](auto read) {
                 return simpson(0.0, 1.0, kPanels, [&](double z) {
@@ -2863,8 +2846,9 @@ PT_CHECK(thin_film_against_spectral_reference, Fast, Exact) {
                 const glm::dvec3 metallic(viewFresnel(metal, cosine));
                 const glm::dvec3 reference = referenceFilm(cosine, filmIor, thickness * 1000.0,
                                                            {referenceConductorIor(r.x, g.x), referenceConductorIor(r.y, g.y), referenceConductorIor(r.z, g.z)});
-                worstConductor = std::max(worstConductor, static_cast<double>(maxChannel(glm::vec3(glm::abs(metallic - reference)))));
-                if (!(error <= kDielectricTolerance) || !(maxChannel(glm::vec3(glm::abs(metallic - reference))) <= kConductorTolerance)) {
+                const float conductorError = maxChannel(glm::vec3(glm::abs(metallic - reference)));
+                worstConductor = std::max(worstConductor, static_cast<double>(conductorError));
+                if (!(error <= kDielectricTolerance) || !(conductorError <= kConductorTolerance)) {
                     std::cerr << "bsdf_validate: FAILED thin film at n=" << filmIor << " d=" << thickness << "um cos=" << cosine << ": glass "
                               << measured.x << " vs " << expected.x << ", metal " << metallic.x << " vs " << reference.x << '\n';
                     ok = false;
@@ -2944,7 +2928,7 @@ PT_CHECK(filmed_albedo_matches_lobe, Slow, Exact) {
         for (float thickness : {0.3F, 0.8F}) {
             for (float mu : {1.0F, 0.6F, 0.25F}) {
                 const Surface surface = filmed(makeParams(roughness, 0.0F, 0.0F), 1.0F, thickness, 1.33F);
-                const glm::vec3 wo(std::sqrt(std::max(0.0F, 1.0F - (mu * mu))), 0.0F, mu);
+                const glm::vec3 wo = viewAt(mu);
                 const pathtracer::scene::BsdfClosure closure = tools::fixtures::closureOf(surface, wo);
                 const glm::dvec3 integral = simpson(0.0, 1.0, kPanels, [&](double z) {
                     const double sine = std::sqrt(std::max(0.0, 1.0 - (z * z)));
@@ -3382,6 +3366,7 @@ PT_CHECK(interface_walk_sampling_matches_evaluation, Slow, Statistical) {
     ctx.plan(1);
     // Each case tests its bins and its walk's total energy.
     const double perBin = tools::stats::sidak(ctx.alpha(), static_cast<int>(cases.size()) * (kBins + 1));
+    const double tBin = tools::stats::studentTTwoSided(perBin, kEvaluationsPerBin - 1.0);
     const auto binOf = [](const glm::vec3& w) {
         const int ci = std::min(static_cast<int>((w.z + 1.0F) * 0.5F * kCosBins), kCosBins - 1);
         float phi = std::atan2(w.y, w.x);
@@ -3428,8 +3413,7 @@ PT_CHECK(interface_walk_sampling_matches_evaluation, Slow, Statistical) {
             // Under H0 a draw X in the bin has E[X^2] <= max(X) E[X], E[X] the evaluated mean; a rarely hit bin's sample variance misses.
             const double drawnVariance = std::max(sampled.sampleVariance(), maxWeight * std::max(evaluated.mean(), 0.0)) / kSampleCount;
             const double evaluatedError = evaluated.standardError();
-            const double half = tools::stats::studentTTwoSided(perBin, kEvaluationsPerBin - 1.0) *
-                                std::sqrt(drawnVariance + (evaluatedError * evaluatedError));
+            const double half = tBin * std::sqrt(drawnVariance + (evaluatedError * evaluatedError));
             if (!(std::abs(sampled.mean() - evaluated.mean()) <= half)) {
                 std::cerr << "bsdf_validate: FAILED " << c.name << " bin " << b << ": drawn " << sampled.mean() << ", evaluated "
                           << evaluated.mean() << ", band +-" << half << '\n';
@@ -3437,7 +3421,7 @@ PT_CHECK(interface_walk_sampling_matches_evaluation, Slow, Statistical) {
             }
         }
         const double totalError = std::sqrt((drawnTotal.standardError() * drawnTotal.standardError()) + evaluatedVariance);
-        const double totalHalf = tools::stats::studentTTwoSided(perBin, kEvaluationsPerBin - 1.0) * totalError;
+        const double totalHalf = tBin * totalError;
         const bool totalOk = std::abs(drawnTotal.mean() - evaluatedTotal) <= totalHalf;
         ok = ok && totalOk;
         std::cout << "  " << c.name << ": walk energy drawn " << drawnTotal.mean() << ", evaluated " << evaluatedTotal << " +/- " << totalHalf
@@ -3658,6 +3642,7 @@ PT_CHECK(normal_map_sampling_matches_evaluation, Slow, Statistical) {
     ctx.plan(1);
     // Each case tests its bins and NEE's total share.
     const double perBin = tools::stats::sidak(ctx.alpha(), static_cast<int>(cases.size()) * (kBins + 1));
+    const double tBin = tools::stats::studentTTwoSided(perBin, kEvaluationsPerBin - 1.0);
     // Uniform over a bin's solid angle, (dz, dphi) being area-preserving on the sphere; every bin has this area.
     const double area = (2.0 / kCosBins) * (2.0 * kPiDouble / kPhiBins);
     const auto lightPdf = static_cast<float>(1.0 / area);
@@ -3729,8 +3714,7 @@ PT_CHECK(normal_map_sampling_matches_evaluation, Slow, Statistical) {
             const double drawnVariance = std::max(sampled.sampleVariance(), maxShare * std::max(estimate.mean(), 0.0)) / kSampleCount;
             const double evaluatedVarianceOfMean =
                 std::max(estimate.sampleVariance(), maxEvaluated * std::max(sampled.mean(), 0.0)) / kEvaluationsPerBin;
-            const double half =
-                tools::stats::studentTTwoSided(perBin, kEvaluationsPerBin - 1.0) * std::sqrt(drawnVariance + evaluatedVarianceOfMean);
+            const double half = tBin * std::sqrt(drawnVariance + evaluatedVarianceOfMean);
             if (!(std::abs(sampled.mean() - estimate.mean()) <= half)) {
                 std::cerr << "bsdf_validate: FAILED " << c.name << " bin " << b << ": drawn " << sampled.mean() << ", evaluated "
                           << estimate.mean() << ", band +-" << half << '\n';
@@ -3738,7 +3722,7 @@ PT_CHECK(normal_map_sampling_matches_evaluation, Slow, Statistical) {
             }
         }
         const double totalError = std::sqrt((drawnTotal.standardError() * drawnTotal.standardError()) + evaluatedVariance);
-        const double totalHalf = tools::stats::studentTTwoSided(perBin, kEvaluationsPerBin - 1.0) * totalError;
+        const double totalHalf = tBin * totalError;
         const bool totalOk = std::abs(drawnTotal.mean() - evaluatedTotal) <= totalHalf;
         ok = ok && totalOk && pdfShared;
         std::cout << "  " << c.name << ": NEE's share drawn " << drawnTotal.mean() << ", evaluated " << evaluatedTotal << " +/- " << totalHalf
@@ -4047,10 +4031,8 @@ PT_CHECK(lobe_pdf_is_the_drawn_technique_density, Fast, Exact) {
                 continue;
             }
             // All mass on t: the draw is t's and the mixture density t's alone, while every slab's own density is still evaluated.
-            pathtracer::scene::BsdfClosure single = closure;
-            single.mass.fill(0.0F);
-            single.mass[t] = 1.0F;
             const auto technique = static_cast<Technique>(t);
+            const pathtracer::scene::BsdfClosure single = drawingOnly(closure, technique);
             for (int i = 0; i < kDraws; ++i) {
                 pathtracer::scene::Sampler sampler(0, 0, i, kDraws, 9200U);
                 const std::optional<pathtracer::scene::BsdfSample> sample = pathtracer::scene::sampleBsdf(single, sampler, sampler);
@@ -4108,9 +4090,7 @@ PT_CHECK(delta_value_is_the_delta_draws, Fast, Exact) {
             if (!(closure.mass[t] > 0.0F)) {
                 continue;
             }
-            pathtracer::scene::BsdfClosure single = closure;
-            single.mass.fill(0.0F);
-            single.mass[t] = 1.0F;
+            const pathtracer::scene::BsdfClosure single = drawingOnly(closure, static_cast<pathtracer::scene::Technique>(t));
             pathtracer::scene::Sampler sampler(0, 0, 0, 1, 1U);
             pathtracer::scene::Sampler walk(0, 0, 0, 1, 2U);
             const std::optional<pathtracer::scene::BsdfSample> sample = pathtracer::scene::sampleBsdf(single, sampler, walk);

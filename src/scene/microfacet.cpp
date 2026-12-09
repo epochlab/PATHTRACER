@@ -59,6 +59,18 @@ struct AlbedoSplit {
     [[nodiscard]] SampledSpectrum at(const SampledSpectrum& f0, const SampledSpectrum& k) const { return (f0 * a) + b - (k * c); }
 };
 
+// The axis position of x on a uniform grid of res nodes over [0, 1].
+struct Axis {
+    int i0;
+    float t;
+};
+
+Axis axisAt(float x, int res) {
+    const float f = std::clamp(x, 0.0F, 1.0F) * static_cast<float>(res - 1);
+    const int i0 = std::min(static_cast<int>(f), res - 2);
+    return {i0, f - static_cast<float>(i0)};
+}
+
 // The bilinear cell of the reflect tables, indexed by sqrt(mu): E reaches its plateau over mu ~ alpha, under a cell if uniform.
 struct AlbedoCell {
     int i0;
@@ -72,11 +84,9 @@ struct AlbedoCell {
 };
 
 AlbedoCell albedoCell(float mu, float roughness) {
-    const float rf = std::clamp(roughness, 0.0F, 1.0F) * (kAlbedoRoughnessRes - 1);
-    const float mf = std::sqrt(std::clamp(mu, 0.0F, 1.0F)) * (kAlbedoMuRes - 1);
-    const int r0 = std::min(static_cast<int>(rf), kAlbedoRoughnessRes - 2);
-    const int m0 = std::min(static_cast<int>(mf), kAlbedoMuRes - 2);
-    return {(r0 * kAlbedoMuRes) + m0, ((r0 + 1) * kAlbedoMuRes) + m0, mf - static_cast<float>(m0), rf - static_cast<float>(r0)};
+    const Axis r = axisAt(roughness, kAlbedoRoughnessRes);
+    const Axis m = axisAt(std::sqrt(std::clamp(mu, 0.0F, 1.0F)), kAlbedoMuRes);
+    return {(r.i0 * kAlbedoMuRes) + m.i0, ((r.i0 + 1) * kAlbedoMuRes) + m.i0, m.t, r.t};
 }
 
 AlbedoSplit directionalAlbedo(float mu, float roughness) {
@@ -87,13 +97,6 @@ AlbedoSplit directionalAlbedo(float mu, float roughness) {
 // The wi side needs the deficit alone: one table read, not four.
 float directionalDeficit(float mu, float roughness) { return albedoCell(mu, roughness).read(kAlbedoDeficit); }
 
-// The cosine-weighted mean deficit 1 - Eavg, the Kulla-Conty lobe's normaliser, linear in roughness.
-float averageDeficit(float roughness) {
-    const float rf = std::clamp(roughness, 0.0F, 1.0F) * (kAlbedoRoughnessRes - 1);
-    const int r0 = std::min(static_cast<int>(rf), kAlbedoRoughnessRes - 2);
-    return lerp1(kAlbedoAvgDeficit[r0], kAlbedoAvgDeficit[r0 + 1], rf - static_cast<float>(r0));
-}
-
 // --- The conductor's Kulla-Conty lobe, drawn from its own (1-E)cos shape; cosine sampling costs up to +17.3 relative variance.
 struct MsReflectRow {
     int base;
@@ -101,9 +104,8 @@ struct MsReflectRow {
 };
 
 MsReflectRow msReflectRow(float roughness) {
-    const float rf = std::clamp(roughness, 0.0F, 1.0F) * (kAlbedoRoughnessRes - 1);
-    const int r0 = std::min(static_cast<int>(rf), kAlbedoRoughnessRes - 2);
-    return {r0 * kMsReflectMuRes, rf - static_cast<float>(r0)};
+    const Axis r = axisAt(roughness, kAlbedoRoughnessRes);
+    return {r.i0 * kMsReflectMuRes, r.t};
 }
 
 float msReflectDensity(const MsReflectRow& row, int index) {
@@ -117,10 +119,8 @@ float msReflectCdf(const MsReflectRow& row, int index) {
 // Solid-angle density: the mu density over 2*pi of azimuth. Uniform in mu, not sqrt(mu), this being the sampling grid.
 float msReflectPdf(float mu, float roughness) {
     const MsReflectRow row = msReflectRow(roughness);
-    const float mf = std::clamp(mu, 0.0F, 1.0F) * (kMsReflectMuRes - 1);
-    const int m0 = std::min(static_cast<int>(mf), kMsReflectMuRes - 2);
-    const float mt = mf - static_cast<float>(m0);
-    return lerp1(msReflectDensity(row, m0), msReflectDensity(row, m0 + 1), mt) / (2.0F * kPi);
+    const Axis m = axisAt(mu, kMsReflectMuRes);
+    return lerp1(msReflectDensity(row, m.i0), msReflectDensity(row, m.i0 + 1), m.t) / (2.0F * kPi);
 }
 
 // Exact inversion of a tabulated piecewise-linear density over mu; u lands in a cell of positive mass, so only c = 0 needs its limit.
@@ -168,13 +168,12 @@ struct EscapeRow {
 
 // The (roughness, eta) bilinear weights of the escape tables, so each directional read is one mu interpolation over four rows.
 EscapeRow escapeRow(float roughness, float eta) {
-    const float rf = std::clamp(roughness, 0.0F, 1.0F) * (kTransmitRoughnessRes - 1);
+    const Axis r = axisAt(roughness, kTransmitRoughnessRes);
     const float ef = etaAxisCoord(eta);
-    const int r0 = std::min(static_cast<int>(rf), kTransmitRoughnessRes - 2);
     const int e0 = std::min(static_cast<int>(ef), kEtaRes - 2);
-    const float rt = rf - static_cast<float>(r0);
+    const float rt = r.t;
     const float et = ef - static_cast<float>(e0);
-    const int base0 = (r0 * kTransmitMuRes * kEtaRes) + e0;
+    const int base0 = (r.i0 * kTransmitMuRes * kEtaRes) + e0;
     const int base1 = base0 + (kTransmitMuRes * kEtaRes);
     return {{base0, base0 + 1, base1, base1 + 1}, {(1.0F - rt) * (1.0F - et), (1.0F - rt) * et, rt * (1.0F - et), rt * et}};
 }
@@ -190,9 +189,8 @@ float escapeBlend(const Table& table, const EscapeRow& row, int index) {
 // The generator's escapeMu axis: nodes uniform in sqrt(mu), dense where E climbs from its grazing limit.
 template <typename Table>
 float escapeAt(const Table& table, const EscapeRow& row, float mu) {
-    const float mf = std::sqrt(std::clamp(mu, 0.0F, 1.0F)) * (kTransmitMuRes - 1);
-    const int m0 = std::min(static_cast<int>(mf), kTransmitMuRes - 2);
-    return lerp1(escapeBlend(table, row, m0), escapeBlend(table, row, m0 + 1), mf - static_cast<float>(m0));
+    const Axis m = axisAt(std::sqrt(std::clamp(mu, 0.0F, 1.0F)), kTransmitMuRes);
+    return lerp1(escapeBlend(table, row, m.i0), escapeBlend(table, row, m.i0 + 1), m.t);
 }
 
 // Kulla-Conty tint from the mean deficit 1 - Eavg: the share of (1-E) energy surviving repeated bounces. Exactly 1 at Favg=1.
@@ -256,15 +254,11 @@ float f82Moment(float mu, float f0, float k) {
 // E[F] under the reflect kernel at (roughness, mu): its Gauss rule blended bilinearly between the four grid rules about the point.
 template <typename Fresnel>
 SampledSpectrum kernelExpectation(float roughness, float mu, Fresnel fresnel) {
-    const float rf = std::clamp(roughness, 0.0F, 1.0F) * (kKernelRoughnessRes - 1);
-    const float mf = std::sqrt(std::clamp(mu, 0.0F, 1.0F)) * (kKernelMuRes - 1);
-    const int r0 = std::min(static_cast<int>(rf), kKernelRoughnessRes - 2);
-    const int m0 = std::min(static_cast<int>(mf), kKernelMuRes - 2);
-    const float rt = rf - static_cast<float>(r0);
-    const float mt = mf - static_cast<float>(m0);
+    const Axis r = axisAt(roughness, kKernelRoughnessRes);
+    const Axis m = axisAt(std::sqrt(std::clamp(mu, 0.0F, 1.0F)), kKernelMuRes);
     const auto blend = [&](const auto& table, int k) {
-        const auto at = [&](int r, int m) { return table[(((r * kKernelMuRes) + m) * kKernelOrder) + k]; };
-        return lerp1(lerp1(at(r0, m0), at(r0, m0 + 1), mt), lerp1(at(r0 + 1, m0), at(r0 + 1, m0 + 1), mt), rt);
+        const auto at = [&](int ri, int mi) { return table[(((ri * kKernelMuRes) + mi) * kKernelOrder) + k]; };
+        return lerp1(lerp1(at(r.i0, m.i0), at(r.i0, m.i0 + 1), m.t), lerp1(at(r.i0 + 1, m.i0), at(r.i0 + 1, m.i0 + 1), m.t), r.t);
     };
     SampledSpectrum expectation(0.0F);
     for (int k = 0; k < kKernelOrder; ++k) {
@@ -320,18 +314,6 @@ struct AnisoCell {
     }
 };
 
-// The axis position of x on a uniform grid of res nodes over [0, 1].
-struct Axis {
-    int i0;
-    float t;
-};
-
-Axis axisAt(float x, int res) {
-    const float f = std::clamp(x, 0.0F, 1.0F) * static_cast<float>(res - 1);
-    const int i0 = std::min(static_cast<int>(f), res - 2);
-    return {i0, f - static_cast<float>(i0)};
-}
-
 float lerpWeight(const Axis& axis, int upper) { return upper != 0 ? axis.t : 1.0F - axis.t; }
 
 // The tables' rows about (roughness, anisotropy): per slab, so each direction's lookup computes only its mu and azimuth axes.
@@ -385,13 +367,6 @@ SampledSpectrum anisoKernelExpectation(const AnisoCell& cell, Fresnel fresnel) {
         expectation += cell.weight[c] * corner;
     }
     return expectation;
-}
-
-// E[F] under the reflect kernel at wo: the isotropic (roughness, mu) rules, or the anisotropic ones at wo's azimuth from the tangent.
-template <typename Fresnel>
-SampledSpectrum reflectExpectation(float roughness, float anisotropy, const glm::vec3& wo, Fresnel fresnel) {
-    return anisotropy > 0.0F ? anisoKernelExpectation(anisoCell(anisoRows(roughness, anisotropy), wo), fresnel)
-                             : kernelExpectation(roughness, wo.z, fresnel);
 }
 
 // The anisotropic microsurface's cosine-weighted mean deficit 1 - Eavg, bilinear over its rows.
@@ -507,7 +482,11 @@ glm::vec4 directionalAlbedoSplit(float mu, float roughness) {
     return {split.a, split.b, split.c, split.deficit};
 }
 
-float averageAlbedoDeficit(float roughness) { return averageDeficit(roughness); }
+// The cosine-weighted mean deficit 1 - Eavg, the Kulla-Conty lobe's normaliser, linear in roughness.
+float averageAlbedoDeficit(float roughness) {
+    const Axis r = axisAt(roughness, kAlbedoRoughnessRes);
+    return lerp1(kAlbedoAvgDeficit[r.i0], kAlbedoAvgDeficit[r.i0 + 1], r.t);
+}
 
 // The grid the two lookups index, described rather than transcribed. Both axes edge-aligned, so 0 and res-1 are exact endpoints.
 glm::ivec2 albedoGridRes() { return {kAlbedoRoughnessRes, kAlbedoMuRes}; }
@@ -568,7 +547,7 @@ ConductorSlab makeConductorSlab(float roughness, float anisotropy, const Sampled
         const AlbedoSplit albedo = directionalAlbedo(wo.z, roughness);
         single = split ? scale * albedo.at(f0, slab.k) : kernel(bare);
         deficit = albedo.deficit;
-        deficitAvg = averageDeficit(roughness);
+        deficitAvg = averageAlbedoDeficit(roughness);
     }
     SampledSpectrum average = scale * metalFresnelAvg(f0, tint);
     // The film's Fresnel has no split: its albedo is the reflect kernel's Gauss rule over it, its average the 2 mu dmu rule's.
@@ -594,15 +573,8 @@ namespace {
 // Fresnel-matched and unfilmed: the interface reflects nothing at any angle.
 bool isIndexMatched(const DielectricSlab& slab) { return slab.fresnelEtaI == slab.fresnelEtaT && slab.film.weight == 0.0F; }
 
-// The interface's untinted reflection at mu by the escape tables at the Fresnel ratio: single scattering and the walks' 2+ orders.
-struct InterfaceReflection {
-    float single;
-    float multi;
-};
-
 // The anisotropic interface's 2+ reflection less the isotropic table's at its r: the kAniso cell over the correction's log-eta axis.
-float anisoMultiReflectDelta(float roughness, float anisotropy, float eta, const glm::vec3& w) {
-    const AnisoCell cell = anisoCell(anisoRows(roughness, anisotropy), w);
+float anisoMultiReflectDelta(const AnisoCell& cell, float eta) {
     const Axis e = axisAt(logEtaFraction(eta), kAnisoEtaRes);
     float delta = 0.0F;
     for (int c = 0; c < AnisoCell::kCorners; ++c) {
@@ -612,13 +584,14 @@ float anisoMultiReflectDelta(float roughness, float anisotropy, float eta, const
     return delta;
 }
 
-InterfaceReflection interfaceReflection(const EscapeRow& row, float roughness, float anisotropy, float eta, const glm::vec3& w) {
+// The interface's untinted 2+ reflection at w by the escape tables at the Fresnel ratio; cell is w's where anisotropic.
+float interfaceMultiReflect(const EscapeRow& row, const AnisoCell& cell, float anisotropy, float eta, const glm::vec3& w) {
     const float multi = escapeAt(kEscapeMultiReflect, row, w.z);
     if (!(anisotropy > 0.0F)) {
-        return {escapeAt(kEscapeReflect, row, w.z), multi};
+        return multi;
     }
     // Energy is never negative: the floor absorbs the paired walks' noise where both the table and its correction are near zero.
-    return {escapeAt(kEscapeReflect, row, w.z), std::max(multi + anisoMultiReflectDelta(roughness, anisotropy, eta, w), 0.0F)};
+    return std::max(multi + anisoMultiReflectDelta(cell, eta), 0.0F);
 }
 
 }  // namespace
@@ -658,7 +631,14 @@ DielectricSlab makeDielectricSlab(const InterfaceInputs& interface, const glm::v
         slab.transmitSingle = SampledSpectrum(1.0F);
         return slab;
     }
-    const auto kernel = [&](auto fresnel) { return reflectExpectation(interface.roughness, interface.anisotropy, wo, fresnel); };
+    // One anisotropic cell at wo serves every kernel rule and the 2+ correction, as in makeConductorSlab.
+    AnisoCell cell{};
+    if (interface.anisotropy > 0.0F) {
+        cell = anisoCell(anisoRows(interface.roughness, interface.anisotropy), wo);
+    }
+    const auto kernel = [&](auto fresnel) {
+        return interface.anisotropy > 0.0F ? anisoKernelExpectation(cell, fresnel) : kernelExpectation(interface.roughness, wo.z, fresnel);
+    };
     const auto filmed = [&](float x) { return interfaceFilm(slab, x, slab.fromBase); };
     // Fresnel-matched under a film: the bare interface reflects nothing and has no multiple scattering; the film alone reflects.
     if (interface.fresnelEtaI == interface.fresnelEtaT) {
@@ -669,16 +649,15 @@ DielectricSlab makeDielectricSlab(const InterfaceInputs& interface, const glm::v
     // The escape tables sit at OpenPBR's RMS-equivalent r (alpha_t^2 + alpha_b^2 = 2 r^4); anisotropy corrects their 2+ reflection.
     const float eta = interface.fresnelEtaI / interface.fresnelEtaT;
     const EscapeRow row = escapeRow(interface.roughness, eta);
-    const InterfaceReflection reflection = interfaceReflection(row, interface.roughness, interface.anisotropy, eta, wo);
     // Anisotropic single scattering is the 4D kernel's rule over the bare Fresnel, exact in azimuth; a film reshapes it the same way.
     const auto bare = [&](float x) { return SampledSpectrum(fresnelDielectric(x, interface.fresnelEtaI, interface.fresnelEtaT)); };
-    slab.reflectSingle = interface.anisotropy > 0.0F ? kernel(bare) : SampledSpectrum(reflection.single);
+    slab.reflectSingle = interface.anisotropy > 0.0F ? kernel(bare) : SampledSpectrum(escapeAt(kEscapeReflect, row, wo.z));
     if (slab.film.weight > 0.0F) {
         slab.reflectSingle = mix(slab.reflectSingle, kernel(filmed), slab.film.weight);
     }
     slab.transmitSingle = SampledSpectrum(escapeAt(kEscapeTransmit, row, wo.z));
     // The walk's 2+ order energy leaving each side: the selection masses and E_spec; the walk itself carries the exact directions.
-    slab.multiReflect = reflection.multi;
+    slab.multiReflect = interfaceMultiReflect(row, cell, interface.anisotropy, eta, wo);
     slab.multiTransmit = escapeAt(kEscapeMultiTransmit, row, wo.z);
     return slab;
 }
@@ -772,10 +751,14 @@ float reflectionAlbedo(float roughness, float anisotropy, float etaI, float etaT
     if (isSmooth(alphaForRoughness(roughness, anisotropy).x)) {
         return fresnelDielectric(w.z, etaI, etaT);
     }
-    const InterfaceReflection reflection = interfaceReflection(escapeRow(roughness, etaI / etaT), roughness, anisotropy, etaI / etaT, w);
+    const EscapeRow row = escapeRow(roughness, etaI / etaT);
+    AnisoCell cell{};
+    if (anisotropy > 0.0F) {
+        cell = anisoCell(anisoRows(roughness, anisotropy), w);
+    }
     const auto bare = [&](float x) { return SampledSpectrum(fresnelDielectric(x, etaI, etaT)); };
-    const float single = anisotropy > 0.0F ? anisoKernelExpectation(anisoCell(anisoRows(roughness, anisotropy), w), bare)[0] : reflection.single;
-    return single + reflection.multi;
+    const float single = anisotropy > 0.0F ? anisoKernelExpectation(cell, bare)[0] : escapeAt(kEscapeReflect, row, w.z);
+    return single + interfaceMultiReflect(row, cell, anisotropy, etaI / etaT, w);
 }
 
 namespace {

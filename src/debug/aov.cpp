@@ -1,6 +1,5 @@
 #include "pathtracer/debug/aov.h"
 
-#include "pathtracer/debug/aov_filters.h"
 #include "pathtracer/debug/aov_routing.h"
 #include "pathtracer/debug/colormap.h"
 

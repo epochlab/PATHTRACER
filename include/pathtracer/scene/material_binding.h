@@ -36,9 +36,6 @@ namespace pathtracer::scene {
 // The luminance in cd/m^2 `light` emits once placed as `placed`: its authored luminance, or its lumens over pi A sides.
 [[nodiscard]] float emittedLuminance(const pathtracer::config::LightConfig& light, const AreaLight& placed);
 
-// scene.json's model placement: translate * rotationXyz, the order every caller places the scene in.
-[[nodiscard]] glm::mat4 rootTransformOf(const pathtracer::config::ModelConfig& model);
-
 // Everything the root and light rotations are baked into: the triangle soup, its BVH, the lights and the per-instance bounds.
 struct SceneGeometry {
     LoadedModel model;  // the glTF's instances, then one per light, appended last

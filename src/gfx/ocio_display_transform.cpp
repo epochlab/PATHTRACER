@@ -20,11 +20,6 @@ namespace pathtracer::gfx {
 
 namespace {
 
-// Declared in ocio_display_transform.h so CPU-side consumers reproduce this exact transform -- see the header.
-constexpr const char* kBuiltinConfigName = kOcioConfigName;
-constexpr const char* kSceneColorSpace = kOcioSceneColorSpace;
-constexpr const char* kView = kOcioView;
-
 // Channel isolation after the exposure affine and before the display curve; the CPU bake isolates first, equal while gain is one scalar.
 constexpr const char* kChannelViewGlsl =
     "uniform int uChannelView;\n";
@@ -152,9 +147,9 @@ std::string buildRawFragmentSource() {
 // One LUT's fragment source through OCIO's Display/View API. Both displays resolve to pure Matrix+Gamma, verified against OCIO source.
 std::string buildOcioFragmentSource(const char* display, const char* functionName) {
     try {
-        const OCIO::ConstConfigRcPtr config = OCIO::Config::CreateFromBuiltinConfig(kBuiltinConfigName);
+        const OCIO::ConstConfigRcPtr config = OCIO::Config::CreateFromBuiltinConfig(kOcioConfigName);
         const OCIO::ConstProcessorRcPtr processor = config->getProcessor(
-            kSceneColorSpace, display, kView, OCIO::TRANSFORM_DIR_FORWARD);
+            kOcioSceneColorSpace, display, kOcioView, OCIO::TRANSFORM_DIR_FORWARD);
         const OCIO::ConstGPUProcessorRcPtr gpuProcessor = processor->getDefaultGPUProcessor();
 
         OCIO::GpuShaderDescRcPtr shaderDesc = OCIO::GpuShaderDesc::CreateShaderDesc();

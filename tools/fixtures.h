@@ -88,10 +88,6 @@ inline pathtracer::scene::BsdfClosure closureOf(const pathtracer::scene::OpenPbr
 }
 
 // One closure at woLocal, used once: the validators' single-direction forms of the closure API; a draw walks on its own sampler.
-inline pathtracer::scene::BsdfEval evaluateBsdfSplit(const pathtracer::scene::OpenPbrInputs<pathtracer::scene::Constant>& inputs,
-                                                     const glm::vec3& woLocal, const glm::vec3& wiLocal, pathtracer::scene::Sampler& walk) {
-    return pathtracer::scene::evaluateBsdfSplit(closureOf(inputs, woLocal), wiLocal, walk);
-}
 inline pathtracer::scene::BsdfEval evaluateClosedForm(const pathtracer::scene::OpenPbrInputs<pathtracer::scene::Constant>& inputs,
                                                       const glm::vec3& woLocal, const glm::vec3& wiLocal) {
     return pathtracer::scene::evaluateClosedForm(closureOf(inputs, woLocal), wiLocal);
@@ -99,10 +95,6 @@ inline pathtracer::scene::BsdfEval evaluateClosedForm(const pathtracer::scene::O
 inline float pdfBsdf(const pathtracer::scene::OpenPbrInputs<pathtracer::scene::Constant>& inputs, const glm::vec3& woLocal,
                      const glm::vec3& wiLocal) {
     return pathtracer::scene::pdfBsdf(closureOf(inputs, woLocal), wiLocal);
-}
-inline pathtracer::scene::SampledSpectrum evaluateBsdf(const pathtracer::scene::OpenPbrInputs<pathtracer::scene::Constant>& inputs,
-                                                       const glm::vec3& woLocal, const glm::vec3& wiLocal, pathtracer::scene::Sampler& walk) {
-    return evaluateBsdfSplit(inputs, woLocal, wiLocal, walk).total();
 }
 inline std::optional<pathtracer::scene::BsdfSample> sampleBsdf(const pathtracer::scene::OpenPbrInputs<pathtracer::scene::Constant>& inputs,
                                                                const glm::vec3& woLocal, pathtracer::scene::Sampler& sampler) {
@@ -149,8 +141,9 @@ inline double referenceLo(const pathtracer::scene::OpenPbrInputs<pathtracer::sce
     // Summed in double: a float sum's ulp at 1e4 draws rivals the standard error the callers' bands are built from.
     glm::dvec4 accum(0.0);
     pathtracer::scene::Sampler walk(0, 0, 0, 1, rng());
+    const pathtracer::scene::BsdfClosure closure = closureOf(inputs, wo);
     for (int i = 0; i < sampleCount; ++i) {
-        accum += glm::dvec4(toGlm(evaluateBsdf(inputs, wo, sampleUniformHemisphere(rng), walk)));
+        accum += glm::dvec4(toGlm(pathtracer::scene::evaluateBsdfSplit(closure, sampleUniformHemisphere(rng), walk).total()));
     }
     return 2.0 * std::numbers::pi * std::max({accum.x, accum.y, accum.z, accum.w}) / static_cast<double>(sampleCount);
 }

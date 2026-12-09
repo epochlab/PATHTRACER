@@ -201,7 +201,7 @@ void Texture::upload(int width, int height, int channels, const float* texels, c
     channels_ = channels;
     pathtracer::debug::trackGpuFree(byteSize_);
     // No mip chain, so no ~1/3 addition: the lanes actually stored, RGB counted at the four it is padded to.
-    byteSize_ = pixels * static_cast<std::size_t>(storedLanes(channels)) * scalarBytes(format_);
+    byteSize_ = bytes;
     pathtracer::debug::trackGpuAlloc(byteSize_);
 }
 

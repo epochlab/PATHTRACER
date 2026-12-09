@@ -1,7 +1,5 @@
 #pragma once
 
-#include <glm/glm.hpp>
-
 #include "pathtracer/scene/spectrum.h"
 
 // OpenPBR's thin film: Belcour & Barla 2017's Airy reflectance, coherent and exact at each of the path's wavelengths.

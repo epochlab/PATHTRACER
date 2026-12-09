@@ -7,8 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
-#include <limits>
 #include <numbers>
 #include <optional>
 #include <random>
@@ -285,8 +283,11 @@ double powRelativeError(double v, double p) {
 
 // |GPU - exact| on one encoded lane at exact input m with upstream error dm: propagation, pow, and the float-rounded constants.
 double curveError(const DisplayCurve& c, double m, double dm) {
-    const double propagated = std::max(std::abs(encode(c, m + dm) - encode(c, m)), std::abs(encode(c, m) - encode(c, m - dm)));
+    const double encoded = encode(c, m);
+    const double propagated = std::max(std::abs(encode(c, m + dm) - encoded), std::abs(encoded - encode(c, m - dm)));
     const double p = 1.0 / c.exponent;
+    const double breakPoint = c.linearToe ? toeBreak(c) : 0.0;
+    const double slope = c.linearToe ? toeSlope(c) : 0.0;
     // Evaluation error is taken at the worse end of [m - dm, m + dm], so it bounds wherever the GPU's own input landed.
     double evaluation = 0.0;
     for (const double v : {m - dm, m, m + dm}) {
@@ -298,7 +299,7 @@ double curveError(const DisplayCurve& c, double m, double dm) {
             evaluation = std::max(evaluation, powError);
             continue;
         }
-        const double linear = std::abs(v * toeSlope(c));
+        const double linear = std::abs(v * slope);
         const double powSegment = powError + (gamma(4.0) * (scaled + c.offset));
         // OCIO blends both segments by a 0/1 mask; without `precise` GLSL may refactor that to mix(), rounding on both segments' size.
         const double blend = gamma(3.0) * (std::abs(scaled - c.offset) + linear);
@@ -306,8 +307,8 @@ double curveError(const DisplayCurve& c, double m, double dm) {
     }
     // The GPU tests its own rounded input against a float break point: within reach of it, either branch may be taken.
     double branch = 0.0;
-    if (c.linearToe && std::abs(m - toeBreak(c)) <= dm + (kUnitRoundoff * toeBreak(c))) {
-        branch = std::abs(powerSegment(c, m) - (m * toeSlope(c)));
+    if (c.linearToe && std::abs(m - breakPoint) <= dm + (kUnitRoundoff * breakPoint)) {
+        branch = std::abs(powerSegment(c, m) - (m * slope));
     }
     return propagated + evaluation + branch;
 }

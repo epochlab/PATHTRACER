@@ -24,7 +24,6 @@
 #include "check.h"
 #include "fixtures.h"
 #include "stats.h"
-#include "pathtracer/debug/aov_filters.h"
 #include "pathtracer/debug/frame_profile.h"
 #include "pathtracer/debug/profiler.h"
 #include "pathtracer/scene/camera.h"
@@ -150,16 +149,7 @@ Camera makeCamera() {
 }
 
 PathTraceDriver::Request makeRequest(int samplesPerPixel, const Camera& camera) {
-    PathTraceDriver::Request request{camera, 0, 0, glm::vec3(0.0F), true, true, 1.0F, makeSettings(), 0};
-    request.width = kImageSize;
-    request.height = kImageSize;
-    request.envRotationDegrees = glm::vec3(0.0F);
-    request.showSky = false;
-    request.envLightEnabled = true;
-    request.envExposure = 1.0F;
-    request.settings = makeSettings();
-    request.samplesPerPixel = samplesPerPixel;
-    return request;
+    return PathTraceDriver::Request{camera, kImageSize, kImageSize, glm::vec3(0.0F), false, true, 1.0F, makeSettings(), samplesPerPixel};
 }
 
 // Polls until the predicate holds or the deadline passes. The deadline is a HANG DETECTOR, never a performance assertion.
@@ -235,12 +225,13 @@ OracleMean oracleBatchMean(DriverFixture& fixture, const Camera& camera, int pas
     pathtracer::debug::PassStats stats;
     // One guide across the passes, as the driver keeps one per generation: each pass reads what the passes before it trained.
     pathtracer::scene::PathGuide guide;
+    const std::vector<std::uint32_t> texels = pathtracer::scene::allTexels(kImageSize, kImageSize);
     for (int p = 0; p < passes; ++p) {
         stats.reset();
         pathtracer::scene::renderPathTraced(camera, *fixture.accel, fixture.scene.shadingTriangles,
                                          fixture.scene.instances, fixture.scene.instanceLightIndex, lights,
                                          pathtracer::scene::VolumeSet{}, guide,
-                                         kImageSize, kImageSize, pathtracer::scene::allTexels(kImageSize, kImageSize),
+                                         kImageSize, kImageSize, texels,
                                          /*showSky=*/false, settings, scrambleSeed, /*sampleBase=*/p,
                                          /*sampleCount=*/passes, generation, scrambleSeed, fixture.pool, stats,
                                          pass);
@@ -922,11 +913,12 @@ PT_CHECK(render_is_invariant_to_thread_count, Slow, Exact) {
         PathTraceResult out = pathtracer::scene::makePathTraceResult(kImageSize, kImageSize, makeSettings().replicates);
         pathtracer::scene::PathGuide guide;
         std::vector<float> passes;
+        const std::vector<std::uint32_t> texels = pathtracer::scene::allTexels(kImageSize, kImageSize);
         for (int p = 0; p < kPasses; ++p) {
             stats.reset();
             pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.shadingTriangles, fixture->scene.instances,
                                                 fixture->scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide,
-                                                kImageSize, kImageSize, pathtracer::scene::allTexels(kImageSize, kImageSize),
+                                                kImageSize, kImageSize, texels,
                                                 /*showSky=*/true, settings, /*scrambleSeed=*/1U, /*sampleBase=*/p, /*sampleCount=*/kPasses,
                                                 generation, 1U, pool, stats, out);
             passes.insert(passes.end(), out.beauty.texels.begin(), out.beauty.texels.end());
@@ -989,13 +981,15 @@ PT_CHECK(replicate_means_match_batch_means, Slow, Exact) {
     // Rounding of the recurrence itself; the folded inputs are Beauty's own floats, so they carry no error of their own.
     std::vector<double> recurrenceError(pixels * stride, 0.0);
     pathtracer::scene::PathGuide guide;
+    const std::vector<std::uint32_t> texels = pathtracer::scene::allTexels(kImageSize, kImageSize);
+    const PathTraceSettings settings = makeSettings();
     for (int p = 0; p < kPasses; ++p) {
         stats.reset();
         pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.shadingTriangles,
                                          fixture->scene.instances, fixture->scene.instanceLightIndex, lights,
                                          pathtracer::scene::VolumeSet{}, guide,
-                                         kImageSize, kImageSize, pathtracer::scene::allTexels(kImageSize, kImageSize),
-                                         /*showSky=*/false, makeSettings(), scrambleSeed, /*sampleBase=*/p,
+                                         kImageSize, kImageSize, texels,
+                                         /*showSky=*/false, settings, scrambleSeed, /*sampleBase=*/p,
                                          /*sampleCount=*/kPasses, oracleGeneration, scrambleSeed, fixture->pool,
                                          stats, pass);
         const auto slot = static_cast<std::size_t>(p % replicates);

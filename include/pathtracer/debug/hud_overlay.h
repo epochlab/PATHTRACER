@@ -33,11 +33,6 @@ inline constexpr SliderRange kApertureSlider{1.0F, 22.0F};
 inline constexpr SliderRange kShutterSecondsSlider{1.0F / 4000.0F, 1.0F};
 inline constexpr SliderRange kIsoSlider{50.0F, 6400.0F};
 
-// Toggle for the centre-crosshair framing overlay, owned by main.cpp (defaults on, no runtime toggle), read here.
-struct FramingOverlayState {
-    bool crosshair = true;
-};
-
 // Read-only convergence status for the AOV section's readout, rebuilt each frame from the displayed result's sample count and driver state.
 struct PathTracedStatus {
     bool hasResult = false;
@@ -67,7 +62,7 @@ struct PixelProbeSample {
     std::optional<float> luminance;  // the picture texel's scene luminance in cd/m^2, before any display transform; absent off the picture
 };
 
-// Everything HudOverlay::draw needs for one frame. aov and FramingOverlayState stay separate arguments because draw writes them back.
+// Everything HudOverlay::draw needs for one frame. aov stays a separate argument because draw writes it back.
 struct HudFrameData {
     const GpuInfo& gpuInfo;
     double refreshHz;  // the window's display, measured by DisplayLink
@@ -111,8 +106,7 @@ public:
               float& shutterSeconds, float& iso, int& filmBackPresetIndex,
               const std::vector<const char*>& filmBackPresetNames, int& lensProjection, int& pixelLattice,
               float& acceptanceAngleDegrees, bool& showSky, bool& envLightEnabled, int& envRotationDegrees, float& envExposureStops,
-              float& aberrationStrength, float& bloomStrength, const FramingOverlayState& framing,
-              const PixelProbeSample& pixelProbe) const;
+              float& aberrationStrength, float& bloomStrength, const PixelProbeSample& pixelProbe) const;
 
     // ImGui::Render + backend draw-data submit. Call after the post-process blit, before window.swapBuffers().
     void render() const;
