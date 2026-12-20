@@ -6,8 +6,8 @@
 
 ## Build
 
-C++20, built with CMake. Currently developed against macOS only. Xcode or the Command Line Tools must be installed with the
-licence accepted (`sudo xcodebuild -license accept`); until then Homebrew and the compiler refuse to run.
+C++20, built with CMake. Currently developed against macOS only. Xcode or the Command Line Tools must be installed; with full
+Xcode, accept its licence (`sudo xcodebuild -license accept`), since until then Homebrew and the compiler refuse to run.
 
 ```
 brew update
@@ -41,7 +41,8 @@ from an existing checkout into `assets/`:
 | Asset | Scene | Checks that need it |
 | --- | --- | --- |
 | `geometry/broken_stump_rkswd_raw/` | `stump.json` | `io.gltf_generated_tangents_agree_with_authored_mikktspace` |
-| `geometry/utah/`, `geometry/ocean/`, `geometry/wdas_cloud/` | `utah.json`, `ocean.json`, `cloud.json` | none |
+| `geometry/wdas_cloud/` | `cloud.json` | `api.open_takes_the_profile_and_scene_camera` |
+| `geometry/utah/`, `geometry/ocean/` | `utah.json`, `ocean.json` | none |
 | `textures/macbeth.exr` | `macbeth.json` | none; regenerate with `build/colorchecker_texture` |
 
 ## Run

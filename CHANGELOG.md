@@ -13,6 +13,8 @@ A fresh clone on a second Mac exposed what only the original checkout had.
   `ruff check` and `ruff format` now pass. The kernel is the `host` env, renamed from `host-dev`.
 - **README:** Xcode licence, `brew update`, configuring with the env's interpreter, a Tests section, and the assets left
   outside git with the checks that need them.
+- **Measured:** a fresh clone of this branch on the second Mac, `ctest` 490/492, the two failures being the stump and cloud
+  checks the README names; `pytest` 86 passed.
 
 ## 2AFC scene removed
 
