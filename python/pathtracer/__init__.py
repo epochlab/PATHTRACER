@@ -32,9 +32,7 @@ __all__ = ["AOVS", "Camera", "Renderer", "aov_channels", "aov_needs_samples", "d
 _LIB = _ffi.load_library()
 
 #: Every AOV the renderer can produce, in its own order. Read from the library, so Python cannot hold a stale copy.
-AOVS: tuple[str, ...] = tuple(
-    _LIB.pt_aov_name(index).decode() for index in range(_LIB.pt_aov_count())
-)
+AOVS: tuple[str, ...] = tuple(_LIB.pt_aov_name(index).decode() for index in range(_LIB.pt_aov_count()))
 
 
 def _aov_id(name: str) -> int:
@@ -91,17 +89,20 @@ def display_encode(
     out = np.empty((height, width, 3), dtype=np.uint8)
 
     error = _ffi.make_error_buffer()
-    if _LIB.pt_display_encode(
-        source.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        width,
-        height,
-        None if camera is None else ctypes.byref(camera._to_struct()),
-        exposure_ev,
-        1 if display_transform else 0,
-        out.ctypes.data_as(ctypes.POINTER(ctypes.c_ubyte)),
-        error,
-        len(error),
-    ) != 0:
+    if (
+        _LIB.pt_display_encode(
+            source.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            width,
+            height,
+            None if camera is None else ctypes.byref(camera._to_struct()),
+            exposure_ev,
+            1 if display_transform else 0,
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_ubyte)),
+            error,
+            len(error),
+        )
+        != 0
+    ):
         raise RuntimeError(error.value.decode())
     return out
 
@@ -138,18 +139,21 @@ def lattice_preview(image: np.ndarray, camera: Camera, *, scale: int = 8) -> np.
     out = np.empty((out_height, out_width, channels), dtype=np.float32)
 
     error = _ffi.make_error_buffer()
-    if _LIB.pt_lattice_preview(
-        source.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        width,
-        height,
-        channels,
-        ctypes.byref(struct),
-        out_width,
-        out_height,
-        out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-        error,
-        len(error),
-    ) != 0:
+    if (
+        _LIB.pt_lattice_preview(
+            source.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            width,
+            height,
+            channels,
+            ctypes.byref(struct),
+            out_width,
+            out_height,
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            error,
+            len(error),
+        )
+        != 0
+    ):
         raise RuntimeError(error.value.decode())
     return out
 
@@ -326,7 +330,7 @@ class Renderer:
     @property
     def default_samples(self) -> int:
         """The profile's ``pathTracer.samplesPerPixel``, the viewer's finished frame and ``render(samples=None)``; 0 is unbounded."""
-        return _LIB.pt_renderer_default_samples(self._handle)
+        return int(_LIB.pt_renderer_default_samples(self._handle))
 
     @property
     def default_bloom_strength(self) -> float:
@@ -442,10 +446,7 @@ class Renderer:
         camera_struct = (camera if camera is not None else self.default_camera)._to_struct()
         rows = _LIB.pt_lattice_rows(camera_struct.pixel_lattice, height)
         # numpy owns every byte, so nothing is freed across the ABI and the arrays outlive the call without a copy.
-        buffers = [
-            np.empty((rows, width, _LIB.pt_aov_channels(identifier)), dtype=np.float32)
-            for identifier in identifiers
-        ]
+        buffers = [np.empty((rows, width, _LIB.pt_aov_channels(identifier)), dtype=np.float32) for identifier in identifiers]
         pointers = (ctypes.POINTER(ctypes.c_float) * len(buffers))(
             *(buffer.ctypes.data_as(ctypes.POINTER(ctypes.c_float)) for buffer in buffers)
         )

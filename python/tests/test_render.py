@@ -14,20 +14,33 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
-from pathtracer import (AOVS, LENS_PROJECTIONS, PIXEL_LATTICES, Camera, Renderer, aov_channels, aov_needs_samples, display_encode,
-                        lattice_preview, meter_ev100)
+from pathtracer import (
+    AOVS,
+    LENS_PROJECTIONS,
+    PIXEL_LATTICES,
+    Camera,
+    Renderer,
+    aov_channels,
+    aov_needs_samples,
+    display_encode,
+    lattice_preview,
+    meter_ev100,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCENE = "scenes/cornell.json"
 
 
-def _profile() -> dict:
-    return json.loads((REPO_ROOT / "assets" / "config" / "profile.json").read_text())
+def _profile() -> dict[str, Any]:
+    profile: dict[str, Any] = json.loads((REPO_ROOT / "assets" / "config" / "profile.json").read_text())
+    return profile
 
 
 def _rotation_xyz(degrees: tuple[float, float, float]) -> np.ndarray:
@@ -36,7 +49,8 @@ def _rotation_xyz(degrees: tuple[float, float, float]) -> np.ndarray:
     rx = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(x), -math.sin(x)], [0.0, math.sin(x), math.cos(x)]])
     ry = np.array([[math.cos(y), 0.0, math.sin(y)], [0.0, 1.0, 0.0], [-math.sin(y), 0.0, math.cos(y)]])
     rz = np.array([[math.cos(z), -math.sin(z), 0.0], [math.sin(z), math.cos(z), 0.0], [0.0, 0.0, 1.0]])
-    return rz @ ry @ rx
+    rotation: np.ndarray = rz @ ry @ rx
+    return rotation
 
 
 def _planar_camera(renderer: Renderer) -> Camera:
@@ -45,15 +59,27 @@ def _planar_camera(renderer: Renderer) -> Camera:
 
 
 @pytest.fixture(scope="module")
-def renderer() -> Renderer:
+def renderer() -> Iterator[Renderer]:
     with Renderer(SCENE) as instance:
         yield instance
 
 
 def test_aov_table_is_populated() -> None:
     assert len(AOVS) == 34
-    names = ("beauty", "depth", "normal", "luminance", "hsv", "motionVector", "snr", "sampleCount", "directVolume", "indirectVolume",
-             "directSubsurface", "indirectSubsurface")
+    names = (
+        "beauty",
+        "depth",
+        "normal",
+        "luminance",
+        "hsv",
+        "motionVector",
+        "snr",
+        "sampleCount",
+        "directVolume",
+        "indirectVolume",
+        "directSubsurface",
+        "indirectSubsurface",
+    )
     for name in names:
         assert name in AOVS
 
@@ -115,7 +141,7 @@ def test_gbuffer_aovs_need_no_samples() -> None:
 
 def test_gbuffer_only_request_skips_the_path_tracer(renderer: Renderer) -> None:
     """A depth+normal request must not path-trace, which is visible as an order-of-magnitude time difference."""
-    size = {"width": 96, "height": 96}
+    size: dict[str, Any] = {"width": 96, "height": 96}
 
     start = time.perf_counter()
     renderer.render(aovs=("depth", "normal"), samples=64, **size)
@@ -155,7 +181,7 @@ def test_sample_count_is_the_cap_or_the_checkpoint_a_texel_stopped_at(renderer: 
 
 def test_multi_aov_request_matches_single_requests(renderer: Renderer) -> None:
     names = ("beauty", "depth", "normal", "luminance")
-    size = {"width": 32, "height": 32, "samples": 4, "seed": 5}
+    size: dict[str, Any] = {"width": 32, "height": 32, "samples": 4, "seed": 5}
     together = renderer.render(aovs=names, **size)
     for name in names:
         alone = renderer.render(aovs=(name,), **size)[name]
@@ -165,7 +191,7 @@ def test_multi_aov_request_matches_single_requests(renderer: Renderer) -> None:
 def test_camera_override_changes_the_image(renderer: Renderer) -> None:
     default = renderer.default_camera
     moved = dataclasses.replace(default, rotation=(0.0, 25.0, 0.0))
-    size = {"width": 32, "height": 32, "samples": 2}
+    size: dict[str, Any] = {"width": 32, "height": 32, "samples": 2}
     assert not np.array_equal(
         renderer.render(aovs=("depth",), **size)["depth"],
         renderer.render(aovs=("depth",), camera=moved, **size)["depth"],
@@ -175,7 +201,7 @@ def test_camera_override_changes_the_image(renderer: Renderer) -> None:
 def test_motion_vector_follows_the_previous_camera(renderer: Renderer) -> None:
     """Zero without a previous view; a turn to the left (positive y) since the previous view moves every pixel right."""
     camera = _planar_camera(renderer)
-    size = {"camera": camera, "width": 32, "height": 24}
+    size: dict[str, Any] = {"camera": camera, "width": 32, "height": 24}
     still = renderer.render(aovs=("motionVector",), **size)["motionVector"]
     assert still.shape == (24, 32, 2)
     assert (still == 0.0).all(), "no previous camera did not read exactly zero motion"
@@ -188,7 +214,7 @@ def test_fisheye_lens_changes_the_image(renderer: Renderer) -> None:
     default = renderer.default_camera
     # Short focal length, or the 180-degree image circle dwarfs the gate and the frame is the central few degrees of the fisheye.
     fisheye = dataclasses.replace(default, lens="fisheye_polynomial", focal_length_mm=10.0)
-    size = {"width": 32, "height": 32, "samples": 2, "seed": 5}
+    size: dict[str, Any] = {"width": 32, "height": 32, "samples": 2, "seed": 5}
     assert not np.array_equal(
         renderer.render(aovs=("beauty",), **size)["beauty"],
         renderer.render(aovs=("beauty",), camera=fisheye, **size)["beauty"],
@@ -263,8 +289,9 @@ def test_pixel_lattice_round_trips_and_rejects_unknown_names(renderer: Renderer)
     assert renderer.default_camera.pixel_lattice == authored
     assert PIXEL_LATTICES == ("square", "hexagonal")
     with pytest.raises(ValueError, match="triangular"):
-        renderer.render(aovs=("beauty",), camera=dataclasses.replace(renderer.default_camera, pixel_lattice="triangular"),
-                        width=8, height=8, samples=1)
+        renderer.render(
+            aovs=("beauty",), camera=dataclasses.replace(renderer.default_camera, pixel_lattice="triangular"), width=8, height=8, samples=1
+        )
 
 
 @pytest.mark.parametrize("lattice", PIXEL_LATTICES)
@@ -272,12 +299,12 @@ def test_acceptance_angle_blurs_beauty_and_leaves_the_gbuffer(renderer: Renderer
     """A facet's lobe replaces the film filter for beauty; the G-buffer's depth stays on the centre ray, float for float."""
     assert renderer.default_camera.acceptance_angle_degrees == 0.0
     camera = dataclasses.replace(renderer.default_camera, pixel_lattice=lattice)
-    kwargs = {"aovs": ("beauty", "depth"), "width": 32, "height": 24, "samples": 4}
+    kwargs: dict[str, Any] = {"aovs": ("beauty", "depth"), "width": 32, "height": 24, "samples": 4}
     plain = renderer.render(camera=camera, **kwargs)
     facets = renderer.render(camera=dataclasses.replace(camera, acceptance_angle_degrees=5.0), **kwargs)
     assert not np.array_equal(plain["beauty"], facets["beauty"])
     assert np.array_equal(plain["depth"], facets["depth"])
-    with pytest.raises(RuntimeError, match="acceptance angle .* outside"):
+    with pytest.raises(RuntimeError, match=r"acceptance angle .* outside"):
         renderer.render(camera=dataclasses.replace(camera, acceptance_angle_degrees=400.0), **kwargs)
 
 
@@ -294,7 +321,7 @@ def test_lattice_preview_draws_each_texel_from_its_nearest_centre(renderer: Rend
     rows, columns = np.divmod(np.arange(width * height), width)
     centre_x = columns + (0.25 + 0.5 * (rows % 2) if lattice == "hexagonal" else 0.5)
     centre_y = (rows + 0.5) * row_pitch
-    texel_y, texel_x = np.mgrid[0:preview.shape[0], 0:preview.shape[1]]
+    texel_y, texel_x = np.mgrid[0 : preview.shape[0], 0 : preview.shape[1]]
     dx = ((texel_x + 0.5) * width / preview.shape[1])[..., None] - centre_x
     if lens == "omnidirectional":
         dx -= width * np.round(dx / width)
@@ -317,8 +344,7 @@ def test_lattice_preview_rejects_bad_input(renderer: Renderer) -> None:
 
 def test_unknown_lens_is_rejected_before_the_abi(renderer: Renderer) -> None:
     with pytest.raises(ValueError, match="pinhole"):
-        renderer.render(aovs=("beauty",), camera=dataclasses.replace(renderer.default_camera, lens="pinhole"),
-                        width=8, height=8, samples=1)
+        renderer.render(aovs=("beauty",), camera=dataclasses.replace(renderer.default_camera, lens="pinhole"), width=8, height=8, samples=1)
 
 
 @pytest.mark.parametrize(
@@ -335,7 +361,7 @@ def test_unknown_lens_is_rejected_before_the_abi(renderer: Renderer) -> None:
         ({"fisheye_field_of_view_degrees": 400.0}, "field of view"),
     ],
 )
-def test_invalid_camera_is_rejected_by_name(renderer: Renderer, fields: dict, reason: str) -> None:
+def test_invalid_camera_is_rejected_by_name(renderer: Renderer, fields: dict[str, Any], reason: str) -> None:
     camera = dataclasses.replace(renderer.default_camera, **fields)
     with pytest.raises(RuntimeError, match=reason):
         renderer.render(aovs=("depth",), camera=camera, width=8, height=8)
@@ -349,9 +375,10 @@ def test_invalid_previous_camera_is_rejected_by_name(renderer: Renderer) -> None
 
 def test_unbounded_far_clip_renders(renderer: Renderer) -> None:
     camera = dataclasses.replace(renderer.default_camera, far_clip=math.inf)
-    size = {"width": 16, "height": 16}
-    assert np.array_equal(renderer.render(aovs=("depth",), camera=camera, **size)["depth"],
-                          renderer.render(aovs=("depth",), **size)["depth"])
+    size: dict[str, Any] = {"width": 16, "height": 16}
+    assert np.array_equal(
+        renderer.render(aovs=("depth",), camera=camera, **size)["depth"], renderer.render(aovs=("depth",), **size)["depth"]
+    )
 
 
 def test_default_camera_reports_the_profile_lens(renderer: Renderer) -> None:
@@ -384,7 +411,7 @@ def test_unknown_scene_raises() -> None:
     ("flags", "optics"),
     [((), {}), (("--bloom", "0.2", "--aberration", "0.02"), {"bloom_strength": 0.2, "aberration": 0.02})],
 )
-def test_beauty_matches_render_beauty_cli(renderer: Renderer, tmp_path: Path, flags: tuple, optics: dict) -> None:
+def test_beauty_matches_render_beauty_cli(renderer: Renderer, tmp_path: Path, flags: tuple[str, ...], optics: dict[str, Any]) -> None:
     """Python's Beauty must be bit-identical to the CLI's, which is what proves the two paths are one renderer, optics included."""
     openexr = pytest.importorskip("OpenEXR", reason="reading the reference EXR needs the OpenEXR module")
     imath = pytest.importorskip("Imath")
@@ -395,11 +422,31 @@ def test_beauty_matches_render_beauty_cli(renderer: Renderer, tmp_path: Path, fl
 
     reference = tmp_path / "cli.exr"
     subprocess.run(
-        [str(binary), "--scene", SCENE, "--width", "64", "--height", "64",
-         "--passes", "8", "--seed", "1", "--aov", "beauty",
-         # --out is mandatory; the PNG is display-encoded and discarded, the EXR is the linear reference.
-         "--rectilinear", "--square", "--out", str(tmp_path / "cli.png"), "--out-exr", str(reference), *flags],
-        check=True, capture_output=True,
+        [
+            str(binary),
+            "--scene",
+            SCENE,
+            "--width",
+            "64",
+            "--height",
+            "64",
+            "--passes",
+            "8",
+            "--seed",
+            "1",
+            "--aov",
+            "beauty",
+            # --out is mandatory; the PNG is display-encoded and discarded, the EXR is the linear reference.
+            "--rectilinear",
+            "--square",
+            "--out",
+            str(tmp_path / "cli.png"),
+            "--out-exr",
+            str(reference),
+            *flags,
+        ],
+        check=True,
+        capture_output=True,
     )
 
     exr = openexr.InputFile(str(reference))
@@ -413,7 +460,7 @@ def test_beauty_matches_render_beauty_cli(renderer: Renderer, tmp_path: Path, fl
 
 def test_omitted_samples_and_bloom_take_the_profile(renderer: Renderer) -> None:
     """Omitting samples and bloom_strength is exactly asking for the profile's values; aberration has no profile key and is off."""
-    size = {"aovs": ("beauty",), "width": 32, "height": 24}
+    size: dict[str, Any] = {"aovs": ("beauty",), "width": 32, "height": 24}
     default = renderer.render(**size)["beauty"]
     profile = _profile()
     assert renderer.default_resolution == (profile["render"]["width"], profile["render"]["height"])
@@ -447,7 +494,7 @@ def test_unbounded_profile_needs_explicit_samples(tmp_path: Path) -> None:
 def test_display_optics_change_only_the_picture(renderer: Renderer, lattice: str) -> None:
     """Bloom and fringe act on beauty on either lattice; depth is data and keeps every float."""
     camera = dataclasses.replace(renderer.default_camera, pixel_lattice=lattice)
-    kwargs = {"aovs": ("beauty", "depth"), "width": 32, "height": 24, "samples": 2, "camera": camera}
+    kwargs: dict[str, Any] = {"aovs": ("beauty", "depth"), "width": 32, "height": 24, "samples": 2, "camera": camera}
     off = renderer.render(**kwargs)
     on = renderer.render(**kwargs, bloom_strength=0.3, aberration=0.05)
     assert not np.array_equal(off["beauty"], on["beauty"])
@@ -464,7 +511,7 @@ def test_display_optics_change_only_the_picture(renderer: Renderer, lattice: str
         ({"bloom_strength": 1.1}, "hexagonal", "bloom strength .* lies outside"),
     ],
 )
-def test_invalid_display_optics_are_rejected_by_name(renderer: Renderer, optics: dict, lattice: str, message: str) -> None:
+def test_invalid_display_optics_are_rejected_by_name(renderer: Renderer, optics: dict[str, Any], lattice: str, message: str) -> None:
     """Bloom is a fraction in [0, 1] and the fringe lies in [0, 1), on either lattice."""
     camera = dataclasses.replace(renderer.default_camera, pixel_lattice=lattice)
     with pytest.raises(RuntimeError, match=message):
@@ -497,15 +544,17 @@ def test_display_encode_is_monotonic_and_clamps() -> None:
 def test_display_encode_exposure_is_a_stop() -> None:
     """exposure_ev must be stops, so +1 EV doubles the linear value before the curve rather than the encoded one."""
     linear = np.full((1, 1, 3), 0.1, dtype=np.float32)
-    assert abs(int(display_encode(linear, exposure_ev=1.0)[0, 0, 0]) -
-               int(display_encode(np.full((1, 1, 3), 0.2, dtype=np.float32))[0, 0, 0])) <= 1
+    assert (
+        abs(int(display_encode(linear, exposure_ev=1.0)[0, 0, 0]) - int(display_encode(np.full((1, 1, 3), 0.2, dtype=np.float32))[0, 0, 0]))
+        <= 1
+    )
 
 
 def test_display_encode_exposes_by_the_camera(renderer: Renderer) -> None:
     """PhysLight (v1.3 eq 2.8): a grey card lit at C N^2 / (t S) lx, C = 312.5, encodes as the sRGB code of its albedo."""
     camera = renderer.default_camera
     albedo = 0.18
-    luminance = 312.5 * camera.aperture ** 2 / (camera.shutter_seconds * camera.iso) * albedo / math.pi
+    luminance = 312.5 * camera.aperture**2 / (camera.shutter_seconds * camera.iso) * albedo / math.pi
     code = 255.0 * (1.055 * albedo ** (1.0 / 2.4) - 0.055)
     encoded = display_encode(np.full((64, 64, 3), luminance, dtype=np.float32), camera=camera)
     assert abs(float(encoded.mean()) - code) <= 0.5
@@ -553,9 +602,10 @@ def test_display_encode_accepts_a_non_contiguous_view() -> None:
 def test_show_sky_blackens_only_the_background(renderer: Renderer) -> None:
     """showSky gates the primary ray's own miss, so it must change the background and nothing the camera hits."""
     # Outside the box looking at it through a square pinhole, whatever the profile authors.
-    camera = dataclasses.replace(renderer.default_camera, position=(0.0, 0.0, 6.0), rotation=(0.0, 0.0, 0.0), lens="rectilinear",
-                                 pixel_lattice="square")
-    common = {"aovs": ("beauty",), "width": 64, "height": 36, "samples": 2, "seed": 1, "camera": camera}
+    camera = dataclasses.replace(
+        renderer.default_camera, position=(0.0, 0.0, 6.0), rotation=(0.0, 0.0, 0.0), lens="rectilinear", pixel_lattice="square"
+    )
+    common: dict[str, Any] = {"aovs": ("beauty",), "width": 64, "height": 36, "samples": 2, "seed": 1, "camera": camera}
     sky = renderer.render(**common, show_sky=True)["beauty"]
     without = renderer.render(**common, show_sky=False)["beauty"]
 
@@ -569,21 +619,21 @@ def test_show_sky_blackens_only_the_background(renderer: Renderer) -> None:
 
 def test_show_sky_default_hides_the_sky(renderer: Renderer) -> None:
     """The default hides the sky, as the viewer does, so headless and viewer agree on one background."""
-    common = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 2, "seed": 1}
-    assert np.array_equal(renderer.render(**common)["beauty"],
-                          renderer.render(**common, show_sky=False)["beauty"])
+    common: dict[str, Any] = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 2, "seed": 1}
+    assert np.array_equal(renderer.render(**common)["beauty"], renderer.render(**common, show_sky=False)["beauty"])
 
 
 def test_optional_flags_reject_a_non_tristate(renderer: Renderer) -> None:
     """The ABI rejects anything outside {PT_DEFAULT, 0, 1} rather than coercing it to true."""
     for field in ("show_sky", "env_light_enabled"):
+        flag: dict[str, Any] = {field: 2}
         with pytest.raises(RuntimeError, match=field):
-            renderer.render(aovs=("beauty",), width=8, height=8, samples=1, **{field: 2})
+            renderer.render(aovs=("beauty",), width=8, height=8, samples=1, **flag)
 
 
 def test_env_light_enabled_changes_the_lighting(renderer: Renderer) -> None:
     """Unlike show_sky, removing the environment from the light set must change what the camera hits."""
-    common = {"aovs": ("beauty",), "width": 64, "height": 36, "samples": 2, "seed": 1, "show_sky": False}
+    common: dict[str, Any] = {"aovs": ("beauty",), "width": 64, "height": 36, "samples": 2, "seed": 1, "show_sky": False}
     lit = renderer.render(**common, env_light_enabled=True)["beauty"]
     unlit = renderer.render(**common, env_light_enabled=False)["beauty"]
     assert not np.array_equal(lit, unlit)
@@ -598,18 +648,16 @@ def test_default_pose_reads_back_the_authored_scene(renderer: Renderer) -> None:
 
 def test_explicit_authored_pose_matches_none(renderer: Renderer) -> None:
     """Passing the authored pose is the same request as passing None, so it must render the same floats."""
-    common = {"aovs": ("beauty", "depth"), "width": 32, "height": 18, "samples": 2, "seed": 1}
+    common: dict[str, Any] = {"aovs": ("beauty", "depth"), "width": 32, "height": 18, "samples": 2, "seed": 1}
     implicit = renderer.render(**common)
-    explicit = renderer.render(
-        **common, root_rotation=renderer.default_root_rotation, light_rotations=renderer.default_light_rotations
-    )
+    explicit = renderer.render(**common, root_rotation=renderer.default_root_rotation, light_rotations=renderer.default_light_rotations)
     for name in common["aovs"]:
         assert np.array_equal(implicit[name], explicit[name])
 
 
 def test_pose_changes_the_image_and_returning_restores_it(renderer: Renderer) -> None:
     """A root or light pose rebuilds the scene; going back must reproduce the authored render bit for bit."""
-    common = {"aovs": ("beauty", "depth"), "width": 32, "height": 18, "samples": 2, "seed": 1}
+    common: dict[str, Any] = {"aovs": ("beauty", "depth"), "width": 32, "height": 18, "samples": 2, "seed": 1}
     authored = renderer.render(**common)
     turned_root = renderer.render(**common, root_rotation=(0.0, 30.0, 0.0))
     turned_light = renderer.render(**common, light_rotations=((-60.0, 0.0, 0.0),))
@@ -622,7 +670,7 @@ def test_pose_changes_the_image_and_returning_restores_it(renderer: Renderer) ->
 
 def test_env_rotation_turns_the_sky(renderer: Renderer) -> None:
     """Half a turn about Y moves the background, which the camera sees only through the environment."""
-    common = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1, "show_sky": True}
+    common: dict[str, Any] = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1, "show_sky": True}
     assert not np.array_equal(renderer.render(**common)["beauty"], renderer.render(**common, env_rotation=(0, 180, 0))["beauty"])
 
 
@@ -632,7 +680,7 @@ def test_light_kelvin_recolours_the_light(renderer: Renderer) -> None:
     The scene's wavelength density follows its lights' spectral flux, so a kelvin also moves which wavelengths paths carry, and
     the glass's dispersion and Russian roulette, both spectral, may then light other pixels. None restores the authored floats exactly.
     """
-    common = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 2, "seed": 1, "env_light_enabled": False}
+    common: dict[str, Any] = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 2, "seed": 1, "env_light_enabled": False}
     authored = renderer.render(**common)["beauty"].astype(np.float64)
     lit = authored.sum(axis=-1) > 0.0
     red_over_blue = []
@@ -653,13 +701,13 @@ def test_light_kelvin_recolours_the_light(renderer: Renderer) -> None:
         ((10.0,), "outside its illuminant's domain or radiates no luminance"),
     ],
 )
-def test_invalid_light_kelvin_is_rejected_by_name(renderer: Renderer, kelvin: tuple, message: str) -> None:
+def test_invalid_light_kelvin_is_rejected_by_name(renderer: Renderer, kelvin: tuple[float, ...], message: str) -> None:
     """A wrong count is caught before the ABI, which reads raw floats; an unrepresentable kelvin by the renderer."""
     with pytest.raises((ValueError, RuntimeError), match=message):
         renderer.render(aovs=("beauty",), width=8, height=8, light_kelvins=kelvin)
 
 
-def _light_variant(tmp_path: Path, authored: dict, lights: list[dict]) -> str:
+def _light_variant(tmp_path: Path, authored: dict[str, Any], lights: list[dict[str, Any]]) -> str:
     """An asset root of symlinks plus the scene `authored` with these light sources, so a test sets a light without editing assets."""
     for entry in (REPO_ROOT / "assets").iterdir():
         (tmp_path / entry.name).symlink_to(entry)
@@ -676,7 +724,7 @@ def test_light_kelvins_keep_each_lights_illuminant(tmp_path: Path) -> None:
 
     A blackbody override would resolve 6504 K off the daylight locus and recolour them; below 4000 K daylight is undefined.
     """
-    common = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1}
+    common: dict[str, Any] = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1}
     lamp = {"type": "sphere", "rotation": [0.0, 0.0, 0.0], "radius": 0.05, "illuminant": "LED-B5", "lumens": 500.0}
     lamps = {
         "environment": {"hdriPath": "textures/republiqueHDR_2k.exr", "lightEnabled": False},
@@ -696,7 +744,7 @@ def test_light_kelvins_keep_each_lights_illuminant(tmp_path: Path) -> None:
 def test_light_kelvins_keep_each_lights_filter(tmp_path: Path) -> None:
     """A kelvin override swaps the lamp, not the gel: 4000 K through a filter, overridden to 4000 K, is bit for bit the same."""
     (tmp_path / "gel.csv").write_text("380,0.1\n500,0.3\n600,0.9\n780,0.9\n")
-    common = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1}
+    common: dict[str, Any] = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1}
     with Renderer(SCENE) as clear:
         unfiltered = clear.render(**common, light_kelvins=(4000.0,))["beauty"]
     cornell = json.loads((REPO_ROOT / "assets" / SCENE).read_text())
@@ -718,7 +766,7 @@ def test_light_kelvins_keep_each_lights_filter(tmp_path: Path) -> None:
         ({"env_rotation": (0.0, 0.0, math.nan)}, "environment rotation is not finite"),
     ],
 )
-def test_invalid_pose_is_rejected_by_name(renderer: Renderer, pose: dict, message: str) -> None:
+def test_invalid_pose_is_rejected_by_name(renderer: Renderer, pose: dict[str, Any], message: str) -> None:
     """A wrong shape is caught before the ABI, which reads raw triples; a non-finite angle by the renderer, by name."""
     with pytest.raises((ValueError, RuntimeError), match=message):
         renderer.render(aovs=("depth",), width=8, height=8, **pose)
@@ -726,8 +774,10 @@ def test_invalid_pose_is_rejected_by_name(renderer: Renderer, pose: dict, messag
 
 def test_import_loads_no_openmp_runtime() -> None:
     """The library's load closure holds no OpenMP runtime: beside torch's own libomp, a second one segfaults in its fork barrier."""
-    script = ("import ctypes, pathtracer; dyld = ctypes.CDLL(None); dyld._dyld_get_image_name.restype = ctypes.c_char_p; "
-              "print(*(dyld._dyld_get_image_name(i).decode() for i in range(dyld._dyld_image_count())), sep='\\n')")
+    script = (
+        "import ctypes, pathtracer; dyld = ctypes.CDLL(None); dyld._dyld_get_image_name.restype = ctypes.c_char_p; "
+        "print(*(dyld._dyld_get_image_name(i).decode() for i in range(dyld._dyld_image_count())), sep='\\n')"
+    )
     images = subprocess.run([sys.executable, "-c", script], check=True, capture_output=True, text=True).stdout.splitlines()
     assert any(Path(image).name.startswith("libpathtracer_c") for image in images), "the import should load the library"
     openmp = [image for image in images if Path(image).name.startswith(("libomp", "libgomp", "libiomp5"))]
