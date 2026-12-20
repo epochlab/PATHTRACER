@@ -520,7 +520,8 @@ def test_invalid_display_optics_are_rejected_by_name(renderer: Renderer, optics:
 
 def _srgb_encode(linear: np.ndarray) -> np.ndarray:
     """The IEC 61966-2-1 inverse EOTF, the curve the OCIO "Un-tone-mapped" sRGB view reduces to."""
-    return np.where(linear <= 0.0031308, linear * 12.92, (1.055 * linear ** (1 / 2.4)) - 0.055)
+    encoded: np.ndarray = np.where(linear <= 0.0031308, linear * 12.92, (1.055 * linear ** (1 / 2.4)) - 0.055)
+    return encoded
 
 
 def test_display_encode_follows_the_srgb_curve() -> None:
