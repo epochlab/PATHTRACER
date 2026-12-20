@@ -12,7 +12,7 @@ requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "ruff>=0.5", "mypy>=1.8"]
+dev = ["pytest>=7", "ruff>=0.5", "mypy>=1.8", "OpenEXR>=3.5"]  # OpenEXR ships Imath too: the CLI EXR test and ctest's api.python need both
 
 [tool.setuptools.packages.find]
 include = ["pathtracer*"]
@@ -30,6 +30,7 @@ select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]
 # Deliberately unpinned: mypy then checks against the interpreter actually in use, rather than asserting conformance
 # to a version whose typeshed and numpy stubs were never loaded. numpy's own stubs already require 3.12+.
 strict = true
+files = ["pathtracer", "tests"]
 # ctypes pointer expressions are Any-typed at the boundary by construction; the ABI is asserted by the tests and by
 # the argtypes declarations in _ffi, not by the type checker.
 disallow_any_expr = false

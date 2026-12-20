@@ -15,3 +15,4 @@ __pycache__/
 !**/cornell/*.bin
 !**/macbeth/*.gltf
 !**/macbeth/*.bin
+!assets/textures/republiqueHDR_2k.exr

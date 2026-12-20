@@ -3,6 +3,19 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Fresh-clone setup
+
+A fresh clone on a second Mac exposed what only the original checkout had.
+- **Environment map:** `textures/republiqueHDR_2k.exr` (5.4 MB) is committed; every scene and the api, c_abi and image checks
+  load it, so a clone without it failed 28 ctest entries and most of the Python suite.
+- **Python:** the `dev` extra adds `OpenEXR`, which `api.python` and the CLI parity test need. `mypy` gains `files`, so the
+  bare command checks the package and tests under strict; the tests' kwargs dicts and fixture are typed to pass it.
+  `ruff check` and `ruff format` now pass. The kernel is the `host` env, renamed from `host-dev`.
+- **README:** Xcode licence, `brew update`, configuring with the env's interpreter, a Tests section, and the assets left
+  outside git with the checks that need them.
+- **Measured:** a fresh clone of this branch on the second Mac, `ctest` 490/492, the two failures being the stump and cloud
+  checks the README names; `pytest` 86 passed.
+
 ## 2AFC scene removed
 
 - chore: `scenes/2AFC.json` is deleted; `test_light_kelvins_keep_each_lights_illuminant` authors the same two-lamp scene in its own
