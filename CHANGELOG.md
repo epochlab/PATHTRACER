@@ -3,6 +3,10 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## mypy 2.5
+
+- fix: `_srgb_encode` returns a typed local; mypy 2.5 types its `np.where` as `Any` and strict `no-any-return` failed, where 2.4 passed.
+
 ## Fresh-clone setup
 
 A fresh clone on a second Mac exposed what only the original checkout had.
