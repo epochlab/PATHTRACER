@@ -15,14 +15,14 @@ brew install cmake glfw glew glm imath openexr opencolorio embree open-image-den
 ```
 ```
 git submodule update --init --recursive
-cmake -B build -DPython3_EXECUTABLE="$(conda run -n host which python)"
+cmake -B build -DPython3_EXECUTABLE="$(which python)"
 cmake --build build
 ```
 
 ## Tests
 
 ```
-conda run -n host pip install -e "python[dev]"
+pip install -e "python[dev]"
 ctest --test-dir build -j 8
 ```
 
