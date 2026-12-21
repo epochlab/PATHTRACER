@@ -3,6 +3,10 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Standalone README
+
+- docs: the README's commands and the example notebook's kernel name no conda env; the build takes the active Python.
+
 ## Validator duplicates
 
 - refactor: `bsdf_validate`'s two reflect-albedo references share one quadrature; `display_validate`'s seam and viewport checks share
