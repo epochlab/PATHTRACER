@@ -1,6 +1,5 @@
 #include "pathtracer/scene/path_trace_driver.h"
 
-#include "pathtracer/debug/aov_filters.h"
 #include "pathtracer/debug/aov_routing.h"
 
 #include <boost/math/distributions/chi_squared.hpp>

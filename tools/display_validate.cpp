@@ -429,8 +429,8 @@ PT_CHECK(bloom_matches_the_shader_passes, Fast, Exact) {
     }
 }
 
-// A lat-long rolled by 2^L columns rolls every octave by whole texels, so its bloom must roll with it, bit for bit, across the seam.
-PT_CHECK(bloom_wraps_a_lat_long_seam, Fast, Exact) {
+// Floats differing between a lat-long's bloom, rolled by 2^L columns, and the bloom of the lat-long so rolled: whole texels per octave.
+void expectBloomRolls(tools::check::Context& ctx, PixelLattice lattice) {
     constexpr int kWidth = 64;
     constexpr int kHeight = 16;
     const int roll = 1 << pathtracer::gfx::bloomOctaves(kWidth, kHeight);
@@ -444,8 +444,8 @@ PT_CHECK(bloom_wraps_a_lat_long_seam, Fast, Exact) {
                          rolled.texels.begin() + (static_cast<std::ptrdiff_t>(y) * kWidth * 3));
     }
     const DisplayOptics optics{.bloomStrength = 1.0F};
-    pathtracer::gfx::applyDisplayOptics(image, PixelLattice::Square, true, optics, pool);
-    pathtracer::gfx::applyDisplayOptics(rolled, PixelLattice::Square, true, optics, pool);
+    pathtracer::gfx::applyDisplayOptics(image, lattice, true, optics, pool);
+    pathtracer::gfx::applyDisplayOptics(rolled, lattice, true, optics, pool);
     std::size_t differing = 0;
     for (int y = 0; y < kHeight; ++y) {
         for (int x = 0; x < kWidth; ++x) {
@@ -459,6 +459,9 @@ PT_CHECK(bloom_wraps_a_lat_long_seam, Fast, Exact) {
     }
     PT_EXPECT(ctx, differing == 0, std::to_string(differing) + " floats differ after rolling by " + std::to_string(roll) + " columns");
 }
+
+// A lat-long rolled by 2^L columns rolls every octave by whole texels, so its bloom must roll with it, bit for bit, across the seam.
+PT_CHECK(bloom_wraps_a_lat_long_seam, Fast, Exact) { expectBloomRolls(ctx, PixelLattice::Square); }
 
 // The six axial unit steps of the hexagonal lattice: the smoothing step S's ring and the edges linear prolongation P halves.
 constexpr std::array<glm::ivec2, 6> kHexagonalRing{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, -1}, {-1, 1}}};
@@ -690,35 +693,7 @@ PT_CHECK(hexagonal_bloom_preserves_a_constant_field, Fast, Exact) {
 }
 
 // A lat-long rolled by 2^L columns rolls every hexagonal octave by whole cells, so its bloom must roll with it, bit for bit.
-PT_CHECK(hexagonal_bloom_wraps_a_lat_long_seam, Fast, Exact) {
-    constexpr int kWidth = 64;
-    constexpr int kHeight = 16;
-    const int roll = 1 << pathtracer::gfx::bloomOctaves(kWidth, kHeight);
-    ctx.plan(1);
-    pathtracer::scene::ThreadPool pool(static_cast<unsigned int>(ctx.threads()));
-    HdrImage image = randomImage(kWidth, kHeight, ctx.seed());
-    HdrImage rolled = image;
-    for (int y = 0; y < kHeight; ++y) {
-        const auto row = image.texels.begin() + (static_cast<std::ptrdiff_t>(y) * kWidth * 3);
-        std::rotate_copy(row, row + (static_cast<std::ptrdiff_t>(kWidth - roll) * 3), row + (static_cast<std::ptrdiff_t>(kWidth) * 3),
-                         rolled.texels.begin() + (static_cast<std::ptrdiff_t>(y) * kWidth * 3));
-    }
-    const DisplayOptics optics{.bloomStrength = 1.0F};
-    pathtracer::gfx::applyDisplayOptics(image, PixelLattice::Hexagonal, true, optics, pool);
-    pathtracer::gfx::applyDisplayOptics(rolled, PixelLattice::Hexagonal, true, optics, pool);
-    std::size_t differing = 0;
-    for (int y = 0; y < kHeight; ++y) {
-        for (int x = 0; x < kWidth; ++x) {
-            for (int lane = 0; lane < 3; ++lane) {
-                const std::size_t row = static_cast<std::size_t>(y) * kWidth;
-                const std::size_t at = ((row + static_cast<std::size_t>(x)) * 3) + static_cast<std::size_t>(lane);
-                const std::size_t shifted = ((row + static_cast<std::size_t>((x + roll) % kWidth)) * 3) + static_cast<std::size_t>(lane);
-                differing += image.texels[at] != rolled.texels[shifted] ? 1 : 0;
-            }
-        }
-    }
-    PT_EXPECT(ctx, differing == 0, std::to_string(differing) + " floats differ after rolling by " + std::to_string(roll) + " columns");
-}
+PT_CHECK(hexagonal_bloom_wraps_a_lat_long_seam, Fast, Exact) { expectBloomRolls(ctx, PixelLattice::Hexagonal); }
 
 // The display shader's fetch at 1:1 as a cell: GL_NEAREST magnification on the square grid, latticeTexel on the hexagonal one.
 glm::ivec2 shaderCell(PixelLattice lattice, glm::vec2 uv, int width, int height, bool wraps) {
@@ -924,6 +899,33 @@ PT_CHECK(pass_rate_restarts_on_a_new_generation, Fast, Exact) {
     PT_EXPECT(ctx, rate.avgMs() == 10.0, detail);
 }
 
+// A viewport rect as expected, inside its viewport and undistorted: three expectations, shared by the fit and the zoom.
+template <typename Case>
+void expectViewportRect(tools::check::Context& ctx, const Case& testCase, const pathtracer::gfx::ViewportRect& rect) {
+    char detail[224];
+    std::snprintf(detail, sizeof(detail), "%s: got {%d,%d,%d,%d}, expected {%d,%d,%d,%d}", testCase.name, rect.x,
+                  rect.y, rect.width, rect.height, testCase.expected.x, testCase.expected.y,
+                  testCase.expected.width, testCase.expected.height);
+    PT_EXPECT(ctx, rect.x == testCase.expected.x && rect.y == testCase.expected.y &&
+                       rect.width == testCase.expected.width && rect.height == testCase.expected.height,
+              detail);
+    char bounds[224];
+    std::snprintf(bounds, sizeof(bounds), "%s: rect {%d,%d,%d,%d} escapes a %dx%d viewport", testCase.name, rect.x,
+                  rect.y, rect.width, rect.height, testCase.viewportWidth, testCase.viewportHeight);
+    PT_EXPECT(ctx, rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= std::max(0, testCase.viewportWidth) &&
+                       rect.y + rect.height <= std::max(0, testCase.viewportHeight),
+              bounds);
+    // Half a pixel of rounding on each extent, propagated through w/h: d(w/h) <= (0.5 + 0.5*aspect)/h. Anything above that distorts.
+    const bool degenerate = rect.width == 0 || rect.height == 0;
+    const double imageAspect = degenerate ? 0.0 : testCase.imageWidth / testCase.imageHeight;
+    const double rectAspect = degenerate ? 0.0 : static_cast<double>(rect.width) / rect.height;
+    const double allowed = degenerate ? 0.0 : (0.5 + (0.5 * imageAspect)) / rect.height;
+    char aspect[224];
+    std::snprintf(aspect, sizeof(aspect), "%s: aspect %.6f against the image's %.6f", testCase.name, rectAspect,
+                  imageAspect);
+    PT_EXPECT(ctx, std::fabs(rectAspect - imageAspect) <= allowed, aspect);
+}
+
 // The letterbox contract: the fitted rect stays inside the viewport, is centred in it, and never distorts the authored aspect.
 PT_CHECK(viewport_fit_preserves_aspect_and_centres, Fast, Exact) {
     struct Case {
@@ -951,29 +953,7 @@ PT_CHECK(viewport_fit_preserves_aspect_and_centres, Fast, Exact) {
     for (const Case& testCase : cases) {
         const pathtracer::gfx::ViewportRect rect = pathtracer::gfx::fitAspect(
             testCase.imageWidth, testCase.imageHeight, testCase.viewportWidth, testCase.viewportHeight);
-        char detail[224];
-        std::snprintf(detail, sizeof(detail), "%s: got {%d,%d,%d,%d}, expected {%d,%d,%d,%d}", testCase.name, rect.x,
-                      rect.y, rect.width, rect.height, testCase.expected.x, testCase.expected.y,
-                      testCase.expected.width, testCase.expected.height);
-        PT_EXPECT(ctx, rect.x == testCase.expected.x && rect.y == testCase.expected.y &&
-                           rect.width == testCase.expected.width && rect.height == testCase.expected.height,
-                  detail);
-        char bounds[224];
-        std::snprintf(bounds, sizeof(bounds), "%s: rect {%d,%d,%d,%d} escapes a %dx%d viewport", testCase.name, rect.x,
-                      rect.y, rect.width, rect.height, testCase.viewportWidth, testCase.viewportHeight);
-        PT_EXPECT(ctx, rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= std::max(0, testCase.viewportWidth) &&
-                           rect.y + rect.height <= std::max(0, testCase.viewportHeight),
-                  bounds);
-        // Half a pixel of rounding on each extent, propagated through w/h: d(w/h) <= (0.5 + 0.5*aspect)/h. Anything above that distorts.
-        const bool degenerate = rect.width == 0 || rect.height == 0;
-        const double imageAspect = degenerate ? 0.0
-                                              : testCase.imageWidth / testCase.imageHeight;
-        const double rectAspect = degenerate ? 0.0 : static_cast<double>(rect.width) / rect.height;
-        const double allowed = degenerate ? 0.0 : (0.5 + (0.5 * imageAspect)) / rect.height;
-        char aspect[224];
-        std::snprintf(aspect, sizeof(aspect), "%s: aspect %.6f against the image's %.6f", testCase.name, rectAspect,
-                      imageAspect);
-        PT_EXPECT(ctx, std::fabs(rectAspect - imageAspect) <= allowed, aspect);
+        expectViewportRect(ctx, testCase, rect);
     }
 }
 
@@ -1021,28 +1001,7 @@ PT_CHECK(zoom_steps_by_powers_of_two_below_fit, Fast, Exact) {
         std::snprintf(levelDetail, sizeof(levelDetail), "%s: level %s, expected %s", testCase.name, levelName(level).c_str(),
                       levelName(testCase.expectedLevel).c_str());
         PT_EXPECT(ctx, level == testCase.expectedLevel, levelDetail);
-        char detail[224];
-        std::snprintf(detail, sizeof(detail), "%s: got {%d,%d,%d,%d}, expected {%d,%d,%d,%d}", testCase.name, rect.x,
-                      rect.y, rect.width, rect.height, testCase.expected.x, testCase.expected.y,
-                      testCase.expected.width, testCase.expected.height);
-        PT_EXPECT(ctx, rect.x == testCase.expected.x && rect.y == testCase.expected.y &&
-                           rect.width == testCase.expected.width && rect.height == testCase.expected.height,
-                  detail);
-        char bounds[224];
-        std::snprintf(bounds, sizeof(bounds), "%s: rect {%d,%d,%d,%d} escapes a %dx%d viewport", testCase.name, rect.x,
-                      rect.y, rect.width, rect.height, testCase.viewportWidth, testCase.viewportHeight);
-        PT_EXPECT(ctx, rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= std::max(0, testCase.viewportWidth) &&
-                           rect.y + rect.height <= std::max(0, testCase.viewportHeight),
-                  bounds);
-        // The same half-pixel rounding bound as the fit: d(w/h) <= (0.5 + 0.5*aspect)/h.
-        const bool degenerate = rect.width == 0 || rect.height == 0;
-        const double imageAspect = degenerate ? 0.0 : testCase.imageWidth / testCase.imageHeight;
-        const double rectAspect = degenerate ? 0.0 : static_cast<double>(rect.width) / rect.height;
-        const double allowed = degenerate ? 0.0 : (0.5 + (0.5 * imageAspect)) / rect.height;
-        char aspect[224];
-        std::snprintf(aspect, sizeof(aspect), "%s: aspect %.6f against the image's %.6f", testCase.name, rectAspect,
-                      imageAspect);
-        PT_EXPECT(ctx, std::fabs(rectAspect - imageAspect) <= allowed, aspect);
+        expectViewportRect(ctx, testCase, rect);
     }
 }
 
