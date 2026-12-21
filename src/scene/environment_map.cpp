@@ -6,7 +6,6 @@
 
 #include <glm/gtc/constants.hpp>
 
-#include "pathtracer/scene/cie.h"
 #include "pathtracer/scene/lat_long.h"
 #include "pathtracer/scene/sampler.h"
 

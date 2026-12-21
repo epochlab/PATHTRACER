@@ -29,7 +29,6 @@
 #include "pathtracer/scene/rotation.h"
 #include "pathtracer/scene/sampler.h"
 #include "pathtracer/scene/shading_scene.h"
-#include "pathtracer/scene/thread_pool.h"
 #include "pathtracer/scene/volume.h"
 #include "medium.h"
 #include "stats.h"

@@ -1054,8 +1054,9 @@ auto gaussLegendre(double lower, double upper, F f) -> decltype(f(lower)) {
 // OpenPBR's alpha = r^2, mirrored so every reference evaluates the alpha the lobe ships at.
 double alphaAt(double roughness) { return roughness * roughness; }
 
-// F82-split directional albedo (a, b, c): E(F0, k) = F0*a + b - k*c, and a + b = E.
-glm::dvec3 referenceDirectionalAlbedo(double mu, double alpha) {
+// (2/pi) * integral over phi and psi of integrand(woDotH, weight), weight being the height-correlated GGX reflect measure at mu.
+template <typename Integrand>
+auto integrateReflectAlbedo(double mu, double alpha, const Integrand& integrand) {
     constexpr int kPanels = 48;     // phi, even for Simpson; doubling it moves no worst by over 1%, far inside the tolerances
     constexpr int kPsiNodes = 192;  // psi, twice the generator's, so the control row compares two rules and not one
     const double sinTv = std::sqrt(std::max(0.0, 1.0 - (mu * mu)));
@@ -1070,13 +1071,18 @@ glm::dvec3 referenceDirectionalAlbedo(double mu, double alpha) {
             const double wiZ = radius * std::cos((2.0 * thetaH) - delta);
             const double weight = (woDotH / std::cos(thetaH)) *
                                    tools::quadrature::HeightCorrelated::reflect(mu, wiZ, alpha) * std::sin(psi) * std::cos(psi);
-            const double fc = std::pow(std::clamp(1.0 - woDotH, 0.0, 1.0), 5.0);
-            return glm::dvec3(weight * (1.0 - fc), weight * fc, weight * woDotH * std::pow(std::clamp(1.0 - woDotH, 0.0, 1.0), 6.0));
+            return integrand(woDotH, weight);
         });
     };
-    const glm::dvec3 half = simpson(0.0, 0.5 * kPiDouble, kPanels, azimuth) +
-                             simpson(0.5 * kPiDouble, kPiDouble, kPanels, azimuth);
-    return (2.0 / kPiDouble) * half;
+    return (2.0 / kPiDouble) * (simpson(0.0, 0.5 * kPiDouble, kPanels, azimuth) + simpson(0.5 * kPiDouble, kPiDouble, kPanels, azimuth));
+}
+
+// F82-split directional albedo (a, b, c): E(F0, k) = F0*a + b - k*c, and a + b = E.
+glm::dvec3 referenceDirectionalAlbedo(double mu, double alpha) {
+    return integrateReflectAlbedo(mu, alpha, [](double woDotH, double weight) {
+        const double fc = std::pow(std::clamp(1.0 - woDotH, 0.0, 1.0), 5.0);
+        return glm::dvec3(weight * (1.0 - fc), weight * fc, weight * woDotH * std::pow(std::clamp(1.0 - woDotH, 0.0, 1.0), 6.0));
+    });
 }
 
 // Cosine-weighted mean, 2*int_0^1 E(mu)*mu dmu; the mu=0 endpoint contributes exactly 0, the mu weight killing a bounded E.
@@ -1228,23 +1234,7 @@ PT_CHECK(albedo_table_interpolation, Slow, Exact) {
 
 // Exact-Fresnel dielectric reflection albedo R(mu) in double, the escape table's reflect channel on the reflect side's measure.
 double referenceDielectricReflectAlbedo(double mu, double alpha, double ior) {
-    constexpr int kPanels = 48;
-    constexpr int kPsiNodes = 192;
-    const double sinTv = std::sqrt(std::max(0.0, 1.0 - (mu * mu)));
-    const auto azimuth = [&](double phi) {
-        const double horizontal = sinTv * std::cos(phi);
-        const double radius = std::sqrt((horizontal * horizontal) + (mu * mu));
-        const double delta = std::atan2(horizontal, mu);
-        const double psiMax = std::atan(std::tan(0.5 * (delta + (0.5 * kPiDouble))) / alpha);
-        return gaussLegendre<kPsiNodes>(0.0, psiMax, [&](double psi) {
-            const double thetaH = std::atan(alpha * std::tan(psi));
-            const double woDotH = radius * std::cos(thetaH - delta);
-            const double wiZ = radius * std::cos((2.0 * thetaH) - delta);
-            return (woDotH / std::cos(thetaH)) * tools::quadrature::HeightCorrelated::reflect(mu, wiZ, alpha) * std::sin(psi) * std::cos(psi) *
-                   referenceDielectricFresnel(woDotH, ior);
-        });
-    };
-    return (2.0 / kPiDouble) * (simpson(0.0, 0.5 * kPiDouble, kPanels, azimuth) + simpson(0.5 * kPiDouble, kPiDouble, kPanels, azimuth));
+    return integrateReflectAlbedo(mu, alpha, [ior](double woDotH, double weight) { return weight * referenceDielectricFresnel(woDotH, ior); });
 }
 
 // OpenPBR's glossy-diffuse is albedo scaling, f_spec + (1 - E_spec(mu_o)) f_diffuse: the diffuse weight is a function of wo alone.
