@@ -6,8 +6,7 @@
 
 ## Build
 
-C++20, built with CMake. Currently developed against macOS only. Xcode or the Command Line Tools must be installed; with full
-Xcode, accept its licence (`sudo xcodebuild -license accept`), since until then Homebrew and the compiler refuse to run.
+C++20, built with CMake. Currently developed against macOS only.
 
 ```
 brew update
@@ -16,34 +15,16 @@ brew install cmake glfw glew glm imath openexr opencolorio embree open-image-den
 ```
 ```
 git submodule update --init --recursive
-cmake -B build -DPython3_EXECUTABLE="$(conda run -n host which python)"   # otherwise configure skips api.python, saying so only in its log
+cmake -B build -DPython3_EXECUTABLE="$(conda run -n host which python)"
 cmake --build build
 ```
-
-The first `cmake -B build` also builds the vendored OpenImageIO (about a minute); later configures only check it.
 
 ## Tests
 
 ```
-conda run -n host pip install -e "python[dev]"   # pytest, ruff, mypy, OpenEXR
-ctest --test-dir build -j 8                      # every C++ check, plus the Python suite as api.python
+conda run -n host pip install -e "python[dev]"
+ctest --test-dir build -j 8
 ```
-
-Python gates, run from `python/`: `pytest`, `ruff check .`, `ruff format --check .`, `mypy` and
-`python ../tools/comment_lint.py --root ..`, each through `conda run -n host`.
-
-### Assets outside git
-
-`*.exr`, `*.gltf`, `*.bin` and `*.vdb` are ignored except the Cornell and Macbeth scenes and the environment map
-`textures/republiqueHDR_2k.exr`, so a fresh clone renders those and passes ctest apart from the checks below. Copy the rest
-from an existing checkout into `assets/`:
-
-| Asset | Scene | Checks that need it |
-| --- | --- | --- |
-| `geometry/broken_stump_rkswd_raw/` | `stump.json` | `io.gltf_generated_tangents_agree_with_authored_mikktspace` |
-| `geometry/wdas_cloud/` | `cloud.json` | `api.open_takes_the_profile_and_scene_camera` |
-| `geometry/utah/`, `geometry/ocean/` | `utah.json`, `ocean.json` | none |
-| `textures/macbeth.exr` | `macbeth.json` | none; regenerate with `build/colorchecker_texture` |
 
 ## Run
 
@@ -72,11 +53,11 @@ from an existing checkout into `assets/`:
 ```python
 from pathtracer import Renderer
 
-renderer = Renderer("scenes/cornell.json")  # defaults from assets/config/profile.json
-frame = renderer.render(aovs=("beauty", "depth", "normal"), width=128, height=64, samples=8, seed=1)
+renderer = Renderer("scenes/cornell.json")
+frame = renderer.render(aovs=("beauty", "depth"), width=128, height=64, samples=8, seed=1)
 
-frame["beauty"]   # (64, 128, 3) float32, linear ACEScg radiance, luminance in cd/m^2
-frame["depth"]    # (64, 128, 1) float32, camera-space Z
+frame["beauty"]
+frame["depth"]
 ```
 
 ## Roadmap
