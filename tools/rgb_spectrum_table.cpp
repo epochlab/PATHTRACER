@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -88,6 +89,20 @@ Residual residual(const Colorimetry& c, const glm::dvec3& coefficients, const gl
     return {lab.value - targetLab, lab.jacobian * dRgb};
 }
 
+// x = (lambda - 360) / 470 substituted into c0 x^2 + c1 x + c2: the polynomial in nm the renderer evaluates directly.
+glm::dvec3 toNanometres(const glm::dvec3& c) {
+    const double a = 1.0 / (cie::kLambdaMaxNm - cie::kLambdaMinNm);
+    const double b = -cie::kLambdaMinNm * a;
+    return {c.x * a * a, (2.0 * c.x * a * b) + (c.y * a), (c.x * b * b) + (c.y * b) + c.z};
+}
+
+// Whether the polynomial in nm stays finite in float over the CIE range, bounded by its terms' magnitudes, so any mean of nodes does too.
+bool finiteInFloat(const glm::dvec3& coefficients) {
+    const glm::dvec3 nm = glm::abs(toNanometres(coefficients));
+    const double most = cie::kLambdaMaxNm;
+    return (((nm.x * most) + nm.y) * most) + nm.z < std::numeric_limits<float>::max();
+}
+
 // Gauss-Newton with backtracking: halve a step until the residual falls; stop where a full step no longer moves a float coefficient.
 glm::dvec3 fit(const Colorimetry& c, const glm::dvec3& target, glm::dvec3 coefficients) {
     const glm::dvec3 targetLab = toLab(c, target).value;
@@ -110,7 +125,8 @@ glm::dvec3 fit(const Colorimetry& c, const glm::dvec3& target, glm::dvec3 coeffi
             }
             const Residual tried = residual(c, trial, targetLab);
             const double triedNorm = glm::dot(tried.value, tried.value);
-            if (triedNorm < norm) {
+            // A colour the object-colour solid barely holds, or not, is fitted best by ever steeper edges: stop short of float's range.
+            if (triedNorm < norm && finiteInFloat(trial)) {
                 coefficients = trial;
                 r = tried;
                 norm = triedNorm;
@@ -124,13 +140,6 @@ glm::dvec3 fit(const Colorimetry& c, const glm::dvec3& target, glm::dvec3 coeffi
         }
     }
     return coefficients;
-}
-
-// x = (lambda - 360) / 470 substituted into c0 x^2 + c1 x + c2: the polynomial in nm the renderer evaluates directly.
-glm::dvec3 toNanometres(const glm::dvec3& c) {
-    const double a = 1.0 / (cie::kLambdaMaxNm - cie::kLambdaMinNm);
-    const double b = -cie::kLambdaMinNm * a;
-    return {c.x * a * a, (2.0 * c.x * a * b) + (c.y * a), (c.x * b * b) + (c.y * b) + c.z};
 }
 
 }  // namespace
