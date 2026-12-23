@@ -27,6 +27,7 @@
 #include "pathtracer/scene/bsdf.h"
 #include "pathtracer/scene/cie.h"
 #include "pathtracer/scene/measured.h"
+#include "pathtracer/scene/rgb_spectrum_table.h"
 #include "pathtracer/scene/spectrum.h"
 
 namespace {
@@ -493,6 +494,35 @@ PT_CHECK(rgb_spectrum_table_round_trips_measured_reflectances, Fast, Exact) {
     }
     std::printf("    worst ColorChecker round trip dE00 %.5f (%s)\n", worst, worstName.c_str());
     PT_EXPECT(ctx, worst <= 0.1, "table round trip dE00 " + std::to_string(worst) + " at " + worstName);
+}
+
+// Every cell of the table, at its centre and at each corner, gives a finite polynomial at both ends of the CIE range: no colour is NaN.
+PT_CHECK(rgb_spectrum_table_is_finite_over_the_cube, Fast, Exact) {
+    namespace table = pathtracer::scene::rgb_spectrum;
+    ctx.plan(1);
+    int broken = 0;
+    std::string first;
+    for (int l = 0; l < 3; ++l) {
+        for (int k = 1; k < 2 * table::kResolution - 1; ++k) {  // half steps: even on a knot, odd midway to the next
+            const double z = 0.5 * (table::scaleKnot(k / 2) + table::scaleKnot((k + 1) / 2));
+            for (int j = 0; j < 2 * table::kResolution - 1; ++j) {
+                for (int i = 0; i < 2 * table::kResolution - 1; ++i) {
+                    glm::dvec3 rgb(0.0);
+                    rgb[l] = z;
+                    rgb[(l + 1) % 3] = z * i / (2 * (table::kResolution - 1));
+                    rgb[(l + 2) % 3] = z * j / (2 * (table::kResolution - 1));
+                    const glm::vec3 colour(rgb);
+                    const pathtracer::scene::RgbSigmoid shape = pathtracer::scene::rgbSigmoid(pathtracer::scene::Rgb(colour));
+                    const bool finite = std::isfinite(shape(static_cast<float>(cie::kLambdaMinNm)) + shape(static_cast<float>(cie::kLambdaMaxNm)));
+                    if (!finite && first.empty()) {
+                        first = std::to_string(colour.r) + ", " + std::to_string(colour.g) + ", " + std::to_string(colour.b);
+                    }
+                    broken += finite ? 0 : 1;
+                }
+            }
+        }
+    }
+    PT_EXPECT(ctx, broken == 0, std::to_string(broken) + " colours have no spectrum, first " + first);
 }
 
 // Equal RGB is a flat reflectance with no lookup; an RGB (1, 1, 1) emitter is D65 at unit luminance, every lane.

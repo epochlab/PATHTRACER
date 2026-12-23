@@ -3,6 +3,14 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Finite spectra for every colour
+
+- fix: the RGB-to-spectrum fit takes no step past float's range. Saturated colours on or outside the object-colour solid are fitted
+  best by ever steeper edges, so 1,892 of the table's 786,432 nodes overflowed (2,741 in a macOS build) and colours beside one,
+  pure green among them on x86, rendered black. Every node whose polynomial was finite is unchanged, bit for bit.
+- test: `rgb_spectrum_table_is_finite_over_the_cube` checks every knot and midpoint of the table.
+- fix: a profile with `replicates` 0 is refused without dividing by it, which stopped the program on x86.
+
 ## Standalone README
 
 - docs: the README's commands and the example notebook's kernel name no conda env; the build takes the active Python.

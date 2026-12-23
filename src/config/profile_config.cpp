@@ -295,7 +295,7 @@ bool validCounts(const RenderConfig& render, const PathTracerConfig& pathTracer,
     }
     // Checkpoints fall where every replicate holds a power-of-two prefix of its sequence, so the first must be one of them.
     const int perReplicate = pathTracer.replicates >= 1 ? pathTracer.adaptiveMinSamples / pathTracer.replicates : 0;
-    if (pathTracer.adaptiveMinSamples < pathTracer.replicates || pathTracer.adaptiveMinSamples % pathTracer.replicates != 0 ||
+    if (pathTracer.adaptiveMinSamples < pathTracer.replicates || perReplicate * pathTracer.replicates != pathTracer.adaptiveMinSamples ||
         !std::has_single_bit(static_cast<unsigned int>(perReplicate))) {
         std::cerr << "loadProfileConfig: " << source << ": adaptive.minSamples " << pathTracer.adaptiveMinSamples
                   << " is not replicates " << pathTracer.replicates << " times a power of two\n";
