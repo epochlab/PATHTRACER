@@ -26,6 +26,9 @@ namespace pathtracer::scene {
                                      const std::map<std::string, std::map<std::string, pathtracer::config::TextureConfig>>& textures,
                                      const std::string& assetRoot);
 
+// Lays out every random checker's cells over the uvs its instances cover, after textures bind, so that minified lookups filter.
+void bindCheckerCells(std::span<MeshInstance> instances, const SceneTriangles& triangles);
+
 // Marks SceneConfig::casters' nodes, after materials and textures bind; false on an unknown name or a surface not all-delta and smooth.
 [[nodiscard]] bool markCasters(std::span<MeshInstance> instances, const std::set<std::string>& casters);
 

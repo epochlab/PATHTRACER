@@ -391,6 +391,7 @@ std::optional<AppScene> loadAppScene(const pathtracer::config::SceneConfig& scen
         std::cerr << "main: material load failed, aborting startup\n";
         return std::nullopt;
     }
+    pathtracer::scene::bindCheckerCells(surfaces, geometry->model.triangles);
     pathtracer::scene::bindEmitters(*geometry);
     std::optional<pathtracer::scene::VolumeSet> volumes = pathtracer::scene::VolumeSet::load(sceneConfig.volumes, ASSET_ROOT_DIR, error);
     // Everything but the Embree build, which the spec block reports on its own.
