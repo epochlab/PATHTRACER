@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <vector>
@@ -14,15 +15,11 @@
 
 namespace pathtracer::config {
 
+// The session's camera body: film, lens and exposure. Its pose and clips are the scene's, SceneCameraConfig.
 struct CameraConfig {
-    glm::vec3 position;
-    glm::vec3 rotation;  // degrees; Rz*Ry*Rx as scene.json's rotation keys, so X applies first
-
     // Resolved against assets/config/sensor.json by name at startup; loadProfileConfig cannot validate it, not loading that file.
     std::string defaultFilmBackPresetName;
     float focalLengthMm;
-    float nearClip;
-    float farClip;
     float aperture;
     float shutterSeconds;
     float iso;
@@ -105,5 +102,9 @@ struct ProfileConfig {
 // Reads the film-back preset catalogue, a JSON array of {name, widthMm, heightMm}; each must pass Camera::validFilmBack.
 [[nodiscard]] std::optional<std::vector<pathtracer::scene::Camera::FilmBackPreset>> loadFilmBackPresets(
     const std::string& path);
+
+// The preset the profile's camera names, as an index into `presets`; nullopt sets error when sensor.json lists no such name.
+[[nodiscard]] std::optional<std::size_t> defaultFilmBackIndex(const std::vector<pathtracer::scene::Camera::FilmBackPreset>& presets,
+                                                              const CameraConfig& camera, std::string& error);
 
 }  // namespace pathtracer::config

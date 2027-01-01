@@ -347,29 +347,27 @@ std::optional<FilmBackCatalogue> loadFilmBackCatalogue(const pathtracer::config:
         std::cerr << "main: film back preset load failed, aborting startup\n";
         return std::nullopt;
     }
-    const auto preset = std::find_if(presets->begin(), presets->end(), [&](const pathtracer::scene::Camera::FilmBackPreset& candidate) {
-        return candidate.name == profileConfig.camera.defaultFilmBackPresetName;
-    });
-    if (preset == presets->end()) {
-        std::cerr << "main: the profile's filmBackPreset \"" << profileConfig.camera.defaultFilmBackPresetName
-                   << "\" not found in sensor.json\n";
+    std::string error;
+    const std::optional<std::size_t> defaultIndex = pathtracer::config::defaultFilmBackIndex(*presets, profileConfig.camera, error);
+    if (!defaultIndex) {
+        std::cerr << "main: " << error << '\n';
         return std::nullopt;
     }
-    const int defaultIndex = static_cast<int>(std::distance(presets->begin(), preset));
     std::vector<const char*> names;
     names.reserve(presets->size());
     for (const pathtracer::scene::Camera::FilmBackPreset& entry : *presets) {
         names.push_back(entry.name.c_str());
     }
-    return FilmBackCatalogue{std::move(*presets), std::move(names), defaultIndex};
+    return FilmBackCatalogue{std::move(*presets), std::move(names), static_cast<int>(*defaultIndex)};
 }
 
 // The controller's exposureGain() turns the live aperture, shutter and ISO into the display-stage multiplier on cd/m^2.
-pathtracer::scene::DebugCameraController makeDebugCamera(const pathtracer::config::ProfileConfig& profileConfig,
+pathtracer::scene::DebugCameraController makeDebugCamera(const pathtracer::config::SceneCameraConfig& sceneCamera,
+                                                         const pathtracer::config::ProfileConfig& profileConfig,
                                                          const pathtracer::scene::Camera::FilmBack& filmBack) {
     const pathtracer::config::CameraConfig& camera = profileConfig.camera;
-    return {camera.position, camera.rotation, filmBack, camera.focalLengthMm, camera.nearClip,
-            camera.farClip, camera.aperture, camera.shutterSeconds, camera.iso, camera.lens, camera.pixelLattice,
+    return {sceneCamera.position, sceneCamera.rotation, filmBack, camera.focalLengthMm, sceneCamera.nearClip,
+            sceneCamera.farClip, camera.aperture, camera.shutterSeconds, camera.iso, camera.lens, camera.pixelLattice,
             camera.acceptanceAngleDegrees, profileConfig.controls.flySpeedMetersPerSecond, profileConfig.controls.orbitSensitivityDegPerPixel};
 }
 
@@ -487,10 +485,10 @@ std::optional<AppResources> initializeApp(const pathtracer::config::SceneConfig&
         return std::nullopt;
     }
     pathtracer::scene::DebugCameraController debugCamera =
-        makeDebugCamera(profileConfig, filmBacks->presets[static_cast<std::size_t>(filmBacks->defaultIndex)].filmBack);
+        makeDebugCamera(sceneConfig.camera, profileConfig, filmBacks->presets[static_cast<std::size_t>(filmBacks->defaultIndex)].filmBack);
     const pathtracer::scene::Camera initialCamera = debugCamera.snapshot();
     if (std::string error; !initialCamera.validate(error)) {
-        std::cerr << "main: the profile's camera: " << error << ", aborting startup\n";
+        std::cerr << "main: the scene and profile's camera: " << error << ", aborting startup\n";
         return std::nullopt;
     }
     std::optional<AppScene> scene = loadAppScene(sceneConfig, profileConfig);
@@ -1636,9 +1634,6 @@ int main(int argc, char** argv) {
     }
     if (profileConfig && options->samplesPerPixel) {
         profileConfig->pathTracer.samplesPerPixel = *options->samplesPerPixel;
-    }
-    if (profileConfig && sceneConfig) {
-        pathtracer::config::applySceneCamera(*sceneConfig, *profileConfig);
     }
     if (!sceneConfig || !profileConfig) {
         std::cerr << "main: scene/profile config load failed, aborting startup\n";

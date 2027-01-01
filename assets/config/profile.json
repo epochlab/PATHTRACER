@@ -1,11 +1,7 @@
 {
     "camera": {
-        "position": [0.0, 0.0, 0.0],
-        "rotation": [0.0, 0.0, 0.0],
         "filmBackPreset": "ARRI Alexa XT (16:9)",
         "focalLengthMm": 70.0,
-        "nearClip": 0.01,
-        "farClip": 100.0,
         "aperture": 2.8,
         "shutterSeconds": 0.008,
         "iso": 400.0,

@@ -10,7 +10,6 @@
 
 #include <glm/glm.hpp>
 
-#include "pathtracer/config/profile_config.h"
 #include "pathtracer/scene/cie.h"
 #include "pathtracer/scene/material.h"
 #include "pathtracer/scene/measured.h"
@@ -103,10 +102,12 @@ struct VolumeMaterialConfig {
     float density = 1.0F;  // multiplies the grid's values: thickness without changing colour or albedo. Optional, default 1
 };
 
-// A scene's own camera pose and far clip over profile.json's, where the shared default cannot frame it; lens and film stay the profile's.
+// Where the scene's camera stands and the depths it sees, which follow the scene's scale; lens, film and exposure are profile.json's.
 struct SceneCameraConfig {
     glm::vec3 position;
     glm::vec3 rotation;  // degrees; Rz*Ry*Rx as every rotation key, so X applies first
+    // Metres along the ray; Camera::validate holds 0 < nearClip < farClip once the camera is assembled.
+    float nearClip;
     float farClip;
 };
 
@@ -145,15 +146,11 @@ struct SceneConfig {
     std::vector<LightConfig> lights;
     // VDB media in world space. Optional; absent means none.
     std::vector<VolumeConfig> volumes;
-    // Optional; absent keeps profile.json's camera.
-    std::optional<SceneCameraConfig> camera;
+    SceneCameraConfig camera;
 };
 
 // Reads and parses path, light CSVs from assetRoot; nullopt and a stderr log on any failure. User input: surfaced, not asserted.
 [[nodiscard]] std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::string& assetRoot);
-
-// Puts scene.camera, where the scene names one, over profile.camera: the one place a scene overrides the session's camera.
-void applySceneCamera(const SceneConfig& scene, ProfileConfig& profile);
 
 // Reads and parses a material file (e.g. assets/materials/clay.json), its spectral data from assetRoot. Fails as loadSceneConfig.
 [[nodiscard]] std::optional<MaterialConfig> loadMaterialConfig(const std::string& path, const std::string& assetRoot);

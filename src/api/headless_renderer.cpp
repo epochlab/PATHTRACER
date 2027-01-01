@@ -47,7 +47,6 @@ struct SceneInputs {
         error = "failed to load scene " + assetRoot + "/" + scenePath;
         return std::nullopt;
     }
-    pathtracer::config::applySceneCamera(*scene, *profile);
     std::shared_ptr<const pathtracer::gfx::ImageTexture> environmentTexture =
         pathtracer::gfx::openTexture(assetRoot + "/" + scene->environment.hdriPath, pathtracer::gfx::kRgbChannels,
                                      pathtracer::gfx::ImageRole::Colour, pathtracer::gfx::TextureWrap::LatLong, scene->environment.colorSpace);
@@ -58,8 +57,9 @@ struct SceneInputs {
     return SceneInputs{std::move(*profile), std::move(*scene), std::move(environmentTexture)};
 }
 
-// The profile names a film-back preset, assets/config/sensor.json supplies its dimensions. Resolved as initializeApp does.
+// The profile names a film-back preset, assets/config/sensor.json supplies its dimensions.
 [[nodiscard]] std::optional<pathtracer::scene::Camera> resolveCamera(const std::string& assetRoot,
+                                                                 const pathtracer::config::SceneCameraConfig& sceneCamera,
                                                                  const pathtracer::config::ProfileConfig& profile,
                                                                  std::string& error) {
     const std::optional<std::vector<pathtracer::scene::Camera::FilmBackPreset>> presets =
@@ -68,21 +68,16 @@ struct SceneInputs {
         error = "failed to load " + assetRoot + "/config/sensor.json";
         return std::nullopt;
     }
-    const auto preset = std::find_if(presets->begin(), presets->end(),
-                                      [&](const pathtracer::scene::Camera::FilmBackPreset& candidate) {
-                                          return candidate.name == profile.camera.defaultFilmBackPresetName;
-                                      });
-    if (preset == presets->end()) {
-        error = "the profile's filmBackPreset \"" + profile.camera.defaultFilmBackPresetName +
-                "\" not found in sensor.json";
+    const std::optional<std::size_t> preset = pathtracer::config::defaultFilmBackIndex(*presets, profile.camera, error);
+    if (!preset) {
         return std::nullopt;
     }
     const pathtracer::config::CameraConfig& config = profile.camera;
-    pathtracer::scene::Camera camera(config.position, config.rotation, preset->filmBack,
-                                     config.focalLengthMm, config.nearClip, config.farClip, config.aperture,
+    pathtracer::scene::Camera camera(sceneCamera.position, sceneCamera.rotation, (*presets)[*preset].filmBack,
+                                     config.focalLengthMm, sceneCamera.nearClip, sceneCamera.farClip, config.aperture,
                                      config.shutterSeconds, config.iso, config.lens, config.pixelLattice, config.acceptanceAngleDegrees);
     if (!camera.validate(error)) {
-        error = "the profile's camera: " + error;
+        error = "the scene and profile's camera: " + error;
         return std::nullopt;
     }
     return camera;
@@ -272,7 +267,7 @@ std::unique_ptr<HeadlessRenderer> HeadlessRenderer::open(const std::string& asse
         return nullptr;
     }
 
-    std::optional<pathtracer::scene::Camera> camera = resolveCamera(assetRoot, inputs->profile, error);
+    std::optional<pathtracer::scene::Camera> camera = resolveCamera(assetRoot, inputs->scene.camera, inputs->profile, error);
     if (!camera) {
         return nullptr;
     }

@@ -5,7 +5,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -24,18 +23,6 @@
 namespace pathtracer::config {
 
 namespace {
-
-// Closed key set: a misspelt or retired key (textureOverrides, texturePath) would otherwise load as its default, silently.
-bool onlyKnownKeys(const nlohmann::json& object, std::initializer_list<std::string_view> known, const std::string& path,
-                   const char* where) {
-    for (const auto& item : object.items()) {
-        if (std::find(known.begin(), known.end(), item.key()) == known.end()) {
-            std::cerr << "loadSceneConfig: " << path << ": unknown " << where << " key '" << item.key() << "'\n";
-            return false;
-        }
-    }
-    return true;
-}
 
 // An optional string key: absent is nullopt, any other type a json type_error the caller reports.
 std::optional<std::string> optionalString(const nlohmann::json& object, const char* key) {
@@ -68,7 +55,7 @@ std::optional<TextureConfig> parseTexture(const nlohmann::json& binding, const s
     if (binding.is_string()) {
         return TextureConfig{binding.get<std::string>(), std::nullopt, 0, std::nullopt};
     }
-    if (!onlyKnownKeys(binding, {"path", "colorSpace", "channel", "bump"}, path, "texture")) {
+    if (!onlyKnownKeys(binding, {"path", "colorSpace", "channel", "bump"}, path, "loadSceneConfig", "texture")) {
         return std::nullopt;
     }
     TextureConfig texture{optionalString(binding, "path"), optionalString(binding, "colorSpace"), 0, std::nullopt};
@@ -76,7 +63,7 @@ std::optional<TextureConfig> parseTexture(const nlohmann::json& binding, const s
         texture.channel = channelIndex(*it);
     }
     if (const auto it = binding.find("bump"); it != binding.end()) {
-        if (!onlyKnownKeys(*it, {"path", "height"}, path, "bump")) {
+        if (!onlyKnownKeys(*it, {"path", "height"}, path, "loadSceneConfig", "bump")) {
             return std::nullopt;
         }
         texture.bump = BumpConfig{it->at("path").get<std::string>(), toFloat(it->at("height"))};
@@ -226,8 +213,8 @@ std::optional<std::variant<QuadShape, DiskShape, SphereShape, MeshShape>> lightS
     };
     // Each extent is a measure: zero subtends no solid angle, and a negative size would mirror a quad and flip which face emits.
     if (type == "quad") {
-        if (!onlyKnownKeys(light, {"type", "position", "rotation", "size", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens", "twoSided", "visible"}, path,
-                           "light")) {
+        if (!onlyKnownKeys(light, {"type", "position", "rotation", "size", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens", "twoSided", "visible"},
+                           path, "loadSceneConfig", "light")) {
             return std::nullopt;
         }
         const QuadShape quad{light.at("size").get<glm::vec2>()};
@@ -237,8 +224,8 @@ std::optional<std::variant<QuadShape, DiskShape, SphereShape, MeshShape>> lightS
         return quad;
     }
     if (type == "disk") {
-        if (!onlyKnownKeys(light, {"type", "position", "rotation", "radius", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens", "twoSided", "visible"}, path,
-                           "light")) {
+        if (!onlyKnownKeys(light, {"type", "position", "rotation", "radius", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens", "twoSided", "visible"},
+                           path, "loadSceneConfig", "light")) {
             return std::nullopt;
         }
         const DiskShape disk{toFloat(light.at("radius"))};
@@ -248,8 +235,8 @@ std::optional<std::variant<QuadShape, DiskShape, SphereShape, MeshShape>> lightS
         return disk;
     }
     if (type == "sphere") {
-        if (!onlyKnownKeys(light, {"type", "position", "rotation", "radius", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens", "visible"}, path,
-                           "light")) {
+        if (!onlyKnownKeys(light, {"type", "position", "rotation", "radius", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens", "visible"},
+                           path, "loadSceneConfig", "light")) {
             return std::nullopt;
         }
         const SphereShape sphere{toFloat(light.at("radius"))};
@@ -261,7 +248,7 @@ std::optional<std::variant<QuadShape, DiskShape, SphereShape, MeshShape>> lightS
     if (type == "mesh") {
         if (!onlyKnownKeys(light, {"type", "position", "rotation", "gltfPath", "scale", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens",
                                    "twoSided", "visible"},
-                           path, "light")) {
+                           path, "loadSceneConfig", "light")) {
             return std::nullopt;
         }
         const float scale = light.contains("scale") ? toFloat(light.at("scale")) : 1.0F;
@@ -320,7 +307,7 @@ std::optional<std::vector<VolumeConfig>> parseVolumes(const nlohmann::json& j, c
         return volumes;
     }
     for (const nlohmann::json& volume : *it) {
-        if (!onlyKnownKeys(volume, {"vdbPath", "grid", "position", "rotation", "scale", "materialPath"}, path, "volume")) {
+        if (!onlyKnownKeys(volume, {"vdbPath", "grid", "position", "rotation", "scale", "materialPath"}, path, "loadSceneConfig", "volume")) {
             return std::nullopt;
         }
         VolumeConfig config{
@@ -360,8 +347,8 @@ bool validInput(const pathtracer::scene::InputSpec& spec, const T& value, const 
 // {"randomChecker": {cellSize, seed, min, max}} replaces spec's constant; each level, default 0 and 1, must be a valid constant.
 bool addRandomChecker(const pathtracer::scene::InputSpec& spec, const nlohmann::json& binding, MaterialConfig& material,
                       const std::string& path) {
-    if (!onlyKnownKeys(binding, {"randomChecker"}, path, "material input") ||
-        !onlyKnownKeys(binding.at("randomChecker"), {"cellSize", "seed", "min", "max"}, path, "randomChecker")) {
+    if (!onlyKnownKeys(binding, {"randomChecker"}, path, "loadSceneConfig", "material input") ||
+        !onlyKnownKeys(binding.at("randomChecker"), {"cellSize", "seed", "min", "max"}, path, "loadSceneConfig", "randomChecker")) {
         return false;
     }
     const nlohmann::json& checker = binding.at("randomChecker");
@@ -411,7 +398,7 @@ bool addMeasuredColour(const pathtracer::scene::MeasuredColourInput& input, cons
         return true;
     }
     const nlohmann::json& chart = binding.at("chart");
-    if (!onlyKnownKeys(chart, {"spectra", "columns", "rows"}, path, "chart")) {
+    if (!onlyKnownKeys(chart, {"spectra", "columns", "rows"}, path, "loadSceneConfig", "chart")) {
         return false;
     }
     const int columns = chart.at("columns").get<int>();
@@ -447,7 +434,7 @@ bool addConductor(const nlohmann::json& file, pathtracer::scene::MeasuredMateria
 
 // {"sellmeier": {"b": [B1, B2, B3], "c": [C1, C2, C3]}} on specular_ior, C in um^2: the glass's catalogue dispersion.
 bool addSellmeier(const nlohmann::json& binding, pathtracer::scene::MeasuredMaterial& measured, const std::string& path) {
-    if (!onlyKnownKeys(binding, {"b", "c"}, path, "sellmeier")) {
+    if (!onlyKnownKeys(binding, {"b", "c"}, path, "loadSceneConfig", "sellmeier")) {
         return false;
     }
     const pathtracer::scene::cie::Spectrum index =
@@ -558,7 +545,7 @@ std::optional<MaterialConfig> parseMaterialConfig(const nlohmann::json& j, const
 std::optional<ModelConfig> parseModel(const nlohmann::json& j, const std::string& path) {
     ModelConfig model{std::nullopt, glm::vec3(0.0F), glm::vec3(0.0F)};
     if (const auto it = j.find("model"); it != j.end()) {
-        if (!onlyKnownKeys(*it, {"gltfPath", "position", "rotation", "vertexColor"}, path, "model")) {
+        if (!onlyKnownKeys(*it, {"gltfPath", "position", "rotation", "vertexColor"}, path, "loadSceneConfig", "model")) {
             return std::nullopt;
         }
         model = ModelConfig{it->at("gltfPath").get<std::string>(), it->at("position").get<glm::vec3>(),
@@ -622,8 +609,8 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
 
         const nlohmann::json& environment = j.at("environment");
         if (!onlyKnownKeys(j, {"model", "environment", "materialPath", "materialOverrides", "textures", "casters", "lights", "volumes", "camera"},
-                           path, "top-level") ||
-            !onlyKnownKeys(environment, {"hdriPath", "lightEnabled", "colorSpace", "lux"}, path, "environment")) {
+                           path, "loadSceneConfig", "top-level") ||
+            !onlyKnownKeys(environment, {"hdriPath", "lightEnabled", "colorSpace", "lux"}, path, "loadSceneConfig", "environment")) {
             return std::nullopt;
         }
         std::optional<ModelConfig> model = parseModel(j, path);
@@ -644,12 +631,9 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
             return std::nullopt;
         }
 
-        std::optional<SceneCameraConfig> camera;
-        if (const auto it = j.find("camera"); it != j.end()) {
-            if (!onlyKnownKeys(*it, {"position", "rotation", "farClip"}, path, "camera")) {
-                return std::nullopt;
-            }
-            camera = SceneCameraConfig{it->at("position").get<glm::vec3>(), it->at("rotation").get<glm::vec3>(), toFloat(it->at("farClip"))};
+        const nlohmann::json& camera = j.at("camera");
+        if (!onlyKnownKeys(camera, {"position", "rotation", "nearClip", "farClip"}, path, "loadSceneConfig", "camera")) {
+            return std::nullopt;
         }
 
         const bool hasModel = model->gltfPath.has_value();
@@ -662,19 +646,12 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
             casters,
             std::move(*lights),
             std::move(*volumes),
-            camera,
+            SceneCameraConfig{camera.at("position").get<glm::vec3>(), camera.at("rotation").get<glm::vec3>(),
+                              toFloat(camera.at("nearClip")), toFloat(camera.at("farClip"))},
         };
     } catch (const nlohmann::json::exception& e) {
         std::cerr << "loadSceneConfig: " << path << ": " << e.what() << '\n';
         return std::nullopt;
-    }
-}
-
-void applySceneCamera(const SceneConfig& scene, ProfileConfig& profile) {
-    if (scene.camera) {
-        profile.camera.position = scene.camera->position;
-        profile.camera.rotation = scene.camera->rotation;
-        profile.camera.farClip = scene.camera->farClip;
     }
 }
 
@@ -685,7 +662,7 @@ std::optional<VolumeMaterialConfig> loadVolumeMaterialConfig(const std::string& 
     }
     try {
         const nlohmann::json& j = *parsed;
-        if (!onlyKnownKeys(j, {"absorption", "scattering", "anisotropy", "density"}, path, "volume material")) {
+        if (!onlyKnownKeys(j, {"absorption", "scattering", "anisotropy", "density"}, path, "loadVolumeMaterialConfig", "volume material")) {
             return std::nullopt;
         }
         VolumeMaterialConfig material{
