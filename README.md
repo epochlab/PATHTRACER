@@ -23,24 +23,6 @@ C++20, built with CMake. Currently developed against macOS only. Needs Xcode, [H
 ./build/pathtracer [-scene path/to/scene.json] [-size WxH] [-spp N]
 ```
 
-Scenes are in [`assets/scenes/`](assets/scenes):
-
-| Scene | Shows |
-| --- | --- |
-| `cornell.json` | Cornell box with a chrome and a glass sphere (default) |
-| `macbeth.json` | Colour chart |
-| `utah.json` | Utah Teapot, 2026 version, in clay |
-| `utah_lights.json` | The same teapot under 60 small lights and one glowing mesh, kept out of view by `"visible": false` |
-| `cloud.json` | Walt Disney Animation Studios cloud, quarter resolution |
-
-### Remote viewing
-
-Enable Screen Sharing on the remote Mac (System Settings > General > Sharing), then tunnel it over SSH:
-
-```
-ssh -L 5901:localhost:5900 user@<this-mac>
-```
-
 ## Controls
 
 | Input | Action |
@@ -59,8 +41,6 @@ ssh -L 5901:localhost:5900 user@<this-mac>
 
 ## Python
 
-`conda activate pt` first.
-
 ```python
 from pathtracer import Renderer
 
@@ -70,13 +50,6 @@ frame = renderer.render(aovs=("beauty", "depth"), width=128, height=64, samples=
 frame["beauty"]
 frame["depth"]
 ```
-
-## Credits
-
-- [Utah Teapot](https://graphics.cs.utah.edu/teapot/), developed at the University of Utah; 2026 version by Cem Yuksel. Converted
-  to glTF by the build, its triangle density and scale set by `utahMesh` in [`profile.json`](assets/config/profile.json).
-- [Cloud data set](https://disneyanimation.com/resources/clouds/), © 2017 Disney Enterprises, Inc.,
-  [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
 
 ## Roadmap
 
