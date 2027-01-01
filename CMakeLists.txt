@@ -132,13 +132,11 @@ if(CPPCHECK_EXE)
 endif()
 
 # The comment budget: one line per comment, 140 columns, over every first-party source.
-find_package(Python3 COMPONENTS Interpreter QUIET)
-if(Python3_Interpreter_FOUND)
-    add_custom_target(comment_lint
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/comment_lint.py
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-        COMMENT "comment budget over C++, GLSL, CMake, Python and the tool configs")
-endif()
+find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+add_custom_target(comment_lint
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/comment_lint.py
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    COMMENT "comment budget over C++, GLSL, CMake, Python and the tool configs")
 
 # Opt-in, default off: the pathtracer parses external glTF/JSON/EXR, where memory-safety tooling earns its keep.
 option(PATHTRACER_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
@@ -325,7 +323,34 @@ set(PATHTRACER_TANGENT_MESH ${CMAKE_SOURCE_DIR}/assets/geometry/tangent/tangent_
 add_custom_command(OUTPUT ${PATHTRACER_TANGENT_MESH}.gltf ${PATHTRACER_TANGENT_MESH}.bin
                    COMMAND tangent_mesh --out ${PATHTRACER_TANGENT_MESH}.gltf
                    DEPENDS tangent_mesh ${CMAKE_SOURCE_DIR}/assets/config/profile.json VERBATIM)
-add_custom_target(generated_assets ALL DEPENDS ${PATHTRACER_MACBETH_TEXTURE} ${PATHTRACER_TANGENT_MESH}.gltf)
+
+option(PATHTRACER_FETCH_ASSETS "Download the geometry utah.json and cloud.json render" ON)
+if(PATHTRACER_FETCH_ASSETS)
+    # Third-party geometry, gitignored: fetched on the first build, each file held to the SHA-256 pinned in the script.
+    set(PATHTRACER_FETCH_ASSET ${CMAKE_SOURCE_DIR}/tools/fetch_asset.py)
+    set(PATHTRACER_CLOUD ${CMAKE_SOURCE_DIR}/assets/geometry/cloud/wdas_cloud_quarter.vdb)
+    add_custom_command(OUTPUT ${PATHTRACER_CLOUD}
+                       COMMAND ${Python3_EXECUTABLE} ${PATHTRACER_FETCH_ASSET} wdas_cloud_quarter --out ${PATHTRACER_CLOUD}
+                       DEPENDS ${PATHTRACER_FETCH_ASSET} COMMENT "Fetching the WDAS cloud (47 MB)" VERBATIM)
+    set(PATHTRACER_UTAH_GENERATOR ${PATHTRACER_GENERATED_DIR}/teapot_generator.wasm)
+    add_custom_command(OUTPUT ${PATHTRACER_UTAH_GENERATOR}
+                       COMMAND ${Python3_EXECUTABLE} ${PATHTRACER_FETCH_ASSET} utah_generator --out ${PATHTRACER_UTAH_GENERATOR}
+                       DEPENDS ${PATHTRACER_FETCH_ASSET} COMMENT "Fetching the Utah Teapot generator" VERBATIM)
+
+    # The generator's 2026 teapot as glTF, sized by profile.json's utahMesh. JavaScriptCore is macOS's own WebAssembly runtime.
+    add_executable(utah_mesh tools/utah_mesh.cpp)
+    target_include_directories(utah_mesh PRIVATE tools ${JSON_DIR})
+    target_compile_definitions(utah_mesh PRIVATE ASSET_ROOT_DIR="${CMAKE_SOURCE_DIR}/assets")
+    pathtracer_target_defaults(utah_mesh)
+    target_link_libraries(utah_mesh PRIVATE glm::glm "-framework JavaScriptCore")
+    set(PATHTRACER_UTAH_MESH ${CMAKE_SOURCE_DIR}/assets/geometry/utah/utah_2026)
+    add_custom_command(OUTPUT ${PATHTRACER_UTAH_MESH}.gltf ${PATHTRACER_UTAH_MESH}.bin
+                       COMMAND utah_mesh --generator ${PATHTRACER_UTAH_GENERATOR} --out ${PATHTRACER_UTAH_MESH}.gltf
+                       DEPENDS utah_mesh ${PATHTRACER_UTAH_GENERATOR} ${CMAKE_SOURCE_DIR}/assets/config/profile.json VERBATIM)
+    set(PATHTRACER_FETCHED_GEOMETRY ${PATHTRACER_CLOUD} ${PATHTRACER_UTAH_MESH}.gltf)
+endif()
+add_custom_target(generated_assets ALL DEPENDS ${PATHTRACER_MACBETH_TEXTURE} ${PATHTRACER_TANGENT_MESH}.gltf
+                                               ${PATHTRACER_FETCHED_GEOMETRY})
 
 # Offline generator for albedo_table.inc. Built without -march=native or IPO: its output is committed source and must reproduce exactly.
 add_executable(albedo_table tools/albedo_table.cpp)
@@ -359,13 +384,17 @@ endfunction()
 
 # Every validator links pathtracer_core and pathtracer_check; what each asserts is documented at the top of its own tools/*.cpp.
 foreach(validator embree_validate bsdf_validate sampler_validate nee_validate gbuffer_validate driver_validate display_validate
-                  filter_validate camera_validate volume_validate)
+                  filter_validate camera_validate)
     pathtracer_add_check(${validator} LINK pathtracer_core)
 endforeach()
 # integrator_validate and io_validate resolve real assets/ files against named instances -- the materialOverrides path.
 pathtracer_add_check(integrator_validate LINK pathtracer_core ASSETS)
 pathtracer_add_check(io_validate LINK pathtracer_core ASSETS)
 add_dependencies(io_validate generated_assets)
+
+# Volumes, plus the shipped cloud against the placement its scene authors.
+pathtracer_add_check(volume_validate LINK pathtracer_core ASSETS)
+add_dependencies(volume_validate generated_assets)
 
 # The viewer's GL display path run in a hidden context against the CPU encode; each check skips where no context can be created.
 pathtracer_add_check(display_gl_validate LINK pathtracer_gl)
@@ -470,32 +499,43 @@ add_test(NAME image.convergence
 set_tests_properties(image.convergence PROPERTIES LABELS "image;slow;statistical" TIMEOUT 900
                      PROCESSORS ${PATHTRACER_TEST_THREADS})
 
+# The fetched geometry end to end through each scene that ships it.
+if(PATHTRACER_FETCH_ASSETS)
+    foreach(scene utah cloud)
+        add_test(NAME image.scene_${scene}
+                 COMMAND render_beauty --scene scenes/${scene}.json --width 48 --height 27 --passes 4 --out scene_${scene}.png)
+        set_tests_properties(image.scene_${scene} PROPERTIES LABELS "image;fast;exact" TIMEOUT 300)
+    endforeach()
+endif()
+
 # The comment budget is a gate, not a report, so it runs with the rest; its own lexer is tested separately.
-if(Python3_Interpreter_FOUND)
-    add_test(NAME style.comment_budget
-             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/comment_lint.py
-             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-    set_tests_properties(style.comment_budget PROPERTIES LABELS "style;fast;exact" TIMEOUT 120)
+add_test(NAME style.comment_budget
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/comment_lint.py
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(style.comment_budget PROPERTIES LABELS "style;fast;exact" TIMEOUT 120)
 
-    add_test(NAME style.comment_lint_selftest
-             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/test_comment_lint.py
-             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-    set_tests_properties(style.comment_lint_selftest PROPERTIES LABELS "style;fast;exact" TIMEOUT 120)
+add_test(NAME style.comment_lint_selftest
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/test_comment_lint.py
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(style.comment_lint_selftest PROPERTIES LABELS "style;fast;exact" TIMEOUT 120)
 
-    # Every module the binding suite imports, OpenEXR included: without it the CLI parity test skips and the gate passes empty.
-    execute_process(COMMAND ${Python3_EXECUTABLE} -c "import pytest, numpy, OpenEXR, Imath"
-                    RESULT_VARIABLE PATHTRACER_PYTEST_MISSING OUTPUT_QUIET ERROR_QUIET)
-    if(PATHTRACER_PYTEST_MISSING)
-        message(STATUS "api.python not registered: ${Python3_EXECUTABLE} lacks pytest, numpy, OpenEXR or Imath")
-    else()
-        # The library and CLI under test are this build's, wherever it lives, not the source tree's default build/.
-        add_test(NAME api.python
-                 COMMAND ${Python3_EXECUTABLE} -m pytest -q -rs python/tests
-                 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-        set_tests_properties(api.python PROPERTIES LABELS "api;fast;exact" TIMEOUT 300
-                             PROCESSORS ${PATHTRACER_TEST_THREADS}
-                             ENVIRONMENT "PATHTRACER_LIB=$<TARGET_FILE:pathtracer_c>;PATHTRACER_RENDER_BEAUTY=$<TARGET_FILE:render_beauty>")
-    endif()
+# The build's downloader, against a loopback server.
+add_test(NAME build.fetch_asset COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/test_fetch_asset.py)
+set_tests_properties(build.fetch_asset PROPERTIES LABELS "build;fast;exact" TIMEOUT 120)
+
+# Every module the binding suite imports, OpenEXR included: without it the CLI parity test skips and the gate passes empty.
+execute_process(COMMAND ${Python3_EXECUTABLE} -c "import pytest, numpy, OpenEXR, Imath"
+                RESULT_VARIABLE PATHTRACER_PYTEST_MISSING OUTPUT_QUIET ERROR_QUIET)
+if(PATHTRACER_PYTEST_MISSING)
+    message(STATUS "api.python not registered: ${Python3_EXECUTABLE} lacks pytest, numpy, OpenEXR or Imath")
+else()
+    # The library and CLI under test are this build's, wherever it lives, not the source tree's default build/.
+    add_test(NAME api.python
+             COMMAND ${Python3_EXECUTABLE} -m pytest -q -rs python/tests
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_tests_properties(api.python PROPERTIES LABELS "api;fast;exact" TIMEOUT 300
+                         PROCESSORS ${PATHTRACER_TEST_THREADS}
+                         ENVIRONMENT "PATHTRACER_LIB=$<TARGET_FILE:pathtracer_c>;PATHTRACER_RENDER_BEAUTY=$<TARGET_FILE:render_beauty>")
 endif()
 
 # Migrated to tools/check.h: one ctest entry per check, discovered from the binary itself.

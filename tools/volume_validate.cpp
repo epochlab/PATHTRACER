@@ -960,6 +960,39 @@ PT_CHECK(unreached_volume_leaves_lanes_bit_identical, Fast, Exact) {
     PT_EXPECT(ctx, identical, "an unreachable volume changed a lane");
 }
 
+// scenes/cloud.json places the fetched WDAS grid's density-weighted centroid at the origin, where its camera and light aim.
+PT_CHECK(shipped_cloud_is_centred_on_its_centroid, Fast, Exact) {
+    ctx.plan(1);
+    const std::string assets = ASSET_ROOT_DIR;
+    const std::optional<pathtracer::config::SceneConfig> scene = pathtracer::config::loadSceneConfig(assets + "/scenes/cloud.json", assets);
+    const bool placed = scene && scene->volumes.size() == 1 && scene->volumes[0].rotation == glm::vec3(0.0F) && scene->volumes[0].scale == 1.0F;
+    if (!placed) {
+        PT_EXPECT(ctx, placed, "cloud.json is not one unrotated volume at unit scale");
+        return;
+    }
+    const VolumeConfig& volume = scene->volumes[0];
+    const std::string path = assets + "/" + volume.vdbPath;
+    if (!std::filesystem::exists(path)) {
+        ctx.skip("built without PATHTRACER_FETCH_ASSETS");
+        return;
+    }
+    openvdb::initialize();
+    openvdb::io::File file(path);
+    file.open();
+    const auto grid = openvdb::gridConstPtrCast<openvdb::FloatGrid>(file.readGrid(volume.grid));
+    openvdb::Vec3d moment(0.0);
+    double mass = 0.0;
+    for (auto voxel = grid->cbeginValueOn(); voxel; ++voxel) {
+        const double density = static_cast<double>(*voxel) * static_cast<double>(voxel.getVoxelCount());
+        moment += density * voxel.getBoundingBox().getCenter();
+        mass += density;
+    }
+    const openvdb::Vec3d centroid = grid->indexToWorld(moment / mass);
+    const openvdb::Vec3d offset = centroid + openvdb::Vec3d(volume.position.x, volume.position.y, volume.position.z);
+    constexpr double kAuthoredPrecision = 1.0e-4;  // cloud.json states its position to four decimals
+    PT_EXPECT(ctx, offset.length() <= kAuthoredPrecision, "the cloud's centroid is " + std::to_string(offset.length()) + " units off the origin");
+}
+
 }  // namespace
 
 PT_CHECK_MAIN("volume_validate")

@@ -1,0 +1,32 @@
+{
+    "environment": {
+        "hdriPath": "textures/republique.exr",
+        "lux": 405.6
+    },
+    "lights": [
+        {
+            "type": "quad",
+            "position": [0.0, 300.0, 0.0],
+            "rotation": [-90.0, 0.0, 0.0],
+            "size": [420.0, 540.0],
+            "kelvin": 6025,
+            "illuminant": "daylight",
+            "lumens": 3.707e8
+        }
+    ],
+    "volumes": [
+        {
+            "vdbPath": "geometry/cloud/wdas_cloud_quarter.vdb",
+            "grid": "density",
+            "position": [12.9487, -45.1888, 28.6662],
+            "rotation": [0.0, 0.0, 0.0],
+            "scale": 1.0,
+            "materialPath": "materials/volume.json"
+        }
+    ],
+    "camera": {
+        "position": [0.0, 0.0, 2200.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "farClip": 4000.0
+    }
+}

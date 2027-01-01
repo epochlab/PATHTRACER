@@ -22,8 +22,8 @@
         "orbitSensitivityDegPerPixel": 0.25
     },
     "render": {
-        "width": 64,
-        "height": 32,
+        "width": 1024,
+        "height": 512,
         "displayWidth": 2048,
         "displayHeight": 1152,
         "renderScale": 1.0,
@@ -37,7 +37,7 @@
         "renderMode": "progressive"
     },
     "pathTracer": {
-        "samplesPerPixel": 16,
+        "samplesPerPixel": 64,
         "maxBounces": 8,
         "russianRouletteStartBounce": 4,
         "aoMaxDistance": 1.0,
@@ -63,5 +63,9 @@
     },
     "tangentMesh": {
         "segments": 32
+    },
+    "utahMesh": {
+        "resolution": 16,
+        "metresPerUnit": 0.1
     }
 }
