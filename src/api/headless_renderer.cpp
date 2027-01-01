@@ -428,7 +428,7 @@ void HeadlessRenderer::accumulatePathTraced(const Request& request) {
     const bool envLightEnabled = request.envLightEnabled.value_or(scene_.environment.lightEnabled);
     const pathtracer::scene::LightSet lights(envLightEnabled ? &environmentMap_ : nullptr, request.envRotationDegrees,
                                              /*envExposure=*/1.0F,
-                                             {geometry_.lights, geometry_.model.shadingTriangles, geometry_.model.instances, geometry_.emitters});
+                                             {geometry_.lights, geometry_.model.triangles, geometry_.model.instances, geometry_.emitters});
     // Loop-invariant like `lights` above it: the background is a property of the request, not of the pass index.
     const bool showSky = request.showSky.value_or(pathtracer::scene::kDefaultShowSky);
     stats_.passMilliseconds.reserve(static_cast<std::size_t>(request.samples));
@@ -450,7 +450,7 @@ void HeadlessRenderer::accumulatePathTraced(const Request& request) {
         // Only the trace is timed: the accumulation below it is O(pixels) and identical across revisions.
         const auto passStart = std::chrono::steady_clock::now();
         // scrambleSeed fixed, sampleBase advancing: the pair that keeps accumulated samples stratified rather than N independent draws.
-        pathtracer::scene::renderPathTraced(request.camera, geometry_.accel, geometry_.model.shadingTriangles,
+        pathtracer::scene::renderPathTraced(request.camera, geometry_.accel, geometry_.model.triangles,
                                          geometry_.model.instances, geometry_.instanceLightIndex, lights, volumes_, guide_, bufferWidth_,
                                          bufferHeight_, activeTexels_,
                                          showSky, baseSettings_,
@@ -511,7 +511,7 @@ void HeadlessRenderer::accumulatePass(int pass, const std::vector<const std::vec
 void HeadlessRenderer::renderGBufferLanes(const Request& request) {
     const auto gbufferStart = std::chrono::steady_clock::now();
     pathtracer::scene::renderGBuffer(request.camera, request.previousCamera.value_or(request.camera), geometry_.accel,
-                                     geometry_.model.shadingTriangles, geometry_.model.instances, geometry_.instanceBounds,
+                                     geometry_.model.triangles, geometry_.model.instances, geometry_.instanceBounds,
                                      bufferWidth_, bufferHeight_, threadPool_, gbuffer_);
     stats_.gbufferMilliseconds =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gbufferStart).count();

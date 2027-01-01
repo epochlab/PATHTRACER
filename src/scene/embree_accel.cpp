@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <utility>
 
 #include <embree4/rtcore.h>
+#include <glm/gtc/type_ptr.hpp>
 
 namespace pathtracer::scene {
 
@@ -57,6 +59,22 @@ std::pair<unsigned int, std::vector<int>> attachShapes(RTCDevice device, RTCScen
     return {geomID, std::move(members)};
 }
 
+// A mesh's own scene over its shared buffers; no padding past the last position, whose vertex carries on with its normal.
+RTCScene meshScene(RTCDevice device, const SharedMesh& mesh) {
+    RTCGeometry geometry = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_TRIANGLE);
+    rtcSetGeometryBuildQuality(geometry, RTC_BUILD_QUALITY_HIGH);
+    rtcSetSharedGeometryBuffer(geometry, RTC_BUFFER_TYPE_VERTEX, 0, RTC_FORMAT_FLOAT3, mesh.vertices.data(),
+                               offsetof(ShadingVertex, position), sizeof(ShadingVertex), mesh.vertices.size());
+    rtcSetSharedGeometryBuffer(geometry, RTC_BUFFER_TYPE_INDEX, 0, RTC_FORMAT_UINT3, mesh.triangles.data(), 0, sizeof(glm::uvec3),
+                               mesh.triangles.size());
+    rtcCommitGeometry(geometry);
+    RTCScene scene = rtcNewScene(device);
+    rtcAttachGeometry(scene, geometry);
+    rtcReleaseGeometry(geometry);
+    rtcCommitScene(scene);
+    return scene;
+}
+
 }  // namespace
 
 std::size_t embreeAllocatedBytes() {
@@ -65,9 +83,10 @@ std::size_t embreeAllocatedBytes() {
 }
 
 EmbreeAccel::EmbreeAccel(RTCDeviceTy* device, RTCSceneTy* scene, std::vector<Triangle> triangles, std::vector<AnalyticShape> shapes,
-                         unsigned int triangleGeometry, std::vector<std::vector<int>> shapeOfPrimitive)
+                         unsigned int triangleGeometry, std::vector<std::vector<int>> shapeOfPrimitive,
+                         std::vector<std::shared_ptr<const SharedMesh>> meshes, std::vector<CopyHit> copyOfGeometry)
     : device_(device), scene_(scene), triangles_(std::move(triangles)), shapes_(std::move(shapes)), triangleGeometry_(triangleGeometry),
-      shapeOfPrimitive_(std::move(shapeOfPrimitive)) {}
+      shapeOfPrimitive_(std::move(shapeOfPrimitive)), meshes_(std::move(meshes)), copyOfGeometry_(std::move(copyOfGeometry)) {}
 
 EmbreeAccel::EmbreeAccel(EmbreeAccel&& other) noexcept
     : device_(std::exchange(other.device_, nullptr)),
@@ -75,7 +94,9 @@ EmbreeAccel::EmbreeAccel(EmbreeAccel&& other) noexcept
       triangles_(std::move(other.triangles_)),
       shapes_(std::move(other.shapes_)),
       triangleGeometry_(other.triangleGeometry_),
-      shapeOfPrimitive_(std::move(other.shapeOfPrimitive_)) {}
+      shapeOfPrimitive_(std::move(other.shapeOfPrimitive_)),
+      meshes_(std::move(other.meshes_)),
+      copyOfGeometry_(std::move(other.copyOfGeometry_)) {}
 
 EmbreeAccel& EmbreeAccel::operator=(EmbreeAccel&& other) noexcept {
     if (this != &other) {
@@ -86,6 +107,8 @@ EmbreeAccel& EmbreeAccel::operator=(EmbreeAccel&& other) noexcept {
         shapes_ = std::move(other.shapes_);
         triangleGeometry_ = other.triangleGeometry_;
         shapeOfPrimitive_ = std::move(other.shapeOfPrimitive_);
+        meshes_ = std::move(other.meshes_);
+        copyOfGeometry_ = std::move(other.copyOfGeometry_);
     }
     return *this;
 }
@@ -103,7 +126,8 @@ void EmbreeAccel::release() {
     }
 }
 
-std::optional<EmbreeAccel> EmbreeAccel::build(std::vector<Triangle> triangles, std::vector<AnalyticShape> shapes) {
+std::optional<EmbreeAccel> EmbreeAccel::build(std::vector<Triangle> triangles, std::vector<AnalyticShape> shapes,
+                                              std::vector<std::shared_ptr<const SharedMesh>> meshes, std::span<const MeshCopy> copies) {
     RTCDevice device = rtcNewDevice(nullptr);
     if (device == nullptr) {
         std::cerr << "EmbreeAccel::build: rtcNewDevice failed\n";
@@ -151,6 +175,27 @@ std::optional<EmbreeAccel> EmbreeAccel::build(std::vector<Triangle> triangles, s
         }
     }
 
+    std::vector<RTCScene> meshScenes;
+    meshScenes.reserve(meshes.size());
+    for (const std::shared_ptr<const SharedMesh>& mesh : meshes) {
+        meshScenes.push_back(meshScene(device, *mesh));
+    }
+    std::vector<CopyHit> copyOfGeometry;
+    for (std::size_t i = 0; i < copies.size(); ++i) {
+        RTCGeometry geometry = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_INSTANCE);
+        rtcSetGeometryInstancedScene(geometry, meshScenes[static_cast<std::size_t>(copies[i].mesh)]);
+        rtcSetGeometryTransform(geometry, 0, RTC_FORMAT_FLOAT4X4_COLUMN_MAJOR, glm::value_ptr(copies[i].placement.matrix));
+        rtcCommitGeometry(geometry);
+        const unsigned int geomID = rtcAttachGeometry(scene, geometry);
+        rtcReleaseGeometry(geometry);
+        copyOfGeometry.resize(std::max<std::size_t>(copyOfGeometry.size(), geomID + 1));
+        copyOfGeometry[geomID] = {static_cast<int>(i), copies[i].placement.mirrors()};
+    }
+    // Each instance geometry holds its own reference to the scene it places.
+    for (RTCScene instanced : meshScenes) {
+        rtcReleaseScene(instanced);
+    }
+
     rtcCommitScene(scene);
 
     if (rtcGetDeviceError(device) != RTC_ERROR_NONE) {
@@ -159,7 +204,8 @@ std::optional<EmbreeAccel> EmbreeAccel::build(std::vector<Triangle> triangles, s
         return std::nullopt;
     }
 
-    return EmbreeAccel(device, scene, std::move(triangles), std::move(shapes), triangleGeometry, std::move(shapeOfPrimitive));
+    return EmbreeAccel(device, scene, std::move(triangles), std::move(shapes), triangleGeometry, std::move(shapeOfPrimitive),
+                       std::move(meshes), std::move(copyOfGeometry));
 }
 
 std::optional<Hit> EmbreeAccel::intersect(const Ray& ray) const {
@@ -175,11 +221,19 @@ std::optional<Hit> EmbreeAccel::intersect(const Ray& ray) const {
     rayHit.ray.mask = 0xFFFFFFFFU;
     rayHit.ray.flags = 0;
     rayHit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
+    rayHit.hit.instID[0] = RTC_INVALID_GEOMETRY_ID;
 
     rtcIntersect1(scene_, &rayHit, nullptr);
 
     if (rayHit.hit.geomID == RTC_INVALID_GEOMETRY_ID) {
         return std::nullopt;
+    }
+    // geomID names the geometry inside the instanced scene here, so the instance is read first.
+    if (rayHit.hit.instID[0] != RTC_INVALID_GEOMETRY_ID) {
+        const CopyHit& copy = copyOfGeometry_[rayHit.hit.instID[0]];
+        const float u = copy.mirrors ? rayHit.hit.v : rayHit.hit.u;
+        const float v = copy.mirrors ? rayHit.hit.u : rayHit.hit.v;
+        return Hit{rayHit.ray.tfar, static_cast<int>(rayHit.hit.primID), u, v, -1, copy.copy};
     }
     if (rayHit.hit.geomID == triangleGeometry_) {
         return Hit{rayHit.ray.tfar, static_cast<int>(rayHit.hit.primID), rayHit.hit.u, rayHit.hit.v};

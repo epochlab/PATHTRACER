@@ -171,7 +171,7 @@ int main(int argc, char** argv) {
     const Camera camera(glm::vec3(0.0F), glm::vec3(0.0F), filmBack, 35.0F, 0.1F, 100.0F, 2.8F, 1.0F / 125.0F,
                          100.0F);
 
-    const std::vector<ShadingTriangle> shadingTriangles = makeLayeredTriangles(*options, camera);
+    const pathtracer::scene::SceneTriangles triangles{.world = makeLayeredTriangles(*options, camera), .meshes = {}, .copies = {}};
     std::vector<MeshInstance> instances;
     instances.push_back(MeshInstance{makeMaterial(Rgb(0.8F, 0.2F, 0.2F), 0.2F), glm::mat4(1.0F), ""});
     instances.push_back(MeshInstance{makeMaterial(Rgb(0.2F, 0.8F, 0.2F), 0.5F), glm::mat4(1.0F), ""});
@@ -180,12 +180,12 @@ int main(int argc, char** argv) {
 
     // Once outside the timed loop, as the app does at load: the measured cost is testing the boxes' edges, not deriving them.
     const std::vector<AabbBounds> instanceBounds =
-        computeInstanceBounds(shadingTriangles, static_cast<int>(instances.size()));
+        computeInstanceBounds(triangles, static_cast<int>(instances.size()));
 
     // Built once at load as the app does, so the timed frames measure tracing and shading, not the BVH build.
     std::vector<Triangle> worldTriangles;
-    worldTriangles.reserve(shadingTriangles.size());
-    for (const ShadingTriangle& tri : shadingTriangles) {
+    worldTriangles.reserve(triangles.world.size());
+    for (const ShadingTriangle& tri : triangles.world) {
         worldTriangles.push_back(Triangle{tri.v0.position, tri.v1.position, tri.v2.position});
     }
     const std::optional<EmbreeAccel> accel = EmbreeAccel::build(std::move(worldTriangles));
@@ -197,7 +197,7 @@ int main(int argc, char** argv) {
     // One buffer for the whole run as the app owns it: renderGBuffer reuses it in place, so timed frames measure steady state.
     GBuffer gbuffer;
     // Discarded warm-up pass absorbing the once-only costs: spinning up and parking the pool's workers, and the buffer's only allocation.
-    renderGBuffer(camera, camera, *accel, shadingTriangles, instances, instanceBounds, options->width, options->height, threadPool,
+    renderGBuffer(camera, camera, *accel, triangles, instances, instanceBounds, options->width, options->height, threadPool,
                   gbuffer);
     if (gbuffer.depth.width != options->width) {
         std::cerr << "gbuffer_bench: warm-up produced a " << gbuffer.depth.width << "px-wide buffer\n";
@@ -208,7 +208,7 @@ int main(int argc, char** argv) {
     milliseconds.reserve(static_cast<std::size_t>(options->frames));
     for (int frame = 0; frame < options->frames; ++frame) {
         const auto start = std::chrono::steady_clock::now();
-        renderGBuffer(camera, camera, *accel, shadingTriangles, instances, instanceBounds, options->width, options->height, threadPool,
+        renderGBuffer(camera, camera, *accel, triangles, instances, instanceBounds, options->width, options->height, threadPool,
                       gbuffer);
         const auto end = std::chrono::steady_clock::now();
         milliseconds.push_back(std::chrono::duration<double, std::milli>(end - start).count());
@@ -225,7 +225,7 @@ int main(int argc, char** argv) {
         total += ms;
     }
 
-    std::cout << "gbuffer_bench: " << shadingTriangles.size() << " tris, " << options->width << "x"
+    std::cout << "gbuffer_bench: " << triangles.world.size() << " tris, " << options->width << "x"
               << options->height << ", " << options->layers << " layer(s), best-of-" << options->frames
               << ": " << *best << " ms  (mean " << total / static_cast<double>(options->frames)
               << ", worst " << *worst << ")\n";
@@ -241,7 +241,7 @@ int main(int argc, char** argv) {
                        {"layers", options->layers},
                        {"seed", options->seed}},
             .samples = {{"frame_ms", milliseconds}},
-            .work = {{"triangles_emitted", shadingTriangles.size()},
+            .work = {{"triangles_emitted", triangles.world.size()},
                      {"crc32", pathtracer::debug::floatCrc32(gbuffer.depth.texels)}},
         };
         if (!pathtracer::debug::appendBenchRecord(options->benchLogPath, record)) {

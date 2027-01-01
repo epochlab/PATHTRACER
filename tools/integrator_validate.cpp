@@ -62,6 +62,7 @@ using pathtracer::scene::OpenPbrInputs;
 using pathtracer::scene::MeshInstance;
 using pathtracer::scene::PathTraceSettings;
 using pathtracer::scene::scatteredSpread;
+using pathtracer::scene::SceneTriangles;
 using pathtracer::scene::ShadingTriangle;
 using pathtracer::scene::ShadingVertex;
 using pathtracer::scene::TextureHandle;
@@ -89,7 +90,7 @@ constexpr int kSamplesPerPixel = 512;
 
 struct TestScene {
     std::vector<Triangle> worldTriangles;
-    std::vector<ShadingTriangle> shadingTriangles;
+    SceneTriangles triangles;
     std::vector<MeshInstance> instances;
 };
 
@@ -108,7 +109,7 @@ TestScene makeQuadScene(float roughness, float extent = kQuadExtent) {
     TestScene scene;
     scene.worldTriangles = {Triangle{v0.position, v1.position, v2.position},
                              Triangle{v0.position, v2.position, v3.position}};
-    scene.shadingTriangles = {ShadingTriangle{v0, v1, v2, 0}, ShadingTriangle{v0, v2, v3, 0}};
+    scene.triangles.world = {ShadingTriangle{v0, v1, v2, 0}, ShadingTriangle{v0, v2, v3, 0}};
     scene.instances = {MeshInstance{makeMaterial(roughness), glm::mat4(1.0F), ""}};
     return scene;
 }
@@ -135,7 +136,7 @@ void appendSlab(TestScene& scene, float top, float bottom, const Material& mater
                                                              Triangle{fv0.position, fv2.position, fv3.position},
                                                              Triangle{bv0.position, bv1.position, bv2.position},
                                                              Triangle{bv0.position, bv2.position, bv3.position}});
-    scene.shadingTriangles.insert(scene.shadingTriangles.end(), {ShadingTriangle{fv0, fv1, fv2, instance}, ShadingTriangle{fv0, fv2, fv3, instance},
+    scene.triangles.world.insert(scene.triangles.world.end(), {ShadingTriangle{fv0, fv1, fv2, instance}, ShadingTriangle{fv0, fv2, fv3, instance},
                                                                  ShadingTriangle{bv0, bv1, bv2, instance}, ShadingTriangle{bv0, bv2, bv3, instance}});
     scene.instances.push_back(MeshInstance{material, glm::mat4(1.0F), ""});
 }
@@ -163,8 +164,8 @@ TestScene makeCornerScene(float roughness, float wallX = 1.0F) {
 
     scene.worldTriangles.push_back(Triangle{w0.position, w3.position, w2.position});
     scene.worldTriangles.push_back(Triangle{w0.position, w2.position, w1.position});
-    scene.shadingTriangles.push_back(ShadingTriangle{w0, w3, w2, 0});
-    scene.shadingTriangles.push_back(ShadingTriangle{w0, w2, w1, 0});
+    scene.triangles.world.push_back(ShadingTriangle{w0, w3, w2, 0});
+    scene.triangles.world.push_back(ShadingTriangle{w0, w2, w1, 0});
     return scene;
 }
 
@@ -189,11 +190,11 @@ TestScene makeSphereScene(float roughness, int slices = kSphereSlices, int stack
             // Wound so geometricNormalOf points outward; each pole row contributes one triangle, the collapsed half-quad being degenerate.
             if (stack + 1 < stacks) {
                 scene.worldTriangles.push_back(Triangle{v00.position, v10.position, v11.position});
-                scene.shadingTriangles.push_back(ShadingTriangle{v00, v10, v11, 0});
+                scene.triangles.world.push_back(ShadingTriangle{v00, v10, v11, 0});
             }
             if (stack > 0) {
                 scene.worldTriangles.push_back(Triangle{v00.position, v11.position, v01.position});
-                scene.shadingTriangles.push_back(ShadingTriangle{v00, v11, v01, 0});
+                scene.triangles.world.push_back(ShadingTriangle{v00, v11, v01, 0});
             }
         }
     }
@@ -216,8 +217,8 @@ TestScene makeTwoInstanceScene(float roughness) {
         const ShadingVertex v3 = vertex(xMin, kQuadExtent);
         scene.worldTriangles.push_back(Triangle{v0.position, v1.position, v2.position});
         scene.worldTriangles.push_back(Triangle{v0.position, v2.position, v3.position});
-        scene.shadingTriangles.push_back(ShadingTriangle{v0, v1, v2, instanceIndex});
-        scene.shadingTriangles.push_back(ShadingTriangle{v0, v2, v3, instanceIndex});
+        scene.triangles.world.push_back(ShadingTriangle{v0, v1, v2, instanceIndex});
+        scene.triangles.world.push_back(ShadingTriangle{v0, v2, v3, instanceIndex});
     };
 
     TestScene scene;
@@ -315,9 +316,9 @@ pathtracer::scene::PathTraceResult renderGuidedPass(const TestScene& scene, cons
     // No test scene here authors an emitter -- every instance is ordinary geometry.
     const std::vector<int> instanceLightIndex(scene.instances.size(), -1);
     const std::vector<pathtracer::scene::AreaLight> noLights;
-    const tools::fixtures::SceneLights lights(&env, noLights, scene.shadingTriangles, scene.instances, instanceLightIndex);
+    const tools::fixtures::SceneLights lights(&env, noLights, scene.triangles, scene.instances, instanceLightIndex);
     pathtracer::debug::PassStats stats;  // required by renderPathTraced; this tool checks radiance, not throughput
-    pathtracer::scene::renderPathTraced(camera, accel, scene.shadingTriangles, scene.instances,
+    pathtracer::scene::renderPathTraced(camera, accel, scene.triangles, scene.instances,
                                      instanceLightIndex, lights.set, pathtracer::scene::VolumeSet{}, guide, width, height,
                                      pathtracer::scene::allTexels(width, height), showSky,
                                      settings, scrambleSeed, sampleBase,
@@ -748,7 +749,7 @@ PT_CHECK(beer_lambert_absorption, Slow, Statistical) {
         double inradius = std::numeric_limits<double>::max();
         // The entry origin stands off by spawnOrigin's bound, the sum's rounding and a round-away: the one length that shortens a chord.
         double standOff = 0.0;
-        for (const ShadingTriangle& tri : scene.shadingTriangles) {
+        for (const ShadingTriangle& tri : scene.triangles.world) {
             const glm::dvec3 p0(tri.v0.position);
             const glm::dvec3 normal = glm::normalize(glm::cross(glm::dvec3(tri.v1.position) - p0, glm::dvec3(tri.v2.position) - p0));
             inradius = std::min(inradius, std::abs(glm::dot(normal, p0)));
@@ -1224,8 +1225,8 @@ PT_CHECK(emission_reaches_indirect, Slow, Statistical) {
     const ShadingVertex c3 = vertex(-kQuadExtent, kQuadExtent);
     enclosed.worldTriangles.push_back(Triangle{c0.position, c3.position, c2.position});
     enclosed.worldTriangles.push_back(Triangle{c0.position, c2.position, c1.position});
-    enclosed.shadingTriangles.push_back(ShadingTriangle{c0, c3, c2, 1});
-    enclosed.shadingTriangles.push_back(ShadingTriangle{c0, c2, c1, 1});
+    enclosed.triangles.world.push_back(ShadingTriangle{c0, c3, c2, 1});
+    enclosed.triangles.world.push_back(ShadingTriangle{c0, c2, c1, 1});
     // Emission alone, white at luminance 1, matching the sky's L0 = 1.
     Material ceiling;
     ceiling.baseWeight = 0.0F;
@@ -1759,8 +1760,8 @@ void appendQuadEmitter(TestScene& scene, const pathtracer::scene::QuadLight& lig
     const int instanceIndex = static_cast<int>(scene.instances.size());
     scene.worldTriangles.push_back(Triangle{p00.position, p10.position, p11.position});
     scene.worldTriangles.push_back(Triangle{p00.position, p11.position, p01.position});
-    scene.shadingTriangles.push_back(ShadingTriangle{p00, p10, p11, instanceIndex});
-    scene.shadingTriangles.push_back(ShadingTriangle{p00, p11, p01, instanceIndex});
+    scene.triangles.world.push_back(ShadingTriangle{p00, p10, p11, instanceIndex});
+    scene.triangles.world.push_back(ShadingTriangle{p00, p11, p01, instanceIndex});
     scene.instances.push_back(
         MeshInstance{makeMaterial(1.0F), glm::mat4(1.0F), "light"});
     instanceLightIndex.push_back(quadIndex);
@@ -1778,11 +1779,11 @@ pathtracer::scene::PathTraceResult renderPassWithLights(const TestScene& scene,
                                                      pathtracer::scene::PathGuide* sharedGuide = nullptr, bool drawn = true) {
     const std::atomic<std::uint64_t> generation{1};
     pathtracer::scene::PathTraceResult result = pathtracer::scene::makePathTraceResult(width, height, settings.replicates);
-    const tools::fixtures::SceneLights lights(env, quads, scene.shadingTriangles, scene.instances, instanceLightIndex, drawn);
+    const tools::fixtures::SceneLights lights(env, quads, scene.triangles, scene.instances, instanceLightIndex, drawn);
     pathtracer::debug::PassStats stats;  // required by renderPathTraced; this tool checks radiance, not throughput
     // A guide of its own unless one is shared, which then trains on this pass and draws from what earlier ones taught it.
     pathtracer::scene::PathGuide ownGuide;
-    pathtracer::scene::renderPathTraced(camera, accel, scene.shadingTriangles, scene.instances,
+    pathtracer::scene::renderPathTraced(camera, accel, scene.triangles, scene.instances,
                                      instanceLightIndex, lights.set, pathtracer::scene::VolumeSet{},
                                      sharedGuide != nullptr ? *sharedGuide : ownGuide, width, height,
                                      pathtracer::scene::allTexels(width, height), showSky,
@@ -1805,8 +1806,8 @@ PT_CHECK(spawn_origin_clears_its_plane, Fast, Exact) {
     const auto gamma = [](int n) { return (n * kUnitRoundoff) / (1.0 - (n * kUnitRoundoff)); };
     constexpr int kSamplesPerTriangle = 8;
 
-    std::vector<ShadingTriangle> unitTriangles = makeSphereScene(0.0F).shadingTriangles;
-    const std::vector<ShadingTriangle> coarse = makeSphereScene(0.0F, 32, 16).shadingTriangles;
+    std::vector<ShadingTriangle> unitTriangles = makeSphereScene(0.0F).triangles.world;
+    const std::vector<ShadingTriangle> coarse = makeSphereScene(0.0F, 32, 16).triangles.world;
     unitTriangles.insert(unitTriangles.end(), coarse.begin(), coarse.end());
     // A sliver 1e4 times longer than high, its vertex normals tilted 17 degrees apart so the terminator lift is live on either side.
     const glm::vec4 tangent(1.0F, 0.0F, 0.0F, 1.0F);
@@ -1889,7 +1890,7 @@ PT_CHECK(spawn_origin_clears_its_plane, Fast, Exact) {
                         const double height = std::max((w * heightOf(tri.v0)) + (u * heightOf(tri.v1)) + (v * heightOf(tri.v2)), 0.0);
                         const double heightError =
                             (std::abs(w) * heightErrorOf(tri.v0)) + (u * heightErrorOf(tri.v1)) + (v * heightErrorOf(tri.v2));
-                        const glm::vec3 origin = pathtracer::scene::spawnOrigin(tri, uv.x, uv.y, geoNormal, normalSide);
+                        const glm::vec3 origin = pathtracer::scene::spawnOrigin({tri}, uv.x, uv.y, geoNormal, normalSide);
                         const double clearance = side * signedDistance(tri, glm::dvec3(origin));
                         glm::dvec3 ulp(0.0);
                         for (int i = 0; i < 3; ++i) {
@@ -1994,11 +1995,11 @@ std::pair<TestScene, pathtracer::scene::QuadLight> makeGlassStage(float scale, s
     const ShadingVertex f3 = vertex(-kFloorExtent, -kFloorExtent);
     scene.worldTriangles.push_back(Triangle{f0.position, f1.position, f2.position});
     scene.worldTriangles.push_back(Triangle{f0.position, f2.position, f3.position});
-    scene.shadingTriangles.push_back(ShadingTriangle{f0, f1, f2, 1});
-    scene.shadingTriangles.push_back(ShadingTriangle{f0, f2, f3, 1});
+    scene.triangles.world.push_back(ShadingTriangle{f0, f1, f2, 1});
+    scene.triangles.world.push_back(ShadingTriangle{f0, f2, f3, 1});
     scene.instances.push_back(MeshInstance{makeMaterial(1.0F), glm::mat4(1.0F), "floor"});
     instanceLightIndex.assign(scene.instances.size(), -1);
-    for (ShadingTriangle& tri : scene.shadingTriangles) {
+    for (ShadingTriangle& tri : scene.triangles.world) {
         for (ShadingVertex* v : {&tri.v0, &tri.v1, &tri.v2}) {
             v->position *= scale;
         }
@@ -2200,8 +2201,8 @@ void appendWall(TestScene& scene, const Material& material, std::vector<int>& in
     const int wallInstance = static_cast<int>(scene.instances.size());
     scene.worldTriangles.push_back(Triangle{w0.position, w1.position, w2.position});
     scene.worldTriangles.push_back(Triangle{w0.position, w2.position, w3.position});
-    scene.shadingTriangles.push_back(ShadingTriangle{w0, w1, w2, wallInstance});
-    scene.shadingTriangles.push_back(ShadingTriangle{w0, w2, w3, wallInstance});
+    scene.triangles.world.push_back(ShadingTriangle{w0, w1, w2, wallInstance});
+    scene.triangles.world.push_back(ShadingTriangle{w0, w2, w3, wallInstance});
     scene.instances.push_back(MeshInstance{material, glm::mat4(1.0F), "wall"});
     instanceLightIndex.push_back(-1);
 }
@@ -2539,8 +2540,8 @@ PT_CHECK(guided_roulette_matches_unguided, Slow, Statistical) {
     constexpr int kMaxBounces = 64;  // 0.8^64: truncation far below either band
     // The sphere turned inside out with flat normals: no direction a draw can take crosses its face, guided or not.
     TestScene scene = makeSphereScene(1.0F);
-    for (std::size_t t = 0; t < scene.shadingTriangles.size(); ++t) {
-        ShadingTriangle& shading = scene.shadingTriangles[t];
+    for (std::size_t t = 0; t < scene.triangles.world.size(); ++t) {
+        ShadingTriangle& shading = scene.triangles.world[t];
         std::swap(shading.v1, shading.v2);
         std::swap(scene.worldTriangles[t].v1, scene.worldTriangles[t].v2);
         const glm::vec3 inward = glm::normalize(glm::cross(shading.v1.position - shading.v0.position, shading.v2.position - shading.v0.position));
@@ -2669,7 +2670,7 @@ PT_CHECK(folded_shading_normal_is_lit, Slow, Statistical) {
                         Camera::FilmBack{36.0F, 24.0F}, kFocalLengthMm, 0.01F, 1000.0F, 2.8F, 1.0F / 125.0F, 100.0F);
     TestScene scene = withSurface(makeQuadScene(1.0F), indexMatched);
     const glm::vec3 fold(0.0F, std::sin(kFold), std::cos(kFold));
-    for (ShadingTriangle& tri : scene.shadingTriangles) {
+    for (ShadingTriangle& tri : scene.triangles.world) {
         for (ShadingVertex* vertex : {&tri.v0, &tri.v1, &tri.v2}) {
             vertex->normal = fold;
         }
@@ -2680,7 +2681,7 @@ PT_CHECK(folded_shading_normal_is_lit, Slow, Statistical) {
         return;
     }
     // Every ray off the open plane escapes to the sky, so a pixel is one bounce: Lambert's lobe about n' clipped to the face's hemisphere.
-    const glm::vec3 geoNormal = pathtracer::scene::geometricNormalOf(scene.shadingTriangles[0]);
+    const glm::vec3 geoNormal = pathtracer::scene::geometricNormalOf(scene.triangles.world[0]);
     double reference = 0.0;
     const Camera::ViewBasis basis = camera.viewBasis(1.0F);
     for (int j = 0; j < kQuadrature; ++j) {
@@ -2718,7 +2719,7 @@ PT_CHECK(emission_sidedness, Fast, Exact) {
     TestScene scene = facing;
     scene.instances[0].material.geometryThinWalled = false;
     for (std::size_t t = 0; t < 2; ++t) {
-        std::swap(scene.shadingTriangles[t].v1, scene.shadingTriangles[t].v2);
+        std::swap(scene.triangles.world[t].v1, scene.triangles.world[t].v2);
         std::swap(scene.worldTriangles[t].v1, scene.worldTriangles[t].v2);
     }
     std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
@@ -2752,10 +2753,10 @@ struct LitScene {
 };
 
 LitScene withLights(TestScene scene, const std::vector<pathtracer::scene::AreaLight>& lights) {
-    pathtracer::scene::LoadedModel model{std::move(scene.instances), std::move(scene.worldTriangles), std::move(scene.shadingTriangles), {}};
+    pathtracer::scene::LoadedModel model{std::move(scene.instances), std::move(scene.worldTriangles), std::move(scene.triangles), {}};
     std::vector<int> instanceLightIndex(model.instances.size(), -1);
     pathtracer::scene::appendLightGeometry(model, lights, instanceLightIndex);
-    return LitScene{TestScene{std::move(model.worldTriangles), std::move(model.shadingTriangles), std::move(model.instances)},
+    return LitScene{TestScene{std::move(model.worldTriangles), std::move(model.triangles), std::move(model.instances)},
                     std::move(model.shapes), std::move(instanceLightIndex)};
 }
 
@@ -3150,8 +3151,8 @@ PT_CHECK(shadow_matte_penumbra, Slow, Statistical) {
         const int blocker = static_cast<int>(scene.instances.size());
         scene.worldTriangles.push_back(Triangle{b0.position, b1.position, b2.position});
         scene.worldTriangles.push_back(Triangle{b0.position, b2.position, b3.position});
-        scene.shadingTriangles.push_back(ShadingTriangle{b0, b1, b2, blocker});
-        scene.shadingTriangles.push_back(ShadingTriangle{b0, b2, b3, blocker});
+        scene.triangles.world.push_back(ShadingTriangle{b0, b1, b2, blocker});
+        scene.triangles.world.push_back(ShadingTriangle{b0, b2, b3, blocker});
         scene.instances.push_back(MeshInstance{makeLambertianFloor().instances[0].material, glm::mat4(1.0F), "blocker"});
         instanceLightIndex.push_back(-1);
         std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
@@ -3385,7 +3386,7 @@ PT_CHECK(alpha_is_filtered_primary_coverage, Fast, Exact) {
     constexpr int kFirstClear = 9;
     TestScene scene = makeTwoInstanceScene(1.0F);
     scene.worldTriangles.resize(2);
-    scene.shadingTriangles.resize(2);
+    scene.triangles.world.resize(2);
     scene.instances.resize(1);
     std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
     const EnvironmentMap env = makeUniformEnvironment();
@@ -3436,7 +3437,7 @@ PT_CHECK(film_offsets_follow_the_filter_cdf, Fast, Exact) {
     constexpr int kOpaqueEdge = (kImageSize / 2) - 1;
     TestScene scene = makeTwoInstanceScene(1.0F);
     scene.worldTriangles.resize(2);
-    scene.shadingTriangles.resize(2);
+    scene.triangles.world.resize(2);
     scene.instances.resize(1);
     std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
     const EnvironmentMap env = makeUniformEnvironment();
@@ -3530,7 +3531,7 @@ tools::stats::Welford hexagonalTailResiduals(const TestScene& scene, EmbreeAccel
 PT_CHECK(hexagonal_film_offsets_follow_the_radial_filter, Fast, Statistical) {
     TestScene scene = makeTwoInstanceScene(1.0F);
     scene.worldTriangles.resize(2);
-    scene.shadingTriangles.resize(2);
+    scene.triangles.world.resize(2);
     scene.instances.resize(1);
     std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
     const EnvironmentMap env = makeUniformEnvironment();
@@ -3589,7 +3590,7 @@ double lobeCoverage(double kappa, double c) {
 PT_CHECK(acceptance_coverage_follows_the_lobe, Fast, Statistical) {
     TestScene scene = makeTwoInstanceScene(1.0F);
     scene.worldTriangles.resize(2);
-    scene.shadingTriangles.resize(2);
+    scene.triangles.world.resize(2);
     scene.instances.resize(1);
     std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
     const EnvironmentMap env = makeUniformEnvironment();
@@ -3682,7 +3683,7 @@ PT_CHECK(primary_hits_filter_minified_textures, Fast, Exact) {
     const ShadingVertex v3 = vertex(-1.0F, 1.0F);
     TestScene scene;
     scene.worldTriangles = {Triangle{v0.position, v1.position, v2.position}, Triangle{v0.position, v2.position, v3.position}};
-    scene.shadingTriangles = {ShadingTriangle{v0, v1, v2, 0}, ShadingTriangle{v0, v2, v3, 0}};
+    scene.triangles.world = {ShadingTriangle{v0, v1, v2, 0}, ShadingTriangle{v0, v2, v3, 0}};
     const TextureHandle checkerTexture = tools::fixtures::makeTexture(kChecker, kChecker, pathtracer::gfx::kRgbChannels, checker);
     // Emission alone, so Beauty is the filtered emission_color lookup itself, averaged; the G-buffer's Albedo reads base_color.
     Material material = makeMaterial(1.0F);
@@ -3712,8 +3713,8 @@ PT_CHECK(primary_hits_filter_minified_textures, Fast, Exact) {
     grey.instances[0].material.emissionColor = Rgb(0.5F);
     const pathtracer::scene::PathTraceResult flat = renderPass(grey, env, settings, *accel, pool, /*showSky=*/false);
     pathtracer::scene::GBuffer gbuffer;
-    pathtracer::scene::renderGBuffer(camera, camera, *accel, albedoScene.shadingTriangles, albedoScene.instances,
-                                     pathtracer::scene::computeInstanceBounds(scene.shadingTriangles, 1), kImageSize, kImageSize, pool,
+    pathtracer::scene::renderGBuffer(camera, camera, *accel, albedoScene.triangles, albedoScene.instances,
+                                     pathtracer::scene::computeInstanceBounds(scene.triangles, 1), kImageSize, kImageSize, pool,
                                      gbuffer);
     // 16 texels per stratum select levels 3-4, every one exactly 0.5; the blend rounds a few ulp, the 16-sample mean adds one.
     const float bound = 8.0F * std::numeric_limits<float>::epsilon();
@@ -3776,7 +3777,7 @@ PT_CHECK(bounced_hits_filter_minified_textures, Fast, Exact) {
         const ShadingVertex v3 = vertex(-extent, extent, z);
         scene.worldTriangles.insert(scene.worldTriangles.end(),
                                     {Triangle{v0.position, v1.position, v2.position}, Triangle{v0.position, v2.position, v3.position}});
-        scene.shadingTriangles.insert(scene.shadingTriangles.end(), {ShadingTriangle{v0, v1, v2, instance}, ShadingTriangle{v0, v2, v3, instance}});
+        scene.triangles.world.insert(scene.triangles.world.end(), {ShadingTriangle{v0, v1, v2, instance}, ShadingTriangle{v0, v2, v3, instance}});
     };
     addQuad(1.0F, 0.0F, 0);
     addQuad(emitterExtent, kEmitterZ, 1);
@@ -3911,10 +3912,10 @@ PT_CHECK(omnidirectional_film_filter_reaches_across_the_seam, Fast, Exact) {
         pathtracer::scene::PathTraceResult result = pathtracer::scene::makePathTraceResult(kWidth, kHeight, settings.replicates);
         const std::vector<pathtracer::scene::AreaLight> noLights;
         const TestScene nothing;
-        const tools::fixtures::SceneLights lights(&env, noLights, nothing.shadingTriangles, nothing.instances, {});
+        const tools::fixtures::SceneLights lights(&env, noLights, nothing.triangles, nothing.instances, {});
         pathtracer::debug::PassStats stats;
         pathtracer::scene::PathGuide guide;
-        pathtracer::scene::renderPathTraced(camera, *accel, nothing.shadingTriangles, nothing.instances, {}, lights.set,
+        pathtracer::scene::renderPathTraced(camera, *accel, nothing.triangles, nothing.instances, {}, lights.set,
                                             pathtracer::scene::VolumeSet{}, guide, kWidth, kHeight,
                                             pathtracer::scene::allTexels(kWidth, kHeight), /*showSky=*/true, settings, 7U,
                                             /*sampleBase=*/0, settings.samplesPerPass, generation,
@@ -3949,8 +3950,8 @@ void appendQuad(TestScene& scene, const glm::vec3& origin, const glm::vec3& edge
     const int instance = static_cast<int>(scene.instances.size());
     scene.worldTriangles.push_back(Triangle{v0.position, v1.position, v2.position});
     scene.worldTriangles.push_back(Triangle{v0.position, v2.position, v3.position});
-    scene.shadingTriangles.push_back(ShadingTriangle{v0, v1, v2, instance});
-    scene.shadingTriangles.push_back(ShadingTriangle{v0, v2, v3, instance});
+    scene.triangles.world.push_back(ShadingTriangle{v0, v1, v2, instance});
+    scene.triangles.world.push_back(ShadingTriangle{v0, v2, v3, instance});
     scene.instances.push_back(MeshInstance{material, glm::mat4(1.0F), ""});
 }
 
@@ -4009,12 +4010,12 @@ PT_CHECK(manifold_nee_agreement, Slow, Statistical) {
         return [material](TestScene& scene) {
             const TestScene ball = makeSphereScene(0.0F, 32, 16);
             const int instance = static_cast<int>(scene.instances.size());
-            for (ShadingTriangle tri : ball.shadingTriangles) {
+            for (ShadingTriangle tri : ball.triangles.world) {
                 for (ShadingVertex* v : {&tri.v0, &tri.v1, &tri.v2}) {
                     v->position = (v->position * 0.3F) + glm::vec3(0.0F, 0.0F, 0.6F);
                 }
                 tri.instanceIndex = instance;
-                scene.shadingTriangles.push_back(tri);
+                scene.triangles.world.push_back(tri);
                 scene.worldTriangles.push_back(Triangle{tri.v0.position, tri.v1.position, tri.v2.position});
             }
             scene.instances.push_back(MeshInstance{material, glm::mat4(1.0F), ""});
@@ -4124,6 +4125,95 @@ PT_CHECK(manifold_nee_agreement, Slow, Statistical) {
                       walkedMean.standardError() / plainMean.standardError());
         std::cout << "integrator_validate: " << detail << '\n';
         PT_EXPECT(ctx, band.contains(difference), detail);
+    }
+}
+
+// Three balls over the floor, turned, stretched and one mirrored, as copies of one mesh or, baked, as the same triangles written out.
+void appendBalls(TestScene& scene, const Material& material, bool baked) {
+    const TestScene ball = makeSphereScene(0.0F, 32, 16);
+    std::vector<ShadingVertex> vertices;
+    std::vector<glm::uvec3> corners;
+    for (const ShadingTriangle& tri : ball.triangles.world) {
+        const auto first = static_cast<unsigned int>(vertices.size());
+        vertices.insert(vertices.end(), {tri.v0, tri.v1, tri.v2});
+        corners.emplace_back(first, first + 1, first + 2);
+    }
+    SceneTriangles placed;
+    placed.meshes = {std::make_shared<const pathtracer::scene::SharedMesh>(std::move(vertices), std::move(corners))};
+    const glm::mat4 identity(1.0F);
+    const glm::mat4 turn = glm::rotate(identity, 0.7F, glm::normalize(glm::vec3(1.0F, 2.0F, 0.5F)));
+    for (const glm::mat4& matrix : {glm::translate(identity, {0.0F, 0.0F, 0.6F}) * turn * glm::scale(identity, glm::vec3(0.3F, 0.2F, 0.35F)),
+                                    glm::translate(identity, {-0.5F, 0.3F, 1.2F}) * turn * glm::scale(identity, glm::vec3(-0.2F, 0.25F, 0.15F)),
+                                    glm::translate(identity, {0.4F, -0.4F, 0.3F}) * glm::scale(identity, glm::vec3(0.2F))}) {
+        placed.copies.push_back(pathtracer::scene::makeCopy(0, static_cast<int>(scene.instances.size()), matrix).value());
+        scene.instances.push_back(MeshInstance{material, matrix, ""});
+    }
+    if (!baked) {
+        scene.triangles.meshes = placed.meshes;
+        scene.triangles.copies = placed.copies;
+        return;
+    }
+    placed.forEach([](int) { return true; }, [&](auto, const ShadingTriangle& tri) {
+        scene.triangles.world.push_back(tri);
+        scene.worldTriangles.push_back(Triangle{tri.v0.position, tri.v1.position, tri.v2.position});
+    });
+}
+
+// Copies render as their triangles written out, over every way a path reads one: BSDFs, media, cutouts, glow and manifold walks.
+PT_CHECK(copies_render_as_their_triangles, Slow, Statistical) {
+    Material tinted = smoothDielectric(1.5F);
+    tinted.transmissionColor = Rgb(0.6F, 0.8F, 1.0F);
+    tinted.transmissionDepth = 0.5F;
+    Material metal = makeMaterial(0.3F);
+    metal.baseMetalness = 1.0F;
+    Material cutout = makeMaterial(1.0F);
+    cutout.geometryOpacity = 0.4F;
+    struct Row {
+        const char* name;
+        Material material;
+        bool caster = false;
+        bool drawnBaked = true;  // false leaves the baked side's lights to bounces alone, which a copy's own emitters must then match
+    };
+    const std::array<Row, 6> rows = {{{"rough metal", metal},
+                                      {"tinted glass", tinted},
+                                      {"tinted glass caster", tinted, true},
+                                      {"cutout", cutout},
+                                      {"glow", glowing(3.0F)},
+                                      {"glow against bounces alone", glowing(3.0F), false, false}}};
+    const EnvironmentMap sky = makeUniformEnvironment();
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    PathTraceSettings settings = makeSettings(4, 999);
+    settings.samplesPerPass = 64;
+    ctx.plan(2 * static_cast<int>(rows.size()));
+    for (const Row& row : rows) {
+        const auto stageOf = [&](bool baked) {
+            return causticStage([&](TestScene& scene) { appendBalls(scene, row.material, baked); }, -2.0F, 2.5F, row.caster);
+        };
+        const CausticStage copies = stageOf(false);
+        const CausticStage baked = stageOf(true);
+        std::optional<EmbreeAccel> copiesAccel =
+            EmbreeAccel::build(copies.scene.worldTriangles, {}, copies.scene.triangles.meshes, copies.scene.triangles.copies);
+        std::optional<EmbreeAccel> bakedAccel = EmbreeAccel::build(baked.scene.worldTriangles);
+        PT_EXPECT(ctx, copiesAccel && bakedAccel && copies.scene.triangles.placedCount() == baked.scene.triangles.placedCount(),
+                  "the two stages did not build alike");
+        if (!copiesAccel || !bakedAccel) {
+            continue;
+        }
+        const auto read = [&](const CausticStage& stage, EmbreeAccel& accel, const char* label, bool drawn) {
+            return replicatedScalar(ctx.subSeed(std::string(row.name) + label), [&](std::uint32_t scramble) {
+                const pathtracer::scene::PathTraceResult result =
+                    renderPassWithLights(stage.scene, stage.instanceLightIndex, stage.lights, &sky, settings, accel, pool, false, scramble, makeCamera(),
+                                         kImageSize, kImageSize, nullptr, drawn);
+                return static_cast<double>(pathtracer::scene::luminance(Rgb(regionMean(result.beauty, 0, 0, kImageSize, kImageSize))));
+            });
+        };
+        const tools::stats::Welford ofCopies = read(copies, *copiesAccel, " copies", true);
+        const tools::stats::Welford ofBaked = read(baked, *bakedAccel, " baked", row.drawnBaked);
+        const tools::stats::Band band = tools::stats::differenceBand(ofCopies, ofBaked, ctx.alpha());
+        char detail[200];
+        std::snprintf(detail, sizeof(detail), "%s: copies %.5f, baked %.5f, band +/-%.1e", row.name, ofCopies.mean(), ofBaked.mean(), band.halfWidth());
+        std::cout << "  " << detail << '\n';
+        PT_EXPECT(ctx, band.contains(ofCopies.mean() - ofBaked.mean()), detail);
     }
 }
 

@@ -456,7 +456,7 @@ EmitterBounds boundsOf(const ShadingTriangle& tri, bool twoSided, float luminanc
 
 }  // namespace
 
-EmitterSet buildEmitterSet(const std::vector<AreaLight>& lights, const std::vector<ShadingTriangle>& triangles,
+EmitterSet buildEmitterSet(const std::vector<AreaLight>& lights, const SceneTriangles& triangles,
                            const std::vector<MeshInstance>& instances, const std::vector<int>& instanceLightIndex) {
     EmitterSet set;
     std::vector<EmitterBounds> bounds;
@@ -476,24 +476,41 @@ EmitterSet buildEmitterSet(const std::vector<AreaLight>& lights, const std::vect
                 if constexpr (std::is_same_v<std::decay_t<decltype(light)>, MeshLight>) {
                     return -1;
                 } else {
-                    return add({static_cast<int>(i), -1}, boundsOf(light));
+                    return add({static_cast<int>(i), {}}, boundsOf(light));
                 }
             },
             lights[i]));
     }
-    set.ofTriangle.reserve(triangles.size());
-    for (std::size_t t = 0; t < triangles.size(); ++t) {
-        const ShadingTriangle& tri = triangles[t];
+    const auto emitterOf = [&](TriangleRef ref, const ShadingTriangle& tri) {
         const auto instance = static_cast<std::size_t>(tri.instanceIndex);
         const int light = instanceLightIndex[instance];
-        const int index = static_cast<int>(t);
         if (light < 0) {
             const Material& material = instances[instance].material;
-            set.ofTriangle.push_back(add({-1, index}, boundsOf(tri, material.geometryThinWalled, meanEmittedLuminance(material, tri))));
-        } else if (const auto* mesh = std::get_if<MeshLight>(&lights[static_cast<std::size_t>(light)])) {
-            set.ofTriangle.push_back(add({light, index}, boundsOf(tri, mesh->twoSided, mesh->radiance.luminance())));
-        } else {
-            set.ofTriangle.push_back(set.ofLight[static_cast<std::size_t>(light)]);
+            return add({-1, ref}, boundsOf(tri, material.geometryThinWalled, meanEmittedLuminance(material, tri)));
+        }
+        if (const auto* mesh = std::get_if<MeshLight>(&lights[static_cast<std::size_t>(light)])) {
+            return add({light, ref}, boundsOf(tri, mesh->twoSided, mesh->radiance.luminance()));
+        }
+        return set.ofLight[static_cast<std::size_t>(light)];
+    };
+    set.ofTriangle.reserve(triangles.world.size());
+    for (std::size_t t = 0; t < triangles.world.size(); ++t) {
+        set.ofTriangle.push_back(emitterOf({static_cast<int>(t)}, triangles.world[t]));
+    }
+    set.ofCopy.reserve(triangles.copies.size());
+    for (std::size_t c = 0; c < triangles.copies.size(); ++c) {
+        const MeshCopy& copy = triangles.copies[c];
+        // A surface whose luminance input is a constant 0 glows nowhere, so its copies cost no walk over their mesh.
+        const float* luminance = std::get_if<float>(&instances[static_cast<std::size_t>(copy.instanceIndex)].material.emissionLuminance);
+        if (luminance != nullptr && *luminance == 0.0F) {
+            set.ofCopy.push_back(-1);
+            continue;
+        }
+        set.ofCopy.push_back(static_cast<int>(set.ofTriangle.size()));
+        const auto count = static_cast<int>(triangles.meshes[static_cast<std::size_t>(copy.mesh)]->triangles.size());
+        for (int t = 0; t < count; ++t) {
+            const TriangleRef ref{t, static_cast<int>(c)};
+            set.ofTriangle.push_back(emitterOf(ref, triangles.at(ref)));
         }
     }
     set.tree = LightTree(bounds);
@@ -540,7 +557,7 @@ SampledSpectrum LightSet::radianceFrom(const LightPoint& light, const glm::vec3&
         return radianceToward(emitter.light, direction, light.normal, lambda);
     }
     // Read at a point, as a bounce that MIS weighs against this reads it: strategies MIS blends must share one integrand.
-    const ShadingTriangle& tri = scene_.triangles[static_cast<std::size_t>(emitter.triangle)];
+    const SurfaceTriangle tri = scene_.triangles.at(emitter.triangle);
     const Material& material = scene_.instances[static_cast<std::size_t>(tri.instanceIndex)].material;
     ShadingVertex shading = interpolateShading(tri, light.uv.x, light.uv.y);
     shading.normal = viewAdaptedNormal(shading.normal, light.normal, -direction);
@@ -556,8 +573,8 @@ float LightSet::pdfEmitter(int emitter, const LightReceiver& receiver, const glm
     const glm::vec3& p = receiver.position;
     // The hit is presumed, so each shape's density at p is its sampler's: constant over the solid angle, or area-converted for a triangle.
     const auto inversePdf = [&] {
-        if (hit.triangle >= 0) {
-            return triangleInversePdf(point - p, normal, triangleArea(scene_.triangles[static_cast<std::size_t>(hit.triangle)]));
+        if (hit.triangle.index >= 0) {
+            return triangleInversePdf(point - p, normal, triangleArea(scene_.triangles.at(hit.triangle)));
         }
         const AreaLight& light = scene_.lights[static_cast<std::size_t>(hit.light)];
         if (const auto* quad = std::get_if<QuadLight>(&light)) {
@@ -588,8 +605,8 @@ std::optional<LightSample> LightSet::sample(const LightReceiver& receiver, float
     const Emitter& emitter = scene_.emitters.emitters[static_cast<std::size_t>(pick->emitter)];
     LightPoint light{.emitter = pick->emitter};
     float inversePdf = 0.0F;
-    if (emitter.triangle >= 0) {
-        const ShadingTriangle& tri = scene_.triangles[static_cast<std::size_t>(emitter.triangle)];
+    if (emitter.triangle.index >= 0) {
+        const SurfaceTriangle tri = scene_.triangles.at(emitter.triangle);
         drawOnTriangle(light, tri, u);
         inversePdf = triangleInversePdf(light.point - p, light.normal, triangleArea(tri));
     } else {
@@ -639,8 +656,8 @@ std::optional<LightPoint> LightSet::sampleSurface(Sampler& sampler) const {
     const int index = tree.pickByEnergy((uPick - environmentShare_) / (1.0F - environmentShare_));
     const Emitter& emitter = scene_.emitters.emitters[static_cast<std::size_t>(index)];
     LightPoint light{.emitter = index, .pdf = pdfSurface(index)};
-    if (emitter.triangle >= 0) {
-        drawOnTriangle(light, scene_.triangles[static_cast<std::size_t>(emitter.triangle)], u);
+    if (emitter.triangle.index >= 0) {
+        drawOnTriangle(light, scene_.triangles.at(emitter.triangle), u);
         return light;
     }
     const SurfacePoint surface = std::visit(
@@ -659,8 +676,8 @@ std::optional<LightPoint> LightSet::sampleSurface(Sampler& sampler) const {
 
 float LightSet::pdfSurface(int emitter) const {
     const Emitter& drawn = scene_.emitters.emitters[static_cast<std::size_t>(emitter)];
-    const float area = drawn.triangle >= 0
-                           ? triangleArea(scene_.triangles[static_cast<std::size_t>(drawn.triangle)])
+    const float area = drawn.triangle.index >= 0
+                           ? triangleArea(scene_.triangles.at(drawn.triangle))
                            : std::visit([](const auto& light) { return areaOf(light); }, scene_.lights[static_cast<std::size_t>(drawn.light)]);
     return (1.0F - environmentShare_) * scene_.emitters.tree.energyProbability(emitter) / area;
 }

@@ -30,6 +30,7 @@
 #include "check.h"
 #include "fixtures.h"
 #include "gltf_writer.h"
+#include "pathtracer/config/hud_config.h"
 #include "pathtracer/config/profile_config.h"
 #include "pathtracer/config/scene_config.h"
 #include "pathtracer/debug/aov.h"
@@ -338,11 +339,13 @@ std::filesystem::path writeJson(const char* name, const std::string& text) {
     return path;
 }
 
-// The shipped profile.json, parsed, for a row to edit one key of.
-nlohmann::json shippedProfile() {
-    std::ifstream file(std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json");
+// A shipped file of assets/config, parsed, for a row to edit one key of.
+nlohmann::json shippedConfig(const char* name) {
+    std::ifstream file(std::filesystem::path(ASSET_ROOT_DIR) / "config" / name);
     return nlohmann::json::parse(file);
 }
+
+nlohmann::json shippedProfile() { return shippedConfig("profile.json"); }
 
 // Every file in scenes/ must load under the closed key sets, else each rejection row below could pass by rejecting everything.
 PT_CHECK(scene_config_accepts_the_shipped_scenes, Fast, Exact) {
@@ -682,6 +685,77 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
         std::snprintf(detail, sizeof(detail), "loadSceneConfig accepted a scene with %s", testCase.name);
         PT_EXPECT(ctx, !accepted, detail);
         std::filesystem::remove(path);
+    }
+}
+
+// The "instances" tree reads as authored, each copy's material joining the overrides; every entry a scene could not draw is refused.
+PT_CHECK(scene_config_reads_and_refuses_instances, Fast, Exact) {
+    const auto load = [](const nlohmann::json& instances, const nlohmann::json& overrides = nlohmann::json::object(), bool model = true) {
+        nlohmann::json scene = nlohmann::json::parse(std::string("{") + kSceneCamera + "}");
+        scene["environment"] = {{"hdriPath", "x.exr"}};
+        scene["instances"] = instances;
+        if (model) {
+            scene["model"] = {{"gltfPath", "x.gltf"}, {"position", {0, 0, 0}}, {"rotation", {0, 0, 0}}};
+            scene["materialPath"] = "materials/clay.json";
+            scene["materialOverrides"] = overrides;
+        }
+        const std::filesystem::path path = writeJson("engine_io_scene_instances.json", scene.dump());
+        std::optional<pathtracer::config::SceneConfig> config = pathtracer::config::loadSceneConfig(path.string(), ASSET_ROOT_DIR);
+        std::filesystem::remove(path);
+        return config;
+    };
+    const nlohmann::json ball = {{"name", "ball"}, {"node", "sphere"}};
+    // One array entry, or the ball with one key changed.
+    const auto one = [](const nlohmann::json& entry) { return nlohmann::json::array({entry}); };
+    const auto with = [&](const char* key, const nlohmann::json& value) {
+        nlohmann::json edited = ball;
+        edited[key] = value;
+        return one(edited);
+    };
+    nlohmann::json deep = ball;
+    for (int i = 0; i < 300; ++i) {
+        deep = {{"children", one(deep)}};
+    }
+    const nlohmann::json clay = "materials/clay.json";
+    struct Case {
+        const char* name;
+        nlohmann::json instances;
+    };
+    const std::vector<Case> cases = {
+        {"an empty list", nlohmann::json::array()},
+        {"an object for a list", ball},
+        {"a misspelt key", with("postion", {0, 0, 0})},
+        {"a zero scale", with("scale", {1, 0, 1})},
+        {"a two-component scale", with("scale", {1, 1})},
+        {"an unnamed copy", one({{"node", "sphere"}})},
+        {"two copies of one name", nlohmann::json::array({ball, ball})},
+        {"two copies of one name at different depths", with("children", one(ball))},
+        {"neither node nor children", one({{"name", "nothing"}})},
+        {"empty children", with("children", nlohmann::json::array())},
+        {"a material on a group", one({{"material", clay}, {"children", one(ball)}})},
+        {"a material that is a number", with("material", 3)},
+        {"a tree past the depth cap", one(deep)},
+    };
+    ctx.plan(static_cast<int>(cases.size()) + 5);
+    nlohmann::json posed = ball;
+    posed["position"] = {1, 2, 3};
+    posed["rotation"] = {10, 20, 30};
+    posed["scale"] = {2, -1, 0.5};
+    posed["material"] = clay;
+    const std::optional<pathtracer::config::SceneConfig> read = load(one({{"position", {4, 5, 6}}, {"children", one(posed)}}), {{"other", clay}});
+    const auto* group = read && read->model.instances && read->model.instances->size() == 1 ? &read->model.instances->front() : nullptr;
+    const auto* copy = group != nullptr && group->children.size() == 1 ? &group->children.front() : nullptr;
+    PT_EXPECT(ctx, group != nullptr && !group->node && group->position == glm::vec3(4.0F, 5.0F, 6.0F) && group->scale == glm::vec3(1.0F),
+              "a group did not read as authored");
+    PT_EXPECT(ctx, copy != nullptr && copy->name == "ball" && copy->node == "sphere" && copy->position == glm::vec3(1.0F, 2.0F, 3.0F) &&
+                       copy->rotation == glm::vec3(10.0F, 20.0F, 30.0F) && copy->scale == glm::vec3(2.0F, -1.0F, 0.5F),
+              "a copy did not read as authored");
+    PT_EXPECT(ctx, read && read->materialOverrides.size() == 2 && read->materialOverrides.contains("ball"),
+              "a copy's material did not join the scene's overrides");
+    PT_EXPECT(ctx, !load(with("material", clay), {{"ball", clay}}), "a copy with both a material and an override was accepted");
+    PT_EXPECT(ctx, !load(one(ball), {}, false), "instances without a model were accepted");
+    for (const Case& testCase : cases) {
+        PT_EXPECT(ctx, !load(testCase.instances), std::string("loadSceneConfig accepted instances with ") + testCase.name);
     }
 }
 
@@ -1042,7 +1116,14 @@ PT_CHECK(profile_config_rejects_malformed_input, Fast, Exact) {
     noCandidates["pathTracer"]["lightCandidates"] = 0;
     nlohmann::json uncounted = shipped;
     uncounted["pathTracer"].erase("lightCandidates");
+    // hud.json's and geometry.json's blocks, which profile.json once held.
+    nlohmann::json withControls = shipped;
+    withControls["controls"] = shippedConfig("hud.json").at("controls");
+    nlohmann::json withMesh = shipped;
+    withMesh["utahMesh"] = shippedConfig("geometry.json").at("utahMesh");
     const std::vector<Case> cases = {
+        {"a controls block", "engine_io_profile_controls.json", withControls.dump()},
+        {"a utahMesh block", "engine_io_profile_mesh.json", withMesh.dump()},
         {"zero lightCandidates", "engine_io_profile_nocandidates.json", noCandidates.dump()},
         {"no lightCandidates", "engine_io_profile_uncounted.json", uncounted.dump()},
         {"not JSON at all", "engine_io_profile_notjson.json", "{ nope"},
@@ -1386,39 +1467,41 @@ PT_CHECK(profile_config_ao_max_distance, Fast, Exact) {
     }
 }
 
-// The profiler's mean rate sets each exponential gap between its instants, so it must be positive.
-PT_CHECK(profile_config_monitor_samples_per_second, Fast, Exact) {
-    struct Case {
-        std::string name;
-        nlohmann::json value;  // null = key removed
-        bool accepted;
-    };
-    std::vector<Case> cases{{"samplesPerSecond 250", 250.0, true}};
-    for (const nlohmann::json& bad : {nlohmann::json(0.0), nlohmann::json(-1000.0), nlohmann::json("1000"), nlohmann::json(nullptr)}) {
-        cases.push_back({"samplesPerSecond " + (bad.is_null() ? std::string("missing") : bad.dump()), bad, false});
-    }
-    const std::filesystem::path shippedPath = std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json";
-    const nlohmann::json shipped = shippedProfile();
-    ctx.plan(static_cast<int>(cases.size()) + 1);
-    const std::optional<pathtracer::config::ProfileConfig> shippedConfig = pathtracer::config::loadProfileConfig(shippedPath.string());
-    PT_EXPECT(ctx, shippedConfig.has_value() && shippedConfig->performanceMonitor.samplesPerSecond > 0.0F,
-              "the shipped profile does not load a positive rate, so no row below means anything");
-    for (const Case& testCase : cases) {
-        nlohmann::json edited = shipped;
-        if (testCase.value.is_null()) {
-            edited["performanceMonitor"].erase("samplesPerSecond");
-        } else {
-            edited["performanceMonitor"]["samplesPerSecond"] = testCase.value;
-        }
-        const std::filesystem::path path = writeJson("engine_io_profile_monitor_rate.json", edited.dump());
-        const std::optional<pathtracer::config::ProfileConfig> loaded = pathtracer::config::loadProfileConfig(path.string());
+// Every viewer setting reaches its own field; a missing, misspelt or misplaced key is refused, as is a rate that leaves no gap to wait.
+PT_CHECK(hud_config_reads_and_refuses, Fast, Exact) {
+    const nlohmann::json shipped = shippedConfig("hud.json");
+    const auto load = [](const nlohmann::json& hud) {
+        const std::filesystem::path path = writeJson("engine_io_hud.json", hud.dump());
+        const std::optional<pathtracer::config::HudConfig> loaded = pathtracer::config::loadHudConfig(path.string());
         std::filesystem::remove(path);
-        if (testCase.accepted) {
-            PT_EXPECT(ctx, loaded.has_value() && loaded->performanceMonitor.samplesPerSecond == testCase.value.get<float>(),
-                      "loadProfileConfig rejected or mis-mapped " + testCase.name);
+        return loaded;
+    };
+    struct Refusal {
+        const char* pointer;
+        nlohmann::json value;  // null = key removed
+    };
+    const std::vector<Refusal> refusals{
+        {"/performanceMonitor/samplesPerSecond", 0.0}, {"/performanceMonitor/samplesPerSecond", -1000.0},
+        {"/performanceMonitor/samplesPerSecond", "1000"}, {"/performanceMonitor/samplesPerSecond", nullptr},
+        {"/controls/flySpeedMetersPerSecond", nullptr}, {"/controls/orbitSensitivityDegPerPixel", nullptr},
+        {"/controls", nullptr}, {"/performanceMonitor", nullptr},
+        {"/controls/flySpeed", 1.0}, {"/performanceMonitor/rate", 1.0}, {"/render", nlohmann::json::object()}};
+    ctx.plan(static_cast<int>(refusals.size()) + 2);
+    PT_EXPECT(ctx, load(shipped).has_value(), "the shipped hud.json does not load, so no row below means anything");
+    const auto read = load({{"controls", {{"flySpeedMetersPerSecond", 2.0}, {"orbitSensitivityDegPerPixel", 0.5}}},
+                            {"performanceMonitor", {{"samplesPerSecond", 250.0}}}});
+    PT_EXPECT(ctx, read && read->controls.flySpeedMetersPerSecond == 2.0F && read->controls.orbitSensitivityDegPerPixel == 0.5F &&
+                       read->performanceMonitor.samplesPerSecond == 250.0F,
+              "loadHudConfig mis-mapped a setting");
+    for (const Refusal& refusal : refusals) {
+        const nlohmann::json::json_pointer pointer(refusal.pointer);
+        nlohmann::json edited = shipped;
+        if (refusal.value.is_null()) {
+            edited.at(pointer.parent_pointer()).erase(pointer.back());
         } else {
-            PT_EXPECT(ctx, !loaded.has_value(), "loadProfileConfig accepted " + testCase.name);
+            edited[pointer] = refusal.value;
         }
+        PT_EXPECT(ctx, !load(edited).has_value(), std::string("loadHudConfig accepted ") + refusal.pointer + " = " + refusal.value.dump());
     }
 }
 
@@ -1764,9 +1847,11 @@ PT_CHECK(json_float_reads_refuse_float_overflow, Fast, Exact) {
         {"loadProfileConfig", shippedProfile(),
          [](const std::string& path) { return pathtracer::config::loadProfileConfig(path).has_value(); },
          {"/camera/focalLengthMm", "/camera/aperture", "/camera/shutterSeconds", "/camera/iso", "/camera/lens/radialCoefficients/3",
-          "/camera/lens/maxFieldOfViewDegrees", "/controls/flySpeedMetersPerSecond", "/controls/orbitSensitivityDegPerPixel",
-          "/render/renderScale", "/render/interactiveRenderScale", "/render/bloomStrength", "/pathTracer/aoMaxDistance",
-          "/performanceMonitor/samplesPerSecond"}},
+          "/camera/lens/maxFieldOfViewDegrees",
+          "/render/renderScale", "/render/interactiveRenderScale", "/render/bloomStrength", "/pathTracer/aoMaxDistance"}},
+        {"loadHudConfig", shippedConfig("hud.json"),
+         [](const std::string& path) { return pathtracer::config::loadHudConfig(path).has_value(); },
+         {"/controls/flySpeedMetersPerSecond", "/controls/orbitSensitivityDegPerPixel", "/performanceMonitor/samplesPerSecond"}},
         {"loadFilmBackPresets", nlohmann::json::array({{{"name", "gate"}, {"widthMm", 36.0}, {"heightMm", 24.0}}}),
          [](const std::string& path) { return pathtracer::config::loadFilmBackPresets(path).has_value(); },
          {"/0/widthMm", "/0/heightMm"}},
@@ -1875,6 +1960,13 @@ std::filesystem::path writeGltf(const std::string& stem, const std::vector<GltfP
     return path;
 }
 
+// Every triangle as rendered, a copy's placed in world space.
+std::vector<pathtracer::scene::ShadingTriangle> placedTriangles(const pathtracer::scene::LoadedModel& model) {
+    std::vector<pathtracer::scene::ShadingTriangle> placed;
+    model.triangles.forEach([](int) { return true; }, [&](auto, const pathtracer::scene::ShadingTriangle& tri) { placed.push_back(tri); });
+    return placed;
+}
+
 // Unit quad in z=0 facing +z, wound counter-clockwise from +z, with p = (u, 1-v): +x is +u and +y is image-up.
 GltfPrimitive makeQuad() {
     const glm::vec3 up(0.0F, 0.0F, 1.0F);
@@ -1898,12 +1990,12 @@ PT_CHECK(gltf_vertex_colours_convert_to_the_scene_space, Fast, Exact) {
     // Triangle 0 of the quad is vertices 0, 1, 2 and its second is 0, 2, 3, so v0 of triangle 1 is vertex 0 again.
     std::vector<float> expected = {0.8F, 0.1F, 0.05F, 0.1F, 0.6F, 0.2F, 0.2F, 0.3F, 0.9F};
     pathtracer::gfx::convertToSceneSpace(expected, pathtracer::gfx::kOcioLinearRec709);
-    const bool converted = tinted && pathtracer::scene::Rgb(expected[0], expected[1], expected[2]) == tinted->shadingTriangles[0].v0.colour &&
-                           pathtracer::scene::Rgb(expected[3], expected[4], expected[5]) == tinted->shadingTriangles[0].v1.colour &&
-                           pathtracer::scene::Rgb(expected[6], expected[7], expected[8]) == tinted->shadingTriangles[0].v2.colour;
+    const bool converted = tinted && pathtracer::scene::Rgb(expected[0], expected[1], expected[2]) == tinted->triangles.world[0].v0.colour &&
+                           pathtracer::scene::Rgb(expected[3], expected[4], expected[5]) == tinted->triangles.world[0].v1.colour &&
+                           pathtracer::scene::Rgb(expected[6], expected[7], expected[8]) == tinted->triangles.world[0].v2.colour;
     PT_EXPECT(ctx, converted, "COLOR_0 did not arrive as OCIO's linear Rec.709 to the scene space");
-    PT_EXPECT(ctx, plain && plain->shadingTriangles[0].v0.colour == pathtracer::scene::Rgb(1.0F), "a primitive with no COLOR_0 is not white");
-    const bool white = untinted && std::ranges::all_of(untinted->shadingTriangles, [](const pathtracer::scene::ShadingTriangle& t) {
+    PT_EXPECT(ctx, plain && plain->triangles.world[0].v0.colour == pathtracer::scene::Rgb(1.0F), "a primitive with no COLOR_0 is not white");
+    const bool white = untinted && std::ranges::all_of(untinted->triangles.world, [](const pathtracer::scene::ShadingTriangle& t) {
         return t.v0.colour == pathtracer::scene::Rgb(1.0F) && t.v1.colour == pathtracer::scene::Rgb(1.0F) && t.v2.colour == pathtracer::scene::Rgb(1.0F);
     });
     PT_EXPECT(ctx, white, "vertexColor false still read COLOR_0");
@@ -1917,11 +2009,12 @@ PT_CHECK(gltf_mirrored_transform_keeps_geometric_and_shading_normals_agreed, Fas
         pathtracer::scene::loadGltf(writeGltf("engine_io_validate_mirror", {makeQuad()}, scales).string());
     constexpr int kTrianglesPerQuad = 2;
     ctx.plan(1 + (static_cast<int>(scales.size()) * kTrianglesPerQuad * 2));
-    PT_EXPECT(ctx, model && model->shadingTriangles.size() == scales.size() * kTrianglesPerQuad, "the fixture did not load as one quad per node");
+    PT_EXPECT(ctx, model && model->triangles.placedCount() == static_cast<long long>(scales.size()) * kTrianglesPerQuad,
+              "the fixture did not load as one quad per node");
     if (!model) {
         return;
     }
-    for (const pathtracer::scene::ShadingTriangle& tri : model->shadingTriangles) {
+    for (const pathtracer::scene::ShadingTriangle& tri : placedTriangles(*model)) {
         const glm::mat3 linear(model->instances[static_cast<std::size_t>(tri.instanceIndex)].transform);
         const pathtracer::scene::ShadingVertex shading = pathtracer::scene::interpolateShading(tri, 1.0F / 3.0F, 1.0F / 3.0F);
         PT_EXPECT(ctx, glm::dot(pathtracer::scene::geometricNormalOf(tri), shading.normal) > 0.0F,
@@ -1969,8 +2062,8 @@ PT_CHECK(gltf_strip_and_fan_triangulate_with_consistent_winding, Fast, Exact) {
     PT_EXPECT(ctx, strip && strip->worldTriangles.size() == kTriangles, "a 6-vertex strip did not give 4 triangles");
     PT_EXPECT(ctx, fanned && fanned->worldTriangles.size() == kFan - 2, "a non-indexed 6-vertex fan did not give 4 triangles");
     for (const std::optional<pathtracer::scene::LoadedModel>* model : {&strip, &fanned}) {
-        for (std::size_t i = 0; *model && i < (*model)->shadingTriangles.size(); ++i) {
-            PT_EXPECT(ctx, pathtracer::scene::geometricNormalOf((*model)->shadingTriangles[i]).z > 0.0F, "a face is wound clockwise from +z");
+        for (std::size_t i = 0; *model && i < (*model)->triangles.world.size(); ++i) {
+            PT_EXPECT(ctx, pathtracer::scene::geometricNormalOf((*model)->triangles.world[i]).z > 0.0F, "a face is wound clockwise from +z");
         }
     }
     const auto samePositions = [](const pathtracer::scene::Triangle& a, const pathtracer::scene::Triangle& b) {
@@ -1998,7 +2091,7 @@ PT_CHECK(gltf_missing_normals_and_uvs_follow_the_spec, Fast, Exact) {
     const std::optional<pathtracer::scene::LoadedModel> authored =
         pathtracer::scene::loadGltf(writeGltf("engine_io_validate_normals_only", {normalsOnly}, {glm::vec3(1.0F)}).string());
     ctx.plan(4);
-    PT_EXPECT(ctx, flat && flat->shadingTriangles.size() == 4 && authored && authored->shadingTriangles.size() == 2,
+    PT_EXPECT(ctx, flat && flat->triangles.placedCount() == 4 && authored && authored->triangles.world.size() == 2,
               "a primitive without NORMAL or TEXCOORD_0 did not load");
     if (!flat || !authored) {
         return;
@@ -2010,7 +2103,7 @@ PT_CHECK(gltf_missing_normals_and_uvs_follow_the_spec, Fast, Exact) {
     bool faceNormals = true;
     bool basis = true;
     bool zeroUv = true;
-    for (const pathtracer::scene::ShadingTriangle& tri : flat->shadingTriangles) {
+    for (const pathtracer::scene::ShadingTriangle& tri : placedTriangles(*flat)) {
         const glm::vec3 face = pathtracer::scene::geometricNormalOf(tri);
         for (const pathtracer::scene::ShadingVertex* v : {&tri.v0, &tri.v1, &tri.v2}) {
             faceNormals = faceNormals && glm::length(v->normal - face) < 1e-6F;
@@ -2020,7 +2113,7 @@ PT_CHECK(gltf_missing_normals_and_uvs_follow_the_spec, Fast, Exact) {
     }
     PT_EXPECT(ctx, faceNormals, "a missing NORMAL did not give each corner its own face's geometric normal");
     PT_EXPECT(ctx, basis && zeroUv, "a missing TEXCOORD_0 did not give uv 0 and a unit tangent orthogonal to the normal");
-    const bool keptNormals = std::ranges::all_of(authored->shadingTriangles, [&](const pathtracer::scene::ShadingTriangle& tri) {
+    const bool keptNormals = std::ranges::all_of(authored->triangles.world, [&](const pathtracer::scene::ShadingTriangle& tri) {
         return glm::length(tri.v0.normal - normalsOnly.normals[0]) < 1e-6F && orthonormal(tri.v0) && orthonormal(tri.v1) && orthonormal(tri.v2);
     });
     PT_EXPECT(ctx, keptNormals, "an authored NORMAL without TEXCOORD_0 was replaced, or its tangent left off the normal's plane");
@@ -2058,8 +2151,8 @@ PT_CHECK(gltf_generated_tangent_follows_the_gltf_convention, Fast, Exact) {
         writeGltf("engine_io_validate_generated_flipped", {flipped}, {glm::vec3(1.0F)}).string());
     constexpr int kCorners = 6;
     ctx.plan(2 + (3 * kCorners));
-    PT_EXPECT(ctx, plain && plain->shadingTriangles.size() == 4, "the untangented quad did not load under both nodes");
-    PT_EXPECT(ctx, chart && chart->shadingTriangles.size() == 2, "the mirrored-chart quad did not load");
+    PT_EXPECT(ctx, plain && plain->triangles.placedCount() == 4, "the untangented quad did not load under both nodes");
+    PT_EXPECT(ctx, chart && chart->triangles.world.size() == 2, "the mirrored-chart quad did not load");
     // Exact up to two normalizations (MikkTSpace's, then the loader's after transforming), each within 2 ulp of unit length.
     const auto expect = [&](const pathtracer::scene::ShadingTriangle& tri, const glm::vec4& expected) {
         for (const pathtracer::scene::ShadingVertex* vertex : {&tri.v0, &tri.v1, &tri.v2}) {
@@ -2068,12 +2161,11 @@ PT_CHECK(gltf_generated_tangent_follows_the_gltf_convention, Fast, Exact) {
                       "a generated tangent is not the analytic +u direction with the glTF handedness");
         }
     };
-    for (std::size_t i = 0; plain && i < plain->shadingTriangles.size(); ++i) {
-        const pathtracer::scene::ShadingTriangle& tri = plain->shadingTriangles[i];
+    for (const pathtracer::scene::ShadingTriangle& tri : plain ? placedTriangles(*plain) : std::vector<pathtracer::scene::ShadingTriangle>{}) {
         expect(tri, tri.instanceIndex == 0 ? glm::vec4(1.0F, 0.0F, 0.0F, 1.0F) : glm::vec4(-1.0F, 0.0F, 0.0F, -1.0F));
     }
-    for (std::size_t i = 0; chart && i < chart->shadingTriangles.size(); ++i) {
-        expect(chart->shadingTriangles[i], glm::vec4(-1.0F, 0.0F, 0.0F, -1.0F));
+    for (std::size_t i = 0; chart && i < chart->triangles.world.size(); ++i) {
+        expect(chart->triangles.world[i], glm::vec4(-1.0F, 0.0F, 0.0F, -1.0F));
     }
 }
 
@@ -2094,11 +2186,11 @@ PT_CHECK(gltf_generated_tangents_agree_with_the_analytic_torus, Fast, Exact) {
     const std::filesystem::path stripped = scratchPath("engine_io_validate_torus_untangented.gltf");
     std::ofstream(stripped) << gltf.dump();
 
-    const int segments = tools::torus::segments(assets / "config/profile.json");
+    const int segments = tools::torus::segments(assets / "config/geometry.json");
     const std::size_t triangles = 2 * static_cast<std::size_t>(segments) * static_cast<std::size_t>(segments);
     const std::optional<pathtracer::scene::LoadedModel> analytic = pathtracer::scene::loadGltf(source.string());
     const std::optional<pathtracer::scene::LoadedModel> generated = pathtracer::scene::loadGltf(stripped.string());
-    const bool loaded = analytic && generated && analytic->shadingTriangles.size() == triangles && generated->shadingTriangles.size() == triangles;
+    const bool loaded = analytic && generated && analytic->triangles.world.size() == triangles && generated->triangles.world.size() == triangles;
     PT_EXPECT(ctx, loaded, "the torus did not load to two triangles per segment pair, with and without its tangents");
     if (!loaded) {
         return;
@@ -2110,8 +2202,8 @@ PT_CHECK(gltf_generated_tangents_agree_with_the_analytic_torus, Fast, Exact) {
     float maxAngle = 0.0F;
     const float bound = tools::torus::tangentErrorBound(segments);
     for (std::size_t i = 0; i < triangles; ++i) {
-        const pathtracer::scene::ShadingTriangle& a = analytic->shadingTriangles[i];
-        const pathtracer::scene::ShadingTriangle& g = generated->shadingTriangles[i];
+        const pathtracer::scene::ShadingTriangle& a = analytic->triangles.world[i];
+        const pathtracer::scene::ShadingTriangle& g = generated->triangles.world[i];
         for (const auto& [va, vg] : {std::pair{&a.v0, &g.v0}, std::pair{&a.v1, &g.v1}, std::pair{&a.v2, &g.v2}}) {
             const glm::vec3 expected(va->tangent);
             const glm::vec3 actual(vg->tangent);
@@ -2129,7 +2221,7 @@ PT_CHECK(gltf_generated_tangents_agree_with_the_analytic_torus, Fast, Exact) {
     PT_EXPECT(ctx, outsideBound == 0, "a generated tangent is further from dP/du than the mesh's chords allow");
 }
 
-// The fetched teapot is a closed, outward-facing solid of the published height and topology, at whatever resolution profile.json asks.
+// The fetched teapot is a closed, outward-facing solid of the published height and topology, at whatever resolution geometry.json asks.
 PT_CHECK(gltf_utah_teapot_is_a_closed_solid, Fast, Exact) {
     const std::filesystem::path assets(ASSET_ROOT_DIR);
     const std::filesystem::path mesh = assets / tools::utah::kMeshPath;
@@ -2151,7 +2243,7 @@ PT_CHECK(gltf_utah_teapot_is_a_closed_solid, Fast, Exact) {
     float high = std::numeric_limits<float>::lowest();
     for (std::size_t i = 0; i < teapot->worldTriangles.size(); ++i) {
         const pathtracer::scene::Triangle& face = teapot->worldTriangles[i];
-        const pathtracer::scene::ShadingTriangle& shading = teapot->shadingTriangles[i];
+        const pathtracer::scene::ShadingTriangle& shading = teapot->triangles.world[i];
         const glm::vec3 normals = shading.v0.normal + shading.v1.normal + shading.v2.normal;
         inward += glm::dot(glm::cross(face.v1 - face.v0, face.v2 - face.v0), normals) > 0.0F ? 0 : 1;
         const std::array<Point, 3> corners{Point{face.v0.x, face.v0.y, face.v0.z}, Point{face.v1.x, face.v1.y, face.v1.z},
@@ -2174,7 +2266,7 @@ PT_CHECK(gltf_utah_teapot_is_a_closed_solid, Fast, Exact) {
                        static_cast<std::ptrdiff_t>(teapot->worldTriangles.size());
     PT_EXPECT(ctx, euler == 0, "the teapot's Euler characteristic is " + std::to_string(euler) + ", not a lid's 2 plus a body's -2");
     // Crow 1987 tabulates the control points of Blinn's teapot, standing on 0 with its knob topping out at 3.15.
-    const float height = 3.15F * tools::utah::settings(assets / "config/profile.json").metresPerUnit;
+    const float height = 3.15F * tools::utah::settings(assets / "config/geometry.json").metresPerUnit;
     PT_EXPECT(ctx, low == 0.0F && std::abs(high - height) <= height * 2.0F * std::numeric_limits<float>::epsilon(),
               "the teapot spans y " + std::to_string(low) + " to " + std::to_string(high) + ", not 0 to " + std::to_string(height));
 }

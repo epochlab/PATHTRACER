@@ -124,7 +124,7 @@ std::optional<Hit> nextCaster(Ray ray, const PassThroughScene& scene, const Cast
         if (hit->shape >= 0) {
             return std::nullopt;
         }
-        const auto instance = static_cast<std::size_t>(scene.shadingTriangles[static_cast<std::size_t>(hit->triangleIndex)].instanceIndex);
+        const auto instance = static_cast<std::size_t>(scene.triangles.instanceOf(hit->triangle()));
         if (casters.isCaster[instance] != 0) {
             return hit;
         }
@@ -154,8 +154,8 @@ glm::vec3 towardLight(const ManifoldStart& start, const LightPoint& light) {
 
 // Where a ray from the start along d spawns: off its surface on d's side, or at the volume point.
 glm::vec3 startOrigin(const ManifoldStart& start, const glm::vec3& d) {
-    return start.triangle != nullptr ? spawnOrigin(*start.triangle, start.u, start.v, start.geoNormal, glm::dot(d, start.geoNormal) > 0.0F)
-                                     : start.position;
+    return start.triangle ? spawnOrigin(*start.triangle, start.u, start.v, start.geoNormal, glm::dot(d, start.geoNormal) > 0.0F)
+                          : start.position;
 }
 
 // The walk's fixed inputs and its medium scratch; the start's side of the first segment follows its direction.
@@ -168,7 +168,8 @@ struct Walker {
     int maxVertices;
     pathtracer::debug::RayCounts& rays;
 
-    const ShadingTriangle& triangle(int index) const { return context.scene.shadingTriangles[static_cast<std::size_t>(index)]; }
+    SurfaceTriangle triangle(TriangleRef ref) const { return context.scene.triangles.at(ref); }
+    int instanceOf(TriangleRef ref) const { return context.scene.triangles.instanceOf(ref); }
 
     std::optional<float> heroNm() const { return lane ? std::optional(context.lambda.nm[*lane]) : std::nullopt; }
 
@@ -202,9 +203,9 @@ struct Walker {
                 }
                 break;
             }
-            const ShadingTriangle& tri = triangle(hit->triangleIndex);
+            const SurfaceTriangle tri = triangle(hit->triangle());
             const int instance = tri.instanceIndex;
-            if (topology != nullptr && instance != triangle((*topology)[static_cast<std::size_t>(i)].triangle).instanceIndex) {
+            if (topology != nullptr && instance != instanceOf((*topology)[static_cast<std::size_t>(i)].triangle)) {
                 return std::nullopt;
             }
             const Meeting at = meet(origin, dir, tri);
@@ -227,7 +228,7 @@ struct Walker {
             if (refract) {
                 cross(stack, {instance, HomogeneousMedium{}, context.casters.index[caster]});
             }
-            vertices.push_back({hit->triangleIndex, at.u.v, at.v.v, refract});
+            vertices.push_back({hit->triangle(), at.u.v, at.v.v, refract});
             origin = at.position;
             dir = *bent;
             ray = {spawnOrigin(tri, at.u.v, at.v.v, at.geoNormal, glm::dot(dir.v, at.geoNormal) > 0.0F), dir.v, 0.0F,
@@ -322,7 +323,7 @@ std::optional<Solution> trial(Walker& walker, const LightPoint& light, Sampler& 
     } else {
         const CasterSet& casters = walker.context.casters;
         const auto index = invertCdf(casters.areaCdf.data(), static_cast<int>(casters.triangles.size()), sampler.next1D()).index;
-        const ShadingTriangle& tri = walker.triangle(casters.triangles[static_cast<std::size_t>(index)]);
+        const SurfaceTriangle tri = walker.triangle(casters.triangles[static_cast<std::size_t>(index)]);
         // sqrt(u) folds the unit square onto the triangle uniformly by area (PBR 4e SampleUniformTriangle's older map).
         const glm::vec2 u = sampler.next2D();
         const float root = std::sqrt(u.x);
@@ -344,7 +345,7 @@ bool sameSolution(const Walker& walker, const Solution& a, const std::vector<Ver
     return aVertices.size() == bVertices.size() &&
            std::equal(aVertices.begin(), aVertices.end(), bVertices.begin(),
                       [&](const Vertex& x, const Vertex& y) {
-                          return x.refract == y.refract && walker.triangle(x.triangle).instanceIndex == walker.triangle(y.triangle).instanceIndex;
+                          return x.refract == y.refract && walker.instanceOf(x.triangle) == walker.instanceOf(y.triangle);
                       }) &&
            angleBetween(a.d0, b.d0) <= a.radius + b.radius;
 }
@@ -388,7 +389,7 @@ ChainLight evaluate(Walker& walker, const std::vector<Vertex>& chain, const Endp
     ShadingVertex shading = shadingAt(chain.front());
     for (std::size_t i = 0; i < chain.size(); ++i) {
         const Vertex& vertex = chain[i];
-        const ShadingTriangle& tri = walker.triangle(vertex.triangle);
+        const SurfaceTriangle tri = walker.triangle(vertex.triangle);
         const glm::vec3 toVertex = shading.position - origin;
         const float distance = glm::length(toVertex);
         radiance *= segment(walker, origin, toVertex / distance, distance);
@@ -439,7 +440,7 @@ bool crosses(const AabbBounds& box, const glm::vec3& origin, const glm::vec3& in
 
 }  // namespace
 
-CasterSet buildCasterSet(const std::vector<ShadingTriangle>& triangles, const std::vector<MeshInstance>& instances) {
+CasterSet buildCasterSet(const SceneTriangles& triangles, const std::vector<MeshInstance>& instances) {
     CasterSet casters;
     casters.isCaster.resize(instances.size());
     casters.index.resize(instances.size());
@@ -459,15 +460,13 @@ CasterSet buildCasterSet(const std::vector<ShadingTriangle>& triangles, const st
     }
     // Summed in double so the running total does not swamp a small face's area in a large mesh.
     std::vector<double> running{0.0};
-    for (std::size_t t = 0; t < triangles.size(); ++t) {
-        const ShadingTriangle& tri = triangles[t];
-        if (casters.isCaster[static_cast<std::size_t>(tri.instanceIndex)] == 0) {
-            continue;
-        }
-        casters.triangles.push_back(static_cast<int>(t));
-        const glm::dvec3 cross = glm::cross(glm::dvec3(tri.v1.position - tri.v0.position), glm::dvec3(tri.v2.position - tri.v0.position));
-        running.push_back(running.back() + (0.5 * glm::length(cross)));
-    }
+    triangles.forEach([&](int instance) { return casters.isCaster[static_cast<std::size_t>(instance)] != 0; },
+                      [&](TriangleRef ref, const SurfaceTriangle& tri) {
+                          casters.triangles.push_back(ref);
+                          const glm::dvec3 cross =
+                              glm::cross(glm::dvec3(tri.v1.position - tri.v0.position), glm::dvec3(tri.v2.position - tri.v0.position));
+                          running.push_back(running.back() + (0.5 * glm::length(cross)));
+                      });
     // Casters of no area offer no point to seed on or reach: none, so no vertex walks.
     if (!(running.back() > 0.0)) {
         casters.triangles.clear();
@@ -497,7 +496,7 @@ bool throughCaster(const ManifoldContext& context, const ManifoldStart& start, c
     const glm::vec3 origin = startOrigin(start, dir);
     const glm::vec3 inverse = 1.0F / dir;
     const float reach = light.emitter >= 0 ? glm::length(light.point - origin) * (1.0F - kShadowDistanceEpsilon) : std::numeric_limits<float>::max();
-    // The boxes are exact bounds, so a segment clear of them all meets no caster and needs no ray.
+    // Each box bounds its caster, so a segment clear of them all meets no caster and needs no ray.
     if (std::none_of(context.casters.bounds.begin(), context.casters.bounds.end(),
                      [&](const AabbBounds& box) { return crosses(box, origin, inverse, reach); })) {
         return false;
@@ -505,7 +504,7 @@ bool throughCaster(const ManifoldContext& context, const ManifoldStart& start, c
     ++rays.shadow;
     const std::optional<Hit> hit = context.scene.accel.intersect(Ray{origin, dir, 0.0F, reach});
     return hit && hit->shape < 0 &&
-           context.casters.isCaster[static_cast<std::size_t>(context.scene.shadingTriangles[static_cast<std::size_t>(hit->triangleIndex)].instanceIndex)] != 0;
+           context.casters.isCaster[static_cast<std::size_t>(context.scene.triangles.instanceOf(hit->triangle()))] != 0;
 }
 
 std::optional<ManifoldLight> sampleManifoldLight(const ManifoldContext& context, const ManifoldStart& start, const std::vector<MediumEntry>& media,

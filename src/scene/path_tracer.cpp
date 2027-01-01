@@ -498,10 +498,9 @@ float obscuranceAlong(Ray ray, const PassThroughScene& scene, float maxDistance)
         // A disk or sphere is a light's own surface, as opaque as any emitter.
         float opacity = 1.0F;
         if (hit->shape < 0) {
-            const ShadingTriangle& triangle = scene.shadingTriangles[static_cast<std::size_t>(hit->triangleIndex)];
-            const auto instance = static_cast<std::size_t>(triangle.instanceIndex);
+            const auto instance = static_cast<std::size_t>(scene.triangles.instanceOf(hit->triangle()));
             if (scene.mayPassThrough[instance]) {
-                opacity = opacityAt(scene.instances[instance].material, interpolateShading(triangle, hit->u, hit->v).uv, {});
+                opacity = opacityAt(scene.instances[instance].material, interpolateShading(scene.triangles.at(hit->triangle()), hit->u, hit->v).uv, {});
             }
         }
         ao += transmittance * opacity * rho(hit->t);
@@ -598,7 +597,7 @@ struct ManifoldFiring {
 // A surface hit's geometry, before its material is resolved.
 struct SurfaceHit {
     const Hit& hit;
-    const ShadingTriangle& triangle;
+    const SurfaceTriangle& triangle;
     std::size_t instance;
     const Material& material;
     float width;  // the ray cone's, at the hit
@@ -826,7 +825,7 @@ private:
         Segment segment;
         const PassThroughScene& scene = pass_.scene;
         segment.hit = profiled(tag_, Zone::PathRays, [&] {
-            return bounce_ == 0 ? intersectFromCamera(scene.accel, scene.shadingTriangles, scene.instances, ray_) : scene.accel.intersect(ray_);
+            return bounce_ == 0 ? intersectFromCamera(scene.accel, scene.triangles, scene.instances, ray_) : scene.accel.intersect(ray_);
         });
         if (training_) {
             graph_.end = segment.hit ? std::optional(ray_.origin + (segment.hit->t * ray_.dir)) : std::nullopt;
@@ -909,7 +908,7 @@ private:
         addVolumeNee(at, segment.medium);
         ManifoldFiring firing;
         if (!pass_.casters.empty() && bounce_ < pass_.settings.maxBounces) {
-            firing = {ManifoldStart{at.position, nullptr, 0.0F, 0.0F, glm::vec3(0.0F), false, std::nullopt}, walkOdds()};
+            firing = {ManifoldStart{at.position, std::nullopt, 0.0F, 0.0F, glm::vec3(0.0F), false, std::nullopt}, walkOdds()};
         }
         addVolumeManifoldNee(at, firing);
         return continueFromVolume(at, firing, segment.t);
@@ -1107,7 +1106,7 @@ private:
         const PassThroughScene& scene = pass_.scene;
         // Only lights have shapes.
         const int hitInstance = hit.shape >= 0 ? scene.accel.shapes()[static_cast<std::size_t>(hit.shape)].instanceIndex
-                                               : scene.shadingTriangles[static_cast<std::size_t>(hit.triangleIndex)].instanceIndex;
+                                               : scene.triangles.instanceOf(hit.triangle());
         pathtracer::debug::setOwner(tag_, pathtracer::debug::kFirstInstanceOwner + static_cast<std::uint32_t>(hitInstance));
         const int lightIndex = pass_.instanceLightIndex[static_cast<std::size_t>(hitInstance)];
         if (lightIndex < 0) {
@@ -1115,7 +1114,7 @@ private:
         }
         const glm::vec3 point = ray_.origin + (hit.t * ray_.dir);
         const glm::vec3 lightNormal = hit.shape >= 0 ? shadingAt(scene.accel.shapes()[static_cast<std::size_t>(hit.shape)], point).normal
-                                                     : geometricNormalOf(scene.shadingTriangles[static_cast<std::size_t>(hit.triangleIndex)]);
+                                                     : geometricNormalOf(scene.triangles.at(hit.triangle()));
         // An emitter is a surface with no BSDF: its normal, and no albedo.
         if (featurePending_) {
             recordFeatures(SampledSpectrum(0.0F), lightNormal);
@@ -1123,14 +1122,14 @@ private:
         const SampledSpectrum emitted = pass_.lights.radianceToward(lightIndex, ray_.dir, lightNormal, lambda_);
         const EmitterSet& emitters = pass_.lights.emitters();
         const int emitter = hit.shape >= 0 ? emitters.ofLight[static_cast<std::size_t>(lightIndex)]
-                                           : emitters.ofTriangle[static_cast<std::size_t>(hit.triangleIndex)];
+                                           : emitters.at(hit.triangle());
         addEmission(emitted, {emitter, point, lightNormal, {hit.u, hit.v}});
         return true;
     }
 
     // A surface: absent, the ray passes on; present, it emits, then scatters unless the depth cap ends the path here.
     bool meetSurface(const Segment& segment, const Hit& hit) {
-        const ShadingTriangle& triangle = pass_.scene.shadingTriangles[static_cast<std::size_t>(hit.triangleIndex)];
+        const SurfaceTriangle triangle = pass_.scene.triangles.at(hit.triangle());
         const auto instance = static_cast<std::size_t>(triangle.instanceIndex);
         // Bounce 0 keeps the stratum's anisotropic differentials; later vertices read the cone, |width| across the ray at the hit.
         const float width = coneWidth_ + (coneSpread_ * hit.t);
@@ -1143,7 +1142,7 @@ private:
                                                 : coneHitFootprint(triangle, ray_, width),
                       .shading = interpolateShading(triangle, hit.u, hit.v)};
         // Filtered only at full MIS weight, as the sky: an emitter a NEE may also draw reads its glow and opacity at the point NEE does.
-        const int emitter = pass_.lights.emitters().ofTriangle[static_cast<std::size_t>(hit.triangleIndex)];
+        const int emitter = pass_.lights.emitters().at(hit.triangle());
         const bool weighed = emitter >= 0 && (!parentDelta() || (chainStart_ && !scratch_.chain.empty()));
         const pathtracer::gfx::TextureFootprint presence = weighed ? pathtracer::gfx::TextureFootprint{} : at.footprint;
         // OpenPBR's presence, mix(ambient, surface, alpha) (spec eq. 23): absent, the same ray continues, no bounce and no vertex.
@@ -1267,7 +1266,7 @@ private:
                 surface.bulk ? std::optional(MediumEntry{at.triangle.instanceIndex, surface.interior.value_or(HomogeneousMedium{}),
                                                          bulkIndexOf(surface.inputs)})
                              : std::nullopt;
-            firing = {ManifoldStart{at.shading.position, &at.triangle, at.hit.u, at.hit.v, at.geoNormal, surface.woAbove, crossing}, walkOdds()};
+            firing = {ManifoldStart{at.shading.position, at.triangle, at.hit.u, at.hit.v, at.geoNormal, surface.woAbove, crossing}, walkOdds()};
         }
         addSurfaceManifoldNee(surface, guide, draw, firing);
         // No continuation direction could be sampled: terminate, NEE having already taken this vertex's direct lighting.
@@ -1674,7 +1673,7 @@ private:
         } else if (pass_.casters.isCaster[surface.at.instance] != 0) {
             const bool refract = sample.type == LobeType::Transmission;
             chainPdf_ *= deltaOdds(surface.closure.facet, refract);
-            scratch_.chain.push_back({surface.at.hit.triangleIndex, surface.at.hit.u, surface.at.hit.v, refract});
+            scratch_.chain.push_back({surface.at.hit.triangle(), surface.at.hit.u, surface.at.hit.v, refract});
         } else {
             anchorChain(std::nullopt, draw.wi, 0.0F, 0.0F);
         }
@@ -1980,7 +1979,7 @@ void dispatchPass(const PassWork& work, int chunks, const RenderChunk& runChunk,
 }  // namespace
 
 void renderPathTraced(const Camera& camera, const EmbreeAccel& accel,
-                       const std::vector<ShadingTriangle>& shadingTriangles,
+                       const SceneTriangles& triangles,
                        const std::vector<MeshInstance>& instances,
                        const std::vector<int>& instanceLightIndex, const LightSet& lights, const VolumeSet& volumes, PathGuide& guide,
                        int width, int height, std::span<const std::uint32_t> texels, bool showSky, const PathTraceSettings& settings,
@@ -1996,8 +1995,8 @@ void renderPathTraced(const Camera& camera, const EmbreeAccel& accel,
     const std::vector<int> chunkBounds = pathTraceChunkBounds(static_cast<int>(texels.size()), threadPool.threadCount());
     const std::vector<std::uint8_t> mayPassThrough = passThroughInstances(instances);
     // The casters manifold NEE walks through: none, and no vertex walks, so a scene without them traces exactly as before.
-    const CasterSet casters = buildCasterSet(shadingTriangles, instances);
-    const PassThroughScene scene{accel, shadingTriangles, instances, mayPassThrough,
+    const CasterSet casters = buildCasterSet(triangles, instances);
+    const PassThroughScene scene{accel, triangles, instances, mayPassThrough,
                                  std::any_of(mayPassThrough.begin(), mayPassThrough.end(), [](std::uint8_t may) { return may != 0; }),
                                  volumes};
     const PassContext pass{scene, instanceLightIndex, lights, casters, settings, showSky, 1.0F / sampling.estimateSamples};

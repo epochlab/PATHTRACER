@@ -18,12 +18,23 @@
 
 namespace pathtracer::config {
 
+// One entry of the scene's instance tree: a copy of a glTF node, a group, or both, its transform applying to its children.
+struct InstanceConfig {
+    std::string name;  // unique where the entry places a node: what materialOverrides, textures and casters call the copy
+    std::optional<std::string> node;  // the glTF node whose subtree it places; nullopt on a group
+    glm::vec3 position{0.0F};
+    glm::vec3 rotation{0.0F};  // degrees; Rz*Ry*Rx as ModelConfig::rotation, so X applies first
+    glm::vec3 scale{1.0F};  // per axis, applied before rotation; negative mirrors, and loadSceneConfig rejects zero
+    std::vector<InstanceConfig> children;
+};
+
 // What geometry to load and where to place it: the root pose lights and requests turn even when no glTF is named.
 struct ModelConfig {
     std::optional<std::string> gltfPath;  // relative to ASSET_ROOT_DIR, as every asset path is; nullopt when the scene has no model
     glm::vec3 position;         // model root, composed on top of the glTF's own node transforms
     glm::vec3 rotation;  // degrees; the root rotation is Rz*Ry*Rx, so X applies first
     bool vertexColor = true;  // glTF COLOR_0 multiplies base_color; false reads every vertex as white. Optional, default true
+    std::optional<std::vector<InstanceConfig>> instances;  // the copies to draw in place of the glTF's own scene; nullopt draws that scene
 };
 
 // What lights the scene, IBL half.

@@ -62,12 +62,12 @@ pathtracer::gfx::TextureFootprint planeFootprint(const ShadingTriangle& triangle
 
 }  // namespace
 
-std::optional<Hit> intersectFromCamera(const EmbreeAccel& accel, const std::vector<ShadingTriangle>& triangles,
+std::optional<Hit> intersectFromCamera(const EmbreeAccel& accel, const SceneTriangles& triangles,
                                        const std::vector<MeshInstance>& instances, Ray ray) {
     std::optional<Hit> hit = accel.intersect(ray);
     const auto hidden = [&] {
         const int instance = hit->shape >= 0 ? accel.shapes()[static_cast<std::size_t>(hit->shape)].instanceIndex
-                                             : triangles[static_cast<std::size_t>(hit->triangleIndex)].instanceIndex;
+                                             : triangles.instanceOf(hit->triangle());
         return !instances[static_cast<std::size_t>(instance)].visible;
     };
     while (hit && hidden()) {

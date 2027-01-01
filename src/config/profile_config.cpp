@@ -331,9 +331,11 @@ std::optional<ProfileConfig> loadProfileConfig(const std::string& path) {
 
     try {
         const nlohmann::json& camera = j->at("camera");
-        const nlohmann::json& controls = j->at("controls");
         const nlohmann::json& render = j->at("render");
         const nlohmann::json& pathTracer = j->at("pathTracer");
+        if (!onlyKnownKeys(*j, {"camera", "render", "pathTracer", "denoiser"}, path, "loadProfileConfig", "top-level")) {
+            return std::nullopt;
+        }
         const std::optional<DenoiserConfig> denoiserConfig = parseDenoiser(j->at("denoiser"), path);
         if (!denoiserConfig.has_value()) {
             return std::nullopt;
@@ -347,21 +349,11 @@ std::optional<ProfileConfig> loadProfileConfig(const std::string& path) {
         if (!cameraConfig.has_value()) {
             return std::nullopt;
         }
-        const ControlsConfig controlsConfig{
-            toFloat(controls.at("flySpeedMetersPerSecond")),
-            toFloat(controls.at("orbitSensitivityDegPerPixel")),
-        };
         renderConfig->renderScale = toFloat(render.at("renderScale"));
         renderConfig->interactiveRenderScale = toFloat(render.at("interactiveRenderScale"));
         renderConfig->defaultAov = render.at("defaultAOV").get<int>();
         renderConfig->vsync = render.at("vsync").get<bool>();
         const PathTracerConfig pathTracerConfig = parsePathTracer(pathTracer);
-        const PerformanceMonitorConfig monitorConfig{toFloat(j->at("performanceMonitor").at("samplesPerSecond"))};
-        // At or below zero there is no exponential gap to wait; toFloat has already refused an overflow to infinity.
-        if (!(monitorConfig.samplesPerSecond > 0.0F)) {
-            std::cerr << "loadProfileConfig: " << path << " has a performanceMonitor.samplesPerSecond outside (0, inf)\n";
-            return std::nullopt;
-        }
 
         if (!validRender(*renderConfig, path) ||
             !validPathTracer(pathTracerConfig, path) || !validCounts(*renderConfig, pathTracerConfig, path)) {
@@ -370,7 +362,7 @@ std::optional<ProfileConfig> loadProfileConfig(const std::string& path) {
         if (!servedDefaultAov(renderConfig->defaultAov, *denoiserConfig, *cameraConfig, path)) {
             return std::nullopt;
         }
-        return ProfileConfig{*cameraConfig, controlsConfig, *renderConfig, pathTracerConfig, *denoiserConfig, monitorConfig};
+        return ProfileConfig{*cameraConfig, *renderConfig, pathTracerConfig, *denoiserConfig};
     } catch (const nlohmann::json::exception& e) {
         std::cerr << "loadProfileConfig: " << path << ": " << e.what() << '\n';
         return std::nullopt;

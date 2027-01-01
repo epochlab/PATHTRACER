@@ -75,7 +75,7 @@ std::vector<SpecSection> engineSpec(const EngineSpec& spec, const GpuInfo& gpu) 
 
     SpecSection scene{"SCENE", {}};
     scene.rows.emplace_back("file", displayPath(spec.scenePath));
-    scene.rows.emplace_back("geometry", format("%d instances (%d light)  %d triangles", spec.instanceCount, spec.lightCount, spec.triangleCount));
+    scene.rows.emplace_back("geometry", format("%d instances (%d light)  %lld triangles", spec.instanceCount, spec.lightCount, spec.triangleCount));
     scene.rows.emplace_back("hdri", spec.hdriPath);
     scene.rows.emplace_back("load", format("model %.1f ms  bvh %.1f ms  bvh %.1f MiB", spec.modelLoadMs, spec.bvhBuildMs,
                                            static_cast<double>(spec.bvhBytes) / kMiB));

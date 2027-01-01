@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
     try {
-        const int n = tools::torus::segments(std::filesystem::path(ASSET_ROOT_DIR) / "config/profile.json");
+        const int n = tools::torus::segments(std::filesystem::path(ASSET_ROOT_DIR) / "config/geometry.json");
         if (outPath.has_parent_path()) {
             std::filesystem::create_directories(outPath.parent_path());
         }

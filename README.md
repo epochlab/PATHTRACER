@@ -6,16 +6,16 @@
 
 ## Build
 
-C++20, built with CMake. Currently developed against macOS only. Needs Xcode, [Homebrew](https://brew.sh) and Conda.
+C++20, built with CMake. Currently developed against macOS only. Needs [Xcode](https://developer.apple.com/xcode/), [Homebrew](https://brew.sh) and [Conda](https://docs.conda.io/projects/conda/en/latest/user-guide/install/index.html).
 
 ```
 ./install.sh
 ```
 
-| Option | Effect |
+| Option | Result |
 | --- | --- |
-| `--minimal` | Skips the models that `utah.json`, `utah_lights.json` and `cloud.json` render |
-| `--test` | Runs the test suite after the build |
+| `--minimal` | Skip downloading the [Utah Teapot](https://graphics.cs.utah.edu/teapot/) and [WDAS Cloud](https://disneyanimation.com/resources/clouds/) assets |
+| `--test` | Run the test suite after the build |
 
 ## Run
 
@@ -31,13 +31,35 @@ C++20, built with CMake. Currently developed against macOS only. Needs Xcode, [H
 | `A` / `D` | Fly left / right |
 | `Q` / `E` | Fly down / up |
 | LMB drag | Orbit about the surface under the view centre |
-| `0` | Reset camera to the scene's pose |
+| `0` | Reset camera |
 | `L` | Cycle viewer LUT: sRGB -> Rec.709 -> Raw |
-| `R` / `G` / `B` | Isolate a channel; the active one again clears it |
-| `I` | Invert the display |
-| `H` | Toggle the HUD |
-| `Cmd` + `-` / `=` | Zoom the image out / in by powers of two; it opens fitted to the window and never zooms past fit |
+| `R` / `G` / `B` | Isolate channel |
+| `I` | Invert display |
+| `H` | Toggle HUD |
+| `Cmd` + `-` / `=` | Zoom the image out / in |
 | `Esc` | Quit |
+
+## Instances
+
+A scene's `instances` place copies of its model's glTF nodes. Each mesh is stored once, however many copies there are.
+
+```json
+"model": { "gltfPath": "geometry/primitives/primitives_v001.gltf", "position": [0, 0, 0], "rotation": [0, 0, 0] },
+"instances": [
+    { "name": "balls", "position": [-1, 0, 0], "children": [
+        { "name": "ball", "node": "sphere", "scale": [0.5, 0.5, 0.5], "material": { "base_color": [0.8, 0.2, 0.04] } }
+    ] }
+]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `node` | glTF node to copy, with everything under it; without one the entry only groups its `children` |
+| `name` | Unique name `materialOverrides`, `textures` and `casters` find the copy by |
+| `position`, `rotation`, `scale` | Transform applied to the entry and its `children`; degrees, and a negative scale mirrors |
+| `material` | Material file or inline material |
+
+[primitives.json](assets/scenes/primitives.json) copies the `sphere`, `cube`, `cylinder`, `cone`, `torus`, `disk` and `plane` that the build makes to the resolutions in `geometry.json`.
 
 ## Python
 
@@ -55,7 +77,6 @@ frame["depth"]
 
 | Area | Item | Detail | Complexity | ETA | Status |
 | --- | --- | --- | --- | --- | --- |
-| Geometry | Scene graph and instancing | Every copy of an object is stored in full. Stores each mesh once and places copies by transform in a hierarchy (Embree). | high | 5 h | ready |
 | Performance | Minification filtering | Distant textures sparkle and show moiré. Mipmaps picked by ray footprint, EWA filtered after shading by one stochastic texel (Pharr et al. 2024), LEAN normal maps, filtered checker. | high | 3 h | ready |
 | Performance | Majorant grid | Regular tracking steps through every voxel, 76% of time on the cloud. Delta and ratio tracking over a coarse grid of density bounds (Novák et al. 2014; Kutz et al. 2017) skip empty space, unbiased. | medium | 3 h | ready |
 | Volume | Rayleigh scattering | Haze scatters all colours equally. Rayleigh scattering makes blue scatter far more than red, for clear air and thin haze. | medium | 1 h | ready |
@@ -72,7 +93,7 @@ frame["depth"]
 | Light | Spectral sun and sky | Outdoor light comes only from image files. Computes the sun and sky spectrum from sun height, haze and ground albedo with a fitted atmosphere (Wilkie et al. 2021; Vévoda et al. 2022), sampled by brightness. | medium | 3 h | ready |
 | Material | Measured materials | Every material is a formula and skin is RGB subsurface. Adds lab-measured BRDFs (Dupuy and Jakob 2018), spectral, sampled from the measured table; water, kaolinite clay and marble from published measurements, with the shipped silver, copper and aluminium n,k as material files; and spectral skin layers set by melanin and blood (Donner and Jensen 2006), checked on measured spectra. | high | 6 h | ready |
 | Light | Polarised light | Light carries no polarisation, so the sky pattern bees and flies navigate by is missing. Carries Stokes vectors through Mueller matrices at each scattering, from the sky model's polarisation. Waits for spectral sun and sky. | high | 8 h | blocked |
-| Geometry | OpenUSD scenes | Reads OpenUSD, the industry scene format: meshes, transforms, instances, lights and OpenPBR materials. Waits for scene graph. | high | 6 h | blocked |
+| Geometry | OpenUSD scenes | Reads OpenUSD, the industry scene format: meshes, transforms, instances, lights and OpenPBR materials. | high | 6 h | ready |
 | Geometry | Subdivision surfaces | Coarse meshes render faceted. Smooths them at load with OpenSubdiv, following USD's subdivision settings. Waits for OpenUSD. | high | 2 h | blocked |
 | Geometry | Displacement and dicing | Displacement only bends normals, so silhouettes stay smooth. Dices surfaces into tiny displaced polygons. Waits for subdivision. | high | 6 h | blocked |
 | Geometry | Geometry motion vectors | Moving objects read as still in motion vectors. Tracks each hit to its position last frame. Waits for OpenUSD. | medium | 2 h | blocked |

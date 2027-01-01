@@ -22,7 +22,7 @@ struct CasterSet {
     std::vector<BulkIndex> index;        // per instance, read only at casters: the bulk index a chain refracts by
     std::vector<float> specularWeight;   // per instance: OpenPBR's modulation of that index
     std::vector<float> metalness;        // per instance: the share of the mirror no refraction accompanies
-    std::vector<int> triangles;          // shadingTriangles indices of every caster triangle
+    std::vector<TriangleRef> triangles;  // every caster triangle, a copy's among them
     std::vector<float> areaCdf;          // triangles.size() + 1 knots from 0 to 1
     std::vector<AabbBounds> bounds;      // each caster instance's box: a segment missing them all meets no caster
     bool dispersive = false;             // a caster disperses, so a chain bends at one wavelength lane
@@ -31,12 +31,12 @@ struct CasterSet {
 };
 
 // The instances SceneConfig::casters marked, already checked all-delta and smooth with untextured bend inputs by markCasters.
-[[nodiscard]] CasterSet buildCasterSet(const std::vector<ShadingTriangle>& triangles, const std::vector<MeshInstance>& instances);
+[[nodiscard]] CasterSet buildCasterSet(const SceneTriangles& triangles, const std::vector<MeshInstance>& instances);
 
 // Where the walk starts: its point, and on a surface the triangle, barycentrics and geometric normal its rays spawn off.
 struct ManifoldStart {
     glm::vec3 position;
-    const ShadingTriangle* triangle;  // nullptr in a volume
+    std::optional<SurfaceTriangle> triangle;  // nullopt in a volume; owned, as a chain reads its start bounces later
     float u;
     float v;
     glm::vec3 geoNormal;
@@ -57,7 +57,7 @@ struct ManifoldLight {
 struct ManifoldScratch {
     std::vector<MediumEntry> media;
     struct Vertex {
-        int triangle;
+        TriangleRef triangle;
         float u;
         float v;
         bool refract;

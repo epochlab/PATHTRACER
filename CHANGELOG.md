@@ -3,6 +3,24 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Scene graph and instancing
+
+- feat: a mesh that is placed more than once is stored once, with one BVH, and each copy is a transform Embree carries rays through
+  (Wald et al. 2014). A mesh placed once is still written out in world space, as pbrt does, sparing rays the step into a copy's space.
+- feat: a scene's `instances` place copies of its model's glTF nodes in a tree of `position`, `rotation` and `scale`. Copies take a
+  `material` of their own, and `materialOverrides`, `textures` and `casters` find them by `name`. glTF nodes that share a mesh share it too.
+- feat: rays leaving a copy clear the rounding of its transform and inverse by a derived bound, not a tuned offset (PBR 4e 6.8).
+- feat: glowing copies are lights to next event estimation, one leaf per face per copy. Copies that do not glow are not walked.
+- feat: `primitives_mesh` writes a sphere, cube, torus, disk, plane and any cylinders or cones to the sizes in `geometry.json`'s
+  `primitivesMesh`. `scenes/primitives.json` is built from copies of them, none touching another.
+- feat!: `profile.json` is split by what reads it. `tangentMesh` and `utahMesh` move to `config/geometry.json`, which only the build's mesh
+  generators read; `controls` and `performanceMonitor` move to `config/hud.json`, which only the viewer reads. A block left behind in
+  `profile.json` is refused, as is any other key it does not read at the top level.
+- perf: the Wireframe view finds its object boxes through a tree, so 1,000 copies cost it 5.6 ms a pass where testing each cost 33 ms.
+- note: 100 teapots load in 29 ms and 60 MB, from 2.8 s and 1.8 GB, and trace in 0.72 of the time. Scenes with nothing repeated trace 0 to
+  1.3% slower, near the difference between two builds of the same source.
+- note: Beauty is bit-identical to before on cornell, macbeth, utah, utah_lights and cloud.
+
 ## Resampled light sampling
 
 - feat: next event estimation draws `pathTracer.lightCandidates` lights per shadow ray, sky included, and keeps one by the light it would

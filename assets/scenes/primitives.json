@@ -1,0 +1,80 @@
+{
+    "model": {
+        "gltfPath": "geometry/primitives/primitives_v001.gltf",
+        "position": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0]
+    },
+    "instances": [
+        {"name": "floor", "node": "plane", "scale": [40.0, 1.0, 40.0], "material": {"base_color": [0.06, 0.06, 0.06], "specular_weight": 0.0}},
+        {
+            "name": "balls",
+            "children": [
+                {"name": "ball_white_left", "node": "sphere", "position": [-1.69, 0.181, -0.88], "scale": [0.36, 0.36, 0.36], "material": {"base_color": [0.8, 0.77, 0.75], "specular_weight": 0.0}},
+                {"name": "ball_yellow", "node": "sphere", "position": [-0.99, 0.141, -1.18], "scale": [0.28, 0.28, 0.28], "material": {"base_color": [0.72, 0.5, 0.05], "specular_weight": 0.0}},
+                {"name": "ball_white_right", "node": "sphere", "position": [-0.43, 0.181, -1.06], "scale": [0.36, 0.36, 0.36], "material": {"base_color": [0.8, 0.77, 0.75], "specular_weight": 0.0}},
+                {"name": "ball_orange", "node": "sphere", "position": [-0.92, 0.381, 0.56], "scale": [0.76, 0.76, 0.76], "material": {"base_color": [0.8, 0.2, 0.04], "specular_weight": 0.0}},
+                {"name": "ball_plum", "node": "sphere", "position": [-1.27, 0.251, 1.6], "scale": [0.5, 0.5, 0.5], "material": {"base_color": [0.09, 0.012, 0.035], "specular_weight": 0.0}},
+                {"name": "ball_teal", "node": "sphere", "position": [-0.34, 0.291, 1.49], "scale": [0.58, 0.58, 0.58], "material": {"base_color": [0.05, 0.13, 0.17], "specular_weight": 0.0}},
+                {"name": "ball_sky_back", "node": "sphere", "position": [1.08, 0.131, 1.06], "scale": [0.26, 0.26, 0.26], "material": {"base_color": [0.35, 0.62, 0.7], "specular_weight": 0.0}},
+                {"name": "ball_sky_front", "node": "sphere", "position": [0.91, 0.156, 1.83], "scale": [0.31, 0.31, 0.31], "material": {"base_color": [0.35, 0.62, 0.7], "specular_weight": 0.0}},
+                {"name": "ball_navy", "node": "sphere", "position": [1.39, 0.151, 1.65], "scale": [0.3, 0.3, 0.3], "material": {"base_color": [0.012, 0.006, 0.09], "specular_weight": 0.0}},
+                {
+                    "name": "ellipsoid_navy",
+                    "node": "sphere",
+                    "position": [0.43, 0.141, 1.23],
+                    "rotation": [0, 15, 0],
+                    "scale": [0.54, 0.28, 0.4],
+                    "material": {"base_color": [0.012, 0.006, 0.09], "specular_weight": 0.0}
+                }
+            ]
+        },
+        {
+            "name": "solids",
+            "children": [
+                {"name": "cone_green", "node": "cone", "position": [-0.01, 0.321, -0.16], "scale": [0.62, 0.64, 0.62], "material": {"base_color": [0.3, 0.55, 0.2], "specular_weight": 0.0}},
+                {"name": "cylinder_orange", "node": "cylinder", "position": [0.6, 0.281, -0.5], "scale": [0.5, 0.56, 0.5], "material": {"base_color": [0.8, 0.2, 0.04], "specular_weight": 0.0}},
+                {"name": "torus_teal", "node": "torus", "position": [0.82, 0.086, 0.2], "scale": [0.85, 0.85, 0.85], "material": {"base_color": [0.05, 0.13, 0.17], "specular_weight": 0.0}},
+                {
+                    "name": "cube_plum",
+                    "node": "cube",
+                    "position": [1.22, 0.201, -0.35],
+                    "rotation": [0, 35, 0],
+                    "scale": [0.4, 0.4, 0.4],
+                    "material": {"base_color": [0.09, 0.012, 0.035], "specular_weight": 0.0}
+                }
+            ]
+        },
+        {
+            "name": "small",
+            "children": [
+                {"name": "cone_sky", "node": "cone", "position": [1.72, 0.141, -0.05], "scale": [0.24, 0.28, 0.24], "material": {"base_color": [0.35, 0.62, 0.7], "specular_weight": 0.0}},
+                {"name": "cylinder_yellow", "node": "cylinder", "position": [-0.15, 0.061, 1.9], "scale": [0.3, 0.12, 0.3], "material": {"base_color": [0.72, 0.5, 0.05], "specular_weight": 0.0}},
+                {"name": "torus_orange", "node": "torus", "position": [0.42, 0.031, 1.95], "scale": [0.3, 0.3, 0.3], "material": {"base_color": [0.8, 0.2, 0.04], "specular_weight": 0.0}},
+                {
+                    "name": "cube_green",
+                    "node": "cube",
+                    "position": [1.15, 0.081, 1.95],
+                    "rotation": [0, -25, 0],
+                    "scale": [0.16, 0.16, 0.16],
+                    "material": {"base_color": [0.3, 0.55, 0.2], "specular_weight": 0.0}
+                },
+                {"name": "disk_white", "node": "disk", "position": [-0.42, 0.001, -0.35], "scale": [0.3, 1, 0.3], "material": {"base_color": [0.8, 0.77, 0.75], "specular_weight": 0.0}},
+                {"name": "disk_yellow", "node": "disk", "position": [-1.55, 0.001, 0.3], "scale": [0.28, 1, 0.28], "material": {"base_color": [0.72, 0.5, 0.05], "specular_weight": 0.0}}
+            ]
+        }
+    ],
+    "environment": {
+        "hdriPath": "textures/republique.exr",
+        "lightEnabled": false
+    },
+    "materialPath": "materials/clay.json",
+    "lights": [
+        {"type": "quad", "position": [-5.0, 6.0, 3.0], "rotation": [-45.8, -59.0, 0.0], "size": [2.0, 2.0], "color": [1.0, 1.0, 1.0], "nits": 24000.0}
+    ],
+    "camera": {
+        "position": [0.0, 4.115, 9.125],
+        "rotation": [-25.0, 0.0, 0.0],
+        "nearClip": 0.01,
+        "farClip": 100.0
+    }
+}

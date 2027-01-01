@@ -81,6 +81,17 @@ glm::mat4 placementTransform(const glm::vec3& position, const glm::vec3& rotatio
     return glm::translate(glm::mat4(1.0F), position) * glm::mat4(rotationXyz(rotationDegrees));
 }
 
+// NOLINTNEXTLINE(misc-no-recursion): the scene file's tree as one matrix per copy, so a ray crosses one level however deep the tree.
+void flattenInstances(const std::vector<pathtracer::config::InstanceConfig>& entries, const glm::mat4& parent, std::vector<NodeCopy>& copies) {
+    for (const pathtracer::config::InstanceConfig& entry : entries) {
+        const glm::mat4 transform = parent * placementTransform(entry.position, entry.rotation) * glm::scale(glm::mat4(1.0F), entry.scale);
+        if (entry.node) {
+            copies.push_back({*entry.node, entry.name, transform});
+        }
+        flattenInstances(entry.children, transform, copies);
+    }
+}
+
 // The frame a normal input's map or bump bends: each a tangent-space map, a bump, or both, rather than a texture replacing a constant.
 constexpr NormalInput Material::*normalInputNamed(std::string_view name) {
     return name == "geometry_normal"        ? &Material::geometryNormal
@@ -388,18 +399,22 @@ std::optional<std::vector<AreaLight>> buildLights(const std::vector<pathtracer::
             // Pivot on the bounding-box centre, so position places it and rotation and scale turn and size it in place.
             glm::vec3 lo(std::numeric_limits<float>::infinity());
             glm::vec3 hi(-std::numeric_limits<float>::infinity());
-            for (const Triangle& tri : model->worldTriangles) {
-                lo = glm::min(lo, glm::min(tri.v0, glm::min(tri.v1, tri.v2)));
-                hi = glm::max(hi, glm::max(tri.v0, glm::max(tri.v1, tri.v2)));
-            }
+            // A light's faces are its light-tree leaves, each in world space, so a mesh the file repeats is written out here.
+            std::vector<Triangle> faces;
+            faces.reserve(static_cast<std::size_t>(model->triangles.placedCount()));
+            model->triangles.forEach([](int) { return true; }, [&](TriangleRef, const ShadingTriangle& tri) {
+                faces.push_back({tri.v0.position, tri.v1.position, tri.v2.position});
+                lo = glm::min(lo, glm::min(tri.v0.position, glm::min(tri.v1.position, tri.v2.position)));
+                hi = glm::max(hi, glm::max(tri.v0.position, glm::max(tri.v1.position, tri.v2.position)));
+            });
             const glm::mat4 meshToWorld = lightToWorld * glm::scale(glm::mat4(1.0F), glm::vec3(mesh.scale)) *
                                           glm::translate(glm::mat4(1.0F), -0.5F * (lo + hi));
-            for (Triangle& tri : model->worldTriangles) {
+            for (Triangle& tri : faces) {
                 for (glm::vec3* vertex : {&tri.v0, &tri.v1, &tri.v2}) {
                     *vertex = glm::vec3(meshToWorld * glm::vec4(*vertex, 1.0F));
                 }
             }
-            MeshLight meshLight(std::move(model->worldTriangles), radiance, light.twoSided);
+            MeshLight meshLight(std::move(faces), radiance, light.twoSided);
             // A zero area has no point to sample and no surface to hit: an authoring error, not a dark light.
             if (!(meshLight.area > 0.0F)) {
                 std::cerr << "buildLights: mesh light " << mesh.gltfPath << " has no area\n";
@@ -424,8 +439,12 @@ float emittedLuminance(const pathtracer::config::LightConfig& light, const AreaL
 std::optional<SceneGeometry> buildSceneGeometry(const std::string& assetRoot, const pathtracer::config::ModelConfig& model,
                                                 const std::vector<pathtracer::config::LightConfig>& lights, std::string& error) {
     const glm::mat4 rootTransform = placementTransform(model.position, model.rotation);
+    std::optional<std::vector<NodeCopy>> copies;
+    if (model.instances) {
+        flattenInstances(*model.instances, glm::mat4(1.0F), copies.emplace());
+    }
     std::optional<LoadedModel> loaded =
-        model.gltfPath ? loadGltf(assetRoot + "/" + *model.gltfPath, rootTransform, model.vertexColor) : LoadedModel{};
+        model.gltfPath ? loadGltf(assetRoot + "/" + *model.gltfPath, rootTransform, model.vertexColor, copies) : LoadedModel{};
     if (!loaded) {
         error = "failed to load glTF " + assetRoot + "/" + *model.gltfPath;
         return std::nullopt;
@@ -444,9 +463,10 @@ std::optional<SceneGeometry> buildSceneGeometry(const std::string& assetRoot, co
     }
     // After appendLightGeometry, so the lights' own instances are bounded too, and before the shapes move into the accel.
     std::vector<AabbBounds> instanceBounds =
-        computeInstanceBounds(loaded->shadingTriangles, static_cast<int>(loaded->instances.size()), loaded->shapes);
+        computeInstanceBounds(loaded->triangles, static_cast<int>(loaded->instances.size()), loaded->shapes);
     const auto accelStart = std::chrono::steady_clock::now();
-    std::optional<EmbreeAccel> accel = EmbreeAccel::build(std::move(loaded->worldTriangles), std::move(loaded->shapes));
+    std::optional<EmbreeAccel> accel = EmbreeAccel::build(std::move(loaded->worldTriangles), std::move(loaded->shapes),
+                                                          loaded->triangles.meshes, loaded->triangles.copies);
     if (!accel) {
         error = "Embree scene build failed";
         return std::nullopt;
@@ -458,7 +478,7 @@ std::optional<SceneGeometry> buildSceneGeometry(const std::string& assetRoot, co
 
 void bindEmitters(SceneGeometry& geometry) {
     geometry.emitters =
-        buildEmitterSet(geometry.lights, geometry.model.shadingTriangles, geometry.model.instances, geometry.instanceLightIndex);
+        buildEmitterSet(geometry.lights, geometry.model.triangles, geometry.model.instances, geometry.instanceLightIndex);
 }
 
 PathTraceSettings baseSettingsOf(const pathtracer::config::ProfileConfig& profile) {

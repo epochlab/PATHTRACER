@@ -662,7 +662,7 @@ using tools::fixtures::sharedPool;
 
 struct Surfaces {
     std::vector<Triangle> world;
-    std::vector<ShadingTriangle> shading;
+    pathtracer::scene::SceneTriangles shading;
     std::vector<MeshInstance> instances;
 };
 
@@ -678,8 +678,8 @@ void addFloor(Surfaces& surfaces, float z, float extent, const pathtracer::scene
     const int instance = static_cast<int>(surfaces.instances.size());
     surfaces.world.push_back(Triangle{v0.position, v1.position, v2.position});
     surfaces.world.push_back(Triangle{v0.position, v2.position, v3.position});
-    surfaces.shading.push_back(ShadingTriangle{v0, v1, v2, instance});
-    surfaces.shading.push_back(ShadingTriangle{v0, v2, v3, instance});
+    surfaces.shading.world.push_back(ShadingTriangle{v0, v1, v2, instance});
+    surfaces.shading.world.push_back(ShadingTriangle{v0, v2, v3, instance});
     surfaces.instances.push_back(MeshInstance{material, glm::mat4(1.0F), ""});
 }
 

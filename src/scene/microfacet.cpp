@@ -609,6 +609,7 @@ DielectricSlab slabOf(const InterfaceInputs& interface) {
     slab.reflectSingle = SampledSpectrum(0.0F);
     slab.multiReflect = 0.0F;
     slab.multiTransmit = 0.0F;
+    slab.energy = {};
     slab.roughness = interface.roughness;
     slab.anisotropy = interface.anisotropy;
     slab.alpha = alphaForRoughness(interface.roughness, interface.anisotropy);

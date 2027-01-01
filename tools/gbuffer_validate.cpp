@@ -135,7 +135,7 @@ glm::dvec2 pixelPoint(const Camera& camera, int x, int y) {
 
 // One scene and its accel, rebuilt per check: construction is milliseconds, and a check building its own world orders no other.
 struct Fixture {
-    std::vector<ShadingTriangle> shadingTriangles;
+    SceneTriangles triangles;
     std::optional<EmbreeAccel> accel;
     std::vector<MeshInstance> instances;
     std::vector<AabbBounds> instanceBounds;
@@ -143,15 +143,15 @@ struct Fixture {
 
     [[nodiscard]] GBuffer render(const Camera& camera, const Camera& previous) {
         GBuffer gbuffer;
-        renderGBuffer(camera, previous, *accel, shadingTriangles, instances, instanceBounds, kWidth, kHeight, threadPool, gbuffer);
+        renderGBuffer(camera, previous, *accel, triangles, instances, instanceBounds, kWidth, kHeight, threadPool, gbuffer);
         return gbuffer;
     }
 };
 
 std::unique_ptr<Fixture> makeFixture(std::vector<ShadingTriangle> triangles, int instanceCount) {
     auto fixture = std::make_unique<Fixture>();
-    fixture->shadingTriangles = std::move(triangles);
-    fixture->accel = EmbreeAccel::build(worldTrianglesOf(fixture->shadingTriangles));
+    fixture->triangles.world = std::move(triangles);
+    fixture->accel = EmbreeAccel::build(worldTrianglesOf(fixture->triangles.world));
     const std::array<Rgb, kMaterialCount> colours{
         {{0.8F, 0.2F, 0.2F}, {0.2F, 0.8F, 0.2F}, {0.2F, 0.2F, 0.8F}, {0.8F, 0.8F, 0.2F}}};
     for (int i = 0; i < instanceCount; ++i) {
@@ -159,7 +159,7 @@ std::unique_ptr<Fixture> makeFixture(std::vector<ShadingTriangle> triangles, int
         fixture->instances.push_back(
             MeshInstance{makeMaterial(colours[slot], 0.2F + (0.25F * static_cast<float>(slot))), glm::mat4(1.0F), ""});
     }
-    fixture->instanceBounds = computeInstanceBounds(fixture->shadingTriangles, instanceCount);
+    fixture->instanceBounds = computeInstanceBounds(fixture->triangles, instanceCount);
     return fixture;
 }
 
@@ -238,7 +238,7 @@ bool isBackground(const GBuffer& g, int x, int y) {
 // The hit's lanes against the oracle's own sampling calls, compared bitwise: both resolve the same ray through the same functions.
 bool matchesOracle(const GBuffer& g, int x, int y, const Ray& ray, const glm::mat2x3& dirPerPixel, const Hit& hit,
                    const Fixture& fixture) {
-    const ShadingTriangle& triangle = fixture.shadingTriangles[static_cast<std::size_t>(hit.triangleIndex)];
+    const ShadingTriangle& triangle = fixture.triangles.world[static_cast<std::size_t>(hit.triangleIndex)];
     const auto instance = static_cast<std::size_t>(triangle.instanceIndex);
     const Material& material = fixture.instances[instance].material;
     const ShadingVertex shading = interpolateShading(triangle, hit.u, hit.v);
@@ -291,7 +291,7 @@ PoseCounts checkPose(Fixture& fixture, const Camera& camera) {
             ++counts.hits;
             const std::optional<glm::mat2x3> dirPerPixel = dirPerPixelAt(camera, basis, ndc);
             counts.fieldMismatches += dirPerPixel && matchesOracle(g, x, y, *ray, *dirPerPixel, *hit, fixture) ? 0 : 1;
-            const ShadingTriangle& triangle = fixture.shadingTriangles[static_cast<std::size_t>(hit->triangleIndex)];
+            const ShadingTriangle& triangle = fixture.triangles.world[static_cast<std::size_t>(hit->triangleIndex)];
             const double ratio = reprojectionRatio(camera, basis, triangle, *ray, texelAt(g.worldPos, x, y), ndc);
             counts.worstReprojection = std::max(counts.worstReprojection, ratio);
             counts.reprojectionFailures += ratio <= 1.0 ? 0 : 1;
@@ -448,7 +448,7 @@ LineCounts checkWireframeDistances(const Camera& camera, tools::check::Context& 
     const GBuffer g = fixture->render(camera, camera);
     const Camera::ViewBasis basis = camera.viewBasis(aspectOf(camera));
     const std::vector<double> shifts = periodicShiftsPx(camera);
-    std::vector<std::array<std::vector<ProjectedSample>, 3>> edges(fixture->shadingTriangles.size());
+    std::vector<std::array<std::vector<ProjectedSample>, 3>> edges(fixture->triangles.world.size());
     LineCounts counts;
     for (int y = 0; y < kHeight; ++y) {
         for (int x = 0; x < kWidth; ++x) {
@@ -459,7 +459,7 @@ LineCounts checkWireframeDistances(const Camera& camera, tools::check::Context& 
                 continue;
             }
             const auto index = static_cast<std::size_t>(hit->triangleIndex);
-            const ShadingTriangle& tri = fixture->shadingTriangles[index];
+            const ShadingTriangle& tri = fixture->triangles.world[index];
             if (edges[index][0].empty()) {
                 edges[index] = {projectSegment(camera, basis, tri.v0.position, tri.v1.position),
                                 projectSegment(camera, basis, tri.v1.position, tri.v2.position),
@@ -618,6 +618,40 @@ PT_CHECK(box_edges_match_the_exact_edge_distance, Fast, Exact) {
     expectLines(ctx, "box around a lat-long",
                 checkBoxDistances(omnidirectionalCamera(), {glm::vec3(-3.0F, -4.0F, -12.0F), glm::vec3(4.0F, 2.0F, -5.0F)}, {}));
     expectLines(ctx, "box cut by an oblique plane", checkBoxDistances(straightOnCamera(), outside, obliqueOccluder()));
+}
+
+// Boxes drawn together are each drawn alone and laid over one another in order, so the tree that culls them drops and reorders none.
+PT_CHECK(many_boxes_draw_as_each_alone, Fast, Exact) {
+    constexpr int kBoxes = 150;
+    std::mt19937 rng(static_cast<std::mt19937::result_type>(ctx.seed()));
+    std::uniform_real_distribution<float> place(-10.0F, 10.0F);
+    std::uniform_real_distribution<float> logSize(-3.0F, 3.0F);
+    std::unique_ptr<Fixture> fixture = makeFixture({}, kBoxes);
+    const std::vector<AabbBounds> none = fixture->instanceBounds;
+    std::vector<AabbBounds> boxes;
+    for (int i = 0; i < kBoxes; ++i) {
+        const glm::vec3 centre(place(rng), place(rng), place(rng));
+        const glm::vec3 half(std::exp2(logSize(rng)), std::exp2(logSize(rng)), std::exp2(logSize(rng)));
+        boxes.push_back({centre - half, centre + half});
+    }
+    const std::array<std::pair<const char*, Camera>, 3> cameras{
+        {{"angled", angledCamera()}, {"fisheye", fisheyeCamera(220.0F)}, {"lat-long", omnidirectionalCamera()}}};
+    ctx.plan(static_cast<int>(cameras.size()));
+    for (const auto& [name, camera] : cameras) {
+        std::vector<float> expected(static_cast<std::size_t>(kWidth) * kHeight * 3, 0.0F);
+        for (std::size_t i = 0; i < boxes.size(); ++i) {
+            fixture->instanceBounds = none;
+            fixture->instanceBounds[i] = boxes[i];
+            const std::vector<float> alone = fixture->render(camera, camera).wireframe.texels;
+            for (std::size_t texel = 0; texel < alone.size(); texel += 3) {
+                if (alone[texel] != 0.0F || alone[texel + 1] != 0.0F || alone[texel + 2] != 0.0F) {
+                    std::copy_n(alone.begin() + static_cast<std::ptrdiff_t>(texel), 3, expected.begin() + static_cast<std::ptrdiff_t>(texel));
+                }
+            }
+        }
+        fixture->instanceBounds = boxes;
+        PT_EXPECT(ctx, fixture->render(camera, camera).wireframe.texels == expected, std::string(name) + ": boxes together differ from each alone");
+    }
 }
 
 // A flat quad (2 triangles) in the XY plane, centered at `center`.

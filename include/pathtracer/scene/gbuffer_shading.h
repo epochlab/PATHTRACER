@@ -19,7 +19,7 @@ struct LineProximity {
 [[nodiscard]] LineProximity nearLineSegmentPx(glm::vec2 p, glm::vec2 a, glm::vec2 b, float thicknessPx);
 
 // The first hit the camera sees along ray: a light's surface with visible false is looked straight past.
-[[nodiscard]] std::optional<Hit> intersectFromCamera(const EmbreeAccel& accel, const std::vector<ShadingTriangle>& triangles,
+[[nodiscard]] std::optional<Hit> intersectFromCamera(const EmbreeAccel& accel, const SceneTriangles& triangles,
                                                      const std::vector<MeshInstance>& instances, Ray ray);
 
 // A primary hit's st footprint (Igehy 1999): dirFootprint's direction offsets moved onto the hit plane, then into uv.

@@ -192,6 +192,7 @@ set_source_files_properties(src/scene/rgb_spectrum_data.cpp PROPERTIES OBJECT_DE
 
 # The renderer proper: every source that includes no GL, GLFW or imgui header, which is what lets tools/ and the C ABI link it.
 add_library(pathtracer_core STATIC
+    src/config/hud_config.cpp
     src/config/profile_config.cpp
     src/config/scene_config.cpp
     src/config/spectral_data.cpp
@@ -314,7 +315,7 @@ set(PATHTRACER_MACBETH_TEXTURE ${CMAKE_SOURCE_DIR}/assets/textures/macbeth.exr)
 add_custom_command(OUTPUT ${PATHTRACER_MACBETH_TEXTURE} COMMAND colorchecker_texture --out ${PATHTRACER_MACBETH_TEXTURE}
                    DEPENDS colorchecker_texture ${CMAKE_SOURCE_DIR}/assets/spectra/colorchecker_babelcolor_average.csv VERBATIM)
 
-# Generator for the torus io_validate measures generated tangents against, sized by profile.json's tangentMesh; gitignored likewise.
+# Generator for the torus io_validate measures generated tangents against, sized by geometry.json's tangentMesh; gitignored likewise.
 add_executable(tangent_mesh tools/tangent_mesh.cpp)
 target_include_directories(tangent_mesh PRIVATE tools ${JSON_DIR})
 target_compile_definitions(tangent_mesh PRIVATE ASSET_ROOT_DIR="${CMAKE_SOURCE_DIR}/assets")
@@ -323,7 +324,18 @@ target_link_libraries(tangent_mesh PRIVATE glm::glm)
 set(PATHTRACER_TANGENT_MESH ${CMAKE_SOURCE_DIR}/assets/geometry/tangent/tangent_v001)
 add_custom_command(OUTPUT ${PATHTRACER_TANGENT_MESH}.gltf ${PATHTRACER_TANGENT_MESH}.bin
                    COMMAND tangent_mesh --out ${PATHTRACER_TANGENT_MESH}.gltf
-                   DEPENDS tangent_mesh ${CMAKE_SOURCE_DIR}/assets/config/profile.json VERBATIM)
+                   DEPENDS tangent_mesh ${CMAKE_SOURCE_DIR}/assets/config/geometry.json VERBATIM)
+
+# Generator for the basic shapes primitives.json copies, cut as geometry.json's primitivesMesh says; gitignored likewise.
+add_executable(primitives_mesh tools/primitives_mesh.cpp)
+target_include_directories(primitives_mesh PRIVATE tools ${JSON_DIR})
+target_compile_definitions(primitives_mesh PRIVATE ASSET_ROOT_DIR="${CMAKE_SOURCE_DIR}/assets")
+pathtracer_target_defaults(primitives_mesh)
+target_link_libraries(primitives_mesh PRIVATE glm::glm)
+set(PATHTRACER_PRIMITIVES_MESH ${CMAKE_SOURCE_DIR}/assets/geometry/primitives/primitives_v001)
+add_custom_command(OUTPUT ${PATHTRACER_PRIMITIVES_MESH}.gltf ${PATHTRACER_PRIMITIVES_MESH}.bin
+                   COMMAND primitives_mesh --out ${PATHTRACER_PRIMITIVES_MESH}.gltf
+                   DEPENDS primitives_mesh ${CMAKE_SOURCE_DIR}/assets/config/geometry.json VERBATIM)
 
 option(PATHTRACER_FETCH_ASSETS "Download the geometry the utah and cloud scenes render" ON)
 if(PATHTRACER_FETCH_ASSETS)
@@ -338,7 +350,7 @@ if(PATHTRACER_FETCH_ASSETS)
                        COMMAND ${Python3_EXECUTABLE} ${PATHTRACER_FETCH_ASSET} utah_generator --out ${PATHTRACER_UTAH_GENERATOR}
                        DEPENDS ${PATHTRACER_FETCH_ASSET} COMMENT "Fetching the Utah Teapot generator" VERBATIM)
 
-    # The generator's 2026 teapot as glTF, sized by profile.json's utahMesh. JavaScriptCore is macOS's own WebAssembly runtime.
+    # The generator's 2026 teapot as glTF, sized by geometry.json's utahMesh. JavaScriptCore is macOS's own WebAssembly runtime.
     add_executable(utah_mesh tools/utah_mesh.cpp)
     target_include_directories(utah_mesh PRIVATE tools ${JSON_DIR})
     target_compile_definitions(utah_mesh PRIVATE ASSET_ROOT_DIR="${CMAKE_SOURCE_DIR}/assets")
@@ -347,10 +359,10 @@ if(PATHTRACER_FETCH_ASSETS)
     set(PATHTRACER_UTAH_MESH ${CMAKE_SOURCE_DIR}/assets/geometry/utah/utah_2026)
     add_custom_command(OUTPUT ${PATHTRACER_UTAH_MESH}.gltf ${PATHTRACER_UTAH_MESH}.bin
                        COMMAND utah_mesh --generator ${PATHTRACER_UTAH_GENERATOR} --out ${PATHTRACER_UTAH_MESH}.gltf
-                       DEPENDS utah_mesh ${PATHTRACER_UTAH_GENERATOR} ${CMAKE_SOURCE_DIR}/assets/config/profile.json VERBATIM)
+                       DEPENDS utah_mesh ${PATHTRACER_UTAH_GENERATOR} ${CMAKE_SOURCE_DIR}/assets/config/geometry.json VERBATIM)
     set(PATHTRACER_FETCHED_GEOMETRY ${PATHTRACER_CLOUD} ${PATHTRACER_UTAH_MESH}.gltf)
 endif()
-add_custom_target(generated_assets ALL DEPENDS ${PATHTRACER_MACBETH_TEXTURE} ${PATHTRACER_TANGENT_MESH}.gltf
+add_custom_target(generated_assets ALL DEPENDS ${PATHTRACER_MACBETH_TEXTURE} ${PATHTRACER_TANGENT_MESH}.gltf ${PATHTRACER_PRIMITIVES_MESH}.gltf
                                                ${PATHTRACER_FETCHED_GEOMETRY})
 
 # Offline generator for albedo_table.inc. Built without -march=native or IPO: its output is committed source and must reproduce exactly.
@@ -391,6 +403,9 @@ endforeach()
 # integrator_validate and io_validate resolve real assets/ files against named instances -- the materialOverrides path.
 pathtracer_add_check(integrator_validate LINK pathtracer_core ASSETS)
 pathtracer_add_check(io_validate LINK pathtracer_core ASSETS)
+# Traces copies against their triangles, and measures the shapes and the scene primitives_mesh's settings make.
+pathtracer_add_check(instance_validate LINK pathtracer_core ASSETS)
+add_dependencies(instance_validate generated_assets)
 add_dependencies(io_validate generated_assets)
 
 # Volumes, plus the shipped cloud against the placement its scene authors.
@@ -500,6 +515,11 @@ add_test(NAME image.convergence
 set_tests_properties(image.convergence PROPERTIES LABELS "image;slow;statistical" TIMEOUT 900
                      PROCESSORS ${PATHTRACER_TEST_THREADS})
 
+# The generated shapes end to end through the scene that copies them.
+add_test(NAME image.scene_primitives
+         COMMAND render_beauty --scene scenes/primitives.json --width 48 --height 27 --passes 4 --out scene_primitives.png)
+set_tests_properties(image.scene_primitives PROPERTIES LABELS "image;fast;exact" TIMEOUT 300)
+
 # The fetched geometry end to end through each scene that ships it.
 if(PATHTRACER_FETCH_ASSETS)
     foreach(scene utah utah_lights cloud)
@@ -550,6 +570,7 @@ pathtracer_discover_checks(integrator_validate)
 pathtracer_discover_checks(bsdf_validate)
 pathtracer_discover_checks(driver_validate)
 pathtracer_discover_checks(io_validate)
+pathtracer_discover_checks(instance_validate)
 pathtracer_discover_checks(display_validate)
 pathtracer_discover_checks(display_gl_validate)
 pathtracer_discover_checks(colour_validate)

@@ -22,6 +22,7 @@
 
 #include <glm/glm.hpp>
 
+#include "pathtracer/config/hud_config.h"
 #include "pathtracer/config/profile_config.h"
 #include "pathtracer/config/scene_config.h"
 #include "pathtracer/debug/aov.h"
@@ -198,7 +199,7 @@ struct DisplayedAovSource {
 
 // The immutable scene initializeApp builds once: geometry, lights, environment, BVH and resolved materials, as HeadlessRenderer holds.
 struct AppScene {
-    pathtracer::scene::LoadedModel model;  // model.shadingTriangles indexes accel's triangles 1:1
+    pathtracer::scene::LoadedModel model;  // model.triangles resolves accel's hits
     // Parallel to model.instances: -1 for ordinary geometry, else the index into lights this instance's surface emits as.
     std::vector<int> instanceLightIndex;
     std::vector<pathtracer::scene::AreaLight> lights;
@@ -210,7 +211,7 @@ struct AppScene {
     pathtracer::scene::PathTraceSettings baseSettings;
     // World-space AABB per instance, parallel to model.instances. Static geometry, so computed once and read for the Wireframe AOV.
     std::vector<pathtracer::scene::AabbBounds> instanceBounds;
-    int totalTriangles;   // before the BVH build takes worldTriangles
+    long long totalTriangles;  // as rendered: a repeated mesh counts once per copy
     double loadMs;        // glTF, texture and volume load, for the spec block
     double accelBuildMs;  // Embree build, for the spec block
 };
@@ -328,7 +329,7 @@ struct AppResources {
     pathtracer::debug::FrameProfile frameProfile{};
     bool monitorSampling = true;  // Start/Stop, back to Start whenever the window opens
     bool restartRequested = false;  // the monitor's Reset, consumed by the next requestPathTraceIfTriggerChanged
-    double monitorSamplesPerSecond = 0.0;  // profile.json performanceMonitor.samplesPerSecond
+    double monitorSamplesPerSecond = 0.0;  // hud.json performanceMonitor.samplesPerSecond
 };
 
 // sensor.json's film-back presets, the profile's default located by name, and the .c_str() list ImGui::Combo indexes.
@@ -363,11 +364,12 @@ std::optional<FilmBackCatalogue> loadFilmBackCatalogue(const pathtracer::config:
 // The controller's exposureGain() turns the live aperture, shutter and ISO into the display-stage multiplier on cd/m^2.
 pathtracer::scene::DebugCameraController makeDebugCamera(const pathtracer::config::SceneCameraConfig& sceneCamera,
                                                          const pathtracer::config::ProfileConfig& profileConfig,
+                                                         const pathtracer::config::ControlsConfig& controls,
                                                          const pathtracer::scene::Camera::FilmBack& filmBack) {
     const pathtracer::config::CameraConfig& camera = profileConfig.camera;
     return {sceneCamera.position, sceneCamera.rotation, filmBack, camera.focalLengthMm, sceneCamera.nearClip,
             sceneCamera.farClip, camera.aperture, camera.shutterSeconds, camera.iso, camera.lens, camera.pixelLattice,
-            camera.acceptanceAngleDegrees, profileConfig.controls.flySpeedMetersPerSecond, profileConfig.controls.orbitSensitivityDegPerPixel};
+            camera.acceptanceAngleDegrees, controls.flySpeedMetersPerSecond, controls.orbitSensitivityDegPerPixel};
 }
 
 std::optional<AppScene> loadAppScene(const pathtracer::config::SceneConfig& sceneConfig,
@@ -410,7 +412,7 @@ std::optional<AppScene> loadAppScene(const pathtracer::config::SceneConfig& scen
         std::cerr << "main: environment.lux needs a map with light above its horizon, aborting startup\n";
         return std::nullopt;
     }
-    const auto totalTriangles = static_cast<int>(geometry->model.shadingTriangles.size());
+    const auto totalTriangles = geometry->model.triangles.placedCount();
     return AppScene{std::move(geometry->model), std::move(geometry->instanceLightIndex),
                     std::move(geometry->lights), std::move(geometry->emitters), std::move(environmentMap),
                     std::move(geometry->accel), std::move(*volumes),
@@ -476,6 +478,7 @@ std::vector<pathtracer::debug::SpecSection> startupSpec(const AppScene& scene, c
 // All one-time startup work: camera, model, OCIO and environment loading, and the Embree build.
 std::optional<AppResources> initializeApp(const pathtracer::config::SceneConfig& sceneConfig,
                                            const pathtracer::config::ProfileConfig& profileConfig,
+                                           const pathtracer::config::HudConfig& hudConfig,
                                            const pathtracer::platform::Window& window,
                                            const std::string& scenePath, double refreshHz) {
     const pathtracer::debug::GpuInfo gpuInfo = pathtracer::debug::queryGpuInfo();
@@ -484,7 +487,8 @@ std::optional<AppResources> initializeApp(const pathtracer::config::SceneConfig&
         return std::nullopt;
     }
     pathtracer::scene::DebugCameraController debugCamera =
-        makeDebugCamera(sceneConfig.camera, profileConfig, filmBacks->presets[static_cast<std::size_t>(filmBacks->defaultIndex)].filmBack);
+        makeDebugCamera(sceneConfig.camera, profileConfig, hudConfig.controls,
+                        filmBacks->presets[static_cast<std::size_t>(filmBacks->defaultIndex)].filmBack);
     const pathtracer::scene::Camera initialCamera = debugCamera.snapshot();
     if (std::string error; !initialCamera.validate(error)) {
         std::cerr << "main: the scene and profile's camera: " << error << ", aborting startup\n";
@@ -532,7 +536,7 @@ std::optional<AppResources> initializeApp(const pathtracer::config::SceneConfig&
         .renderMode = profileConfig.render.renderMode,
         .sceneName = std::filesystem::path(scenePath).filename().string(),
         .refreshHz = refreshHz,
-        .monitorSamplesPerSecond = profileConfig.performanceMonitor.samplesPerSecond,
+        .monitorSamplesPerSecond = hudConfig.performanceMonitor.samplesPerSecond,
     };
 }
 
@@ -651,7 +655,7 @@ void resolveOrbitPick(pathtracer::platform::Window& window, AppResources& app,
     const pathtracer::scene::Ray ray{camera.position(), camera.forward(), camera.nearClip(),
                                   camera.farClip()};
     const std::optional<pathtracer::scene::Hit> hit =
-        pathtracer::scene::intersectFromCamera(app.scene.accel, app.scene.model.shadingTriangles, app.scene.model.instances, ray);
+        pathtracer::scene::intersectFromCamera(app.scene.accel, app.scene.model.triangles, app.scene.model.instances, ray);
     const glm::vec3 pivot =
         hit ? ray.origin + (hit->t * ray.dir) : camera.position() + (3.0F * camera.forward());
 
@@ -904,7 +908,7 @@ void requestPathTraceIfTriggerChanged(AppResources& app, const pathtracer::scene
     }
     {
         const pathtracer::debug::ScopedCpuTimer gbufferTimer(app.stages.gbufferMs);
-        pathtracer::scene::renderGBuffer(camera, previousCamera, app.scene.accel, app.scene.model.shadingTriangles,
+        pathtracer::scene::renderGBuffer(camera, previousCamera, app.scene.accel, app.scene.model.triangles,
                                          app.scene.model.instances, app.scene.instanceBounds, traceWidth, traceHeight,
                                          *app.gbufferThreadPool, *app.gbuffer);
     }
@@ -1559,7 +1563,7 @@ void configureBench(AppResources& app, const Options& options, int argc, char** 
 
 // Owns the Window, so returning destroys it while GLFW is still initialized; main terminates GLFW only after this returns.
 int runApp(const Options& options, const pathtracer::config::SceneConfig& sceneConfig,
-           const pathtracer::config::ProfileConfig& profileConfig, int argc, char** argv) {
+           const pathtracer::config::ProfileConfig& profileConfig, const pathtracer::config::HudConfig& hudConfig, int argc, char** argv) {
     // Window construction creates the GL 4.1 core context and makes it current; a fatal failure inside exits the process.
     pathtracer::platform::Window window(profileConfig.render.displayWidth, profileConfig.render.displayHeight, "PATHTRACER");
 
@@ -1576,14 +1580,14 @@ int runApp(const Options& options, const pathtracer::config::SceneConfig& sceneC
     glfwSwapInterval(0);
     pathtracer::platform::DisplayLink displayLink(window);
 
-    std::optional<AppResources> app = initializeApp(sceneConfig, profileConfig, window, options.scenePath,
+    std::optional<AppResources> app = initializeApp(sceneConfig, profileConfig, hudConfig, window, options.scenePath,
                                                     1.0 / displayLink.refreshPeriodSeconds());
     if (!app) {
         return EXIT_FAILURE;
     }
     // Constructed here, not in the initializer list: this local is where the scene objects reach their final address.
     app->pathTraceDriver = std::make_unique<pathtracer::scene::PathTraceDriver>(
-        app->scene.accel, app->scene.model.shadingTriangles, app->scene.model.instances, app->scene.instanceLightIndex,
+        app->scene.accel, app->scene.model.triangles, app->scene.model.instances, app->scene.instanceLightIndex,
         app->scene.environmentMap, app->scene.lights, app->scene.emitters, app->scene.volumes);
 
     // Built hidden while the viewer's context is current; the View menu below is what shows it.
@@ -1622,6 +1626,7 @@ int main(int argc, char** argv) {
     const std::optional<pathtracer::config::SceneConfig> sceneConfig = pathtracer::config::loadSceneConfig(options->scenePath, ASSET_ROOT_DIR);
     std::optional<pathtracer::config::ProfileConfig> profileConfig =
         pathtracer::config::loadProfileConfig(ASSET_ROOT_DIR "/config/profile.json");
+    const std::optional<pathtracer::config::HudConfig> hudConfig = pathtracer::config::loadHudConfig(ASSET_ROOT_DIR "/config/hud.json");
     if (profileConfig && options->size) {
         profileConfig->render.width = options->size->first;
         profileConfig->render.height = options->size->second;
@@ -1629,13 +1634,13 @@ int main(int argc, char** argv) {
     if (profileConfig && options->samplesPerPixel) {
         profileConfig->pathTracer.samplesPerPixel = *options->samplesPerPixel;
     }
-    if (!sceneConfig || !profileConfig) {
-        std::cerr << "main: scene/profile config load failed, aborting startup\n";
+    if (!sceneConfig || !profileConfig || !hudConfig) {
+        std::cerr << "main: scene/profile/HUD config load failed, aborting startup\n";
         glfwTerminate();
         return EXIT_FAILURE;
     }
     const int exitCode = validStartup(*options, *profileConfig)
-                             ? runApp(*options, *sceneConfig, *profileConfig, argc, argv)
+                             ? runApp(*options, *sceneConfig, *profileConfig, *hudConfig, argc, argv)
                              : EXIT_FAILURE;
     glfwTerminate();
     return exitCode;
