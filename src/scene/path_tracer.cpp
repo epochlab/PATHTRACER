@@ -525,10 +525,25 @@ struct PassContext {
     float invSamples;  // 1/N: a ray cone carries one sample's footprint on over the N of a pixel's estimate
 };
 
+// A light drawn at a vertex, weighed before any shadow ray is traced toward it.
+struct LightCandidate {
+    LightSample light;
+    float weight;         // lane mean of its unshadowed contribution, MIS weight included: RIS's target over its density, > 0
+    ContinuationMix mix;  // the continuation its MIS weight was taken against
+    bool farSide = false;  // the light is across the surface, so only transmission carries it
+};
+
+// The candidate resampling kept: scale times its own estimate is the pick's.
+struct ResampledLight {
+    const LightCandidate& candidate;
+    float scale;
+};
+
 // One worker's buffers, reused by every path of its chunk so that none allocates once warm.
 struct ChunkScratch {
     std::vector<MediumEntry> mediumStack;  // the interiors the path is inside, innermost last
     PathGraph graph;
+    std::vector<LightCandidate> candidates;  // the current vertex's
     ManifoldScratch manifold;
     std::optional<ChunkGuide> guide;
     pathtracer::debug::RayCounts rays;
@@ -655,7 +670,7 @@ class PathTrace {
 public:
     PathTrace(const PassContext& pass, const PrimarySample& primary, SampleStreams& streams, ChunkScratch& chunk, ProfileTag* tag)
         : pass_(pass), primary_(primary), streams_(streams), lambda_(streams.lambda), mediumStack_(chunk.mediumStack), graph_(chunk.graph),
-          scratch_(chunk.manifold), guide_(chunk.guide ? &*chunk.guide : nullptr), rays_(chunk.rays), tag_(kProfiling ? tag : nullptr),
+          candidates_(chunk.candidates), scratch_(chunk.manifold), guide_(chunk.guide ? &*chunk.guide : nullptr), rays_(chunk.rays), tag_(kProfiling ? tag : nullptr),
           manifold_{pass.scene, pass.casters, pass.lights, streams.lambda, tag_}, training_(guide_ != nullptr && guide_->training),
           ray_(primary.ray), coneSpread_(std::sqrt(glm::length(glm::cross(primary.dirFootprint[0], primary.dirFootprint[1])))),
           featurePending_(pass.settings.denoiseFeatures) {}
@@ -918,25 +933,69 @@ private:
         return {1.0F - at.guideOdds, 0.0F, at.guideOdds > 0.0F ? at.guideOdds * guide_->volume.PDF(toPgl(w)) : 0.0F};
     }
 
+    // RIS over lightCandidates draws (Talbot et al. 2005 eq. 1): weigh appends each that can light the vertex, and one is kept by weight.
+    template <typename Weigh>
+    std::optional<ResampledLight> resampleLight(const LightReceiver& receiver, Weigh weigh) {
+        const int choices = pass_.lights.choices();
+        if (choices == 0) {
+            return std::nullopt;
+        }
+        // Drawn before any outcome is known: a dimension only some outcomes consumed would shift every later one on the path.
+        const int count = pass_.settings.lightCandidates;
+        const float uPick = choices > 1 ? streams_.path.next1D() : 0.0F;
+        const float uKeep = count > 1 ? streams_.path.next1D() : 0.0F;
+        candidates_.clear();
+        for (int i = 0; i < count; ++i) {
+            // Strata of one pick, balance-weighted (Veach 1997): a candidate divides by their densities' mean, which is the pick's own.
+            const float u = std::min((static_cast<float>(i) + uPick) / static_cast<float>(count), kBelowOne);
+            const glm::vec2 uPoint = streams_.path.next2D();
+            if (const std::optional<LightSample> light =
+                    profiled(tag_, Zone::LightSampling, [&] { return pass_.lights.sample(receiver, u, uPoint, lambda_); })) {
+                weigh(*light);
+            }
+        }
+        if (candidates_.empty()) {
+            return std::nullopt;
+        }
+        float total = 0.0F;
+        for (const LightCandidate& candidate : candidates_) {
+            total += candidate.weight;
+        }
+        std::size_t kept = 0;
+        for (float u = uKeep * total; kept + 1 < candidates_.size() && u >= candidates_[kept].weight; ++kept) {
+            u -= candidates_[kept].weight;
+        }
+        return ResampledLight{candidates_[kept], total / (static_cast<float>(count) * candidates_[kept].weight)};
+    }
+
     // NEE from the scattering point, against the phase-sampled continuation by the power heuristic on directional pdfs.
     void addVolumeNee(const VolumeVertex& at, const HomogeneousMedium* medium) {
-        const std::optional<LightSample> lightSample =
-            profiled(tag_, Zone::LightSampling, [&] { return pass_.lights.sample({at.position}, streams_.path, lambda_); });
-        if (!lightSample) {
+        const auto phaseToward = [&at](const LightSample& light) { return henyeyGreenstein(glm::dot(at.dir, light.direction), at.g); };
+        const std::optional<ResampledLight> drawn = resampleLight({at.position}, [&](const LightSample& light) {
+            const float phase = phaseToward(light);
+            const ContinuationMix mix = volumeMix(at, light.direction);
+            const float weight = channelMean(throughput_ * light.estimate) * phase * powerHeuristic(light.pdf, mix.density(phase)) / light.pdf;
+            if (weight > 0.0F) {
+                candidates_.push_back({light, weight, mix});
+            }
+        });
+        if (!drawn) {
             return;
         }
-        const float phase = henyeyGreenstein(glm::dot(at.dir, lightSample->direction), at.g);
-        const Ray shadowRay{at.position, lightSample->direction, 0.0F, lightSample->distance * (1.0F - kShadowDistanceEpsilon)};
+        const LightSample& light = drawn->candidate.light;
+        const SampledSpectrum radiance = profiled(tag_, Zone::LightSampling, [&] { return pass_.lights.radianceOf(light, lambda_); });
+        const float phase = phaseToward(light);
+        const Ray shadowRay{at.position, light.direction, 0.0F, light.distance * (1.0F - kShadowDistanceEpsilon)};
         ++rays_.shadow;
         const SampledSpectrum visibility =
             transmittanceAlong(shadowRay, pass_.scene, lambda_, heroLane_, mediumHere(medium), rays_.shadow, tag_);
         if (bounce_ == 0) {
-            recordShadow(throughput_ * lightSample->radiance * (phase / lightSample->pdf), visibility);
+            recordShadow(throughput_ * radiance * (phase / light.pdf) * drawn->scale, visibility);
         }
         if (!isBlack(visibility)) {
-            graph_.lights.push_back({LightTechnique::VolumeNee, at.vertex, visibility * throughput_ * lightSample->radiance, lightSample->pdf, phase,
-                                     false, 0, 0, bounce_ == 0 ? Route::DirectVolume : Route::Bucket, pathBucket_, false,
-                                     volumeMix(at, lightSample->direction)});
+            graph_.lights.push_back({LightTechnique::VolumeNee, at.vertex, visibility * throughput_ * radiance * drawn->scale, light.pdf,
+                                     phase, false, 0, 0, bounce_ == 0 ? Route::DirectVolume : Route::Bucket, pathBucket_, false,
+                                     drawn->candidate.mix});
         }
     }
 
@@ -1350,7 +1409,7 @@ private:
         const glm::vec3 wiLocal = fromPgl(guide_->surface.Sample(toPgl(streams_.guide.next2D()))) * surface.frame;
         draw.mix = surfaceMix(guide, surface.frame * wiLocal);
         draw.guidedBegin = graph_.orders.size();
-        guidedOrders(surface.closure, wiLocal, draw.revisit, streams_.walk, graph_.orders);
+        closedFormOrders(surface.closure, wiLocal, draw.revisit, streams_.walk, graph_.orders);
         draw.guidedEnd = graph_.orders.size();
         const std::span<const WalkOrder> orders{graph_.orders.data() + draw.guidedBegin, draw.guidedEnd - draw.guidedBegin};
         const BsdfEval estimate = weighGuidedOrders(orders, draw.mix, 0.0F);
@@ -1438,41 +1497,62 @@ private:
         }
     }
 
-    // NEE: sample a light, evaluate the BSDF toward it, append it unweighted if unoccluded. Fired whatever lobe the draw took.
-    void addSurfaceNee(const Segment& segment, const SurfaceVertex& surface, const SurfaceGuide& guide, const SurfaceDraw& draw) {
-        const std::optional<LightSample> lightSample =
-            profiled(tag_, Zone::LightSampling, [&] { return pass_.lights.sample(receiverOf(surface), streams_.path, lambda_); });
-        if (!lightSample.has_value()) {
-            return;
-        }
-        const float geoCos = glm::dot(lightSample->direction, surface.at.geoNormal);
-        // A light across the surface reaches wo only through a refracting interface: only then is the far side worth a shadow ray.
-        const bool farSide = (geoCos > 0.0F) != surface.woAbove;
+    // Appends the light as a candidate by the BSDF's closed-form lobes toward it, its interfaces' costly walks left to the one kept.
+    void weighSurfaceLight(const SurfaceVertex& surface, const SurfaceGuide& guide, const SurfaceDraw& draw, const Sampler& legs,
+                           const LightSample& light) {
+        // A light across the surface reaches wo only through a refracting interface: only then is the far side worth evaluating.
+        const bool farSide = (glm::dot(light.direction, surface.at.geoNormal) > 0.0F) != surface.woAbove;
         if (farSide && !transmits(surface.closure)) {
             return;
         }
-        const glm::vec3 wiLocalLight = lightSample->direction * surface.frame;
+        const std::size_t ordersBegin = graph_.orders.size();
+        // Every candidate replays one walk between facets, as the kept one's evaluation does; the stream goes on past it.
+        streams_.walk = legs;
+        profiled(tag_, Zone::BsdfEvaluation, [&] {
+            closedFormOrders(surface.closure, light.direction * surface.frame, draw.revisit, streams_.walk, graph_.orders);
+        });
+        const ContinuationMix mix = surfaceMix(guide, light.direction);
+        const std::span<const WalkOrder> orders{graph_.orders.data() + ordersBegin, graph_.orders.size() - ordersBegin};
+        const float weight = channelMean(expectedOrders(orders, farSide, light.pdf, mix) * throughput_ * light.estimate) / light.pdf;
+        graph_.orders.resize(ordersBegin);
+        if (weight > 0.0F) {
+            candidates_.push_back({light, weight, mix, farSide});
+        }
+    }
+
+    // NEE: resample a light by its unshadowed light here, append it unweighted if unoccluded. Fired whatever lobe the draw took.
+    void addSurfaceNee(const Segment& segment, const SurfaceVertex& surface, const SurfaceGuide& guide, const SurfaceDraw& draw) {
+        const Sampler legs = streams_.walk;
+        const std::optional<ResampledLight> drawn =
+            resampleLight(receiverOf(surface), [&](const LightSample& light) { weighSurfaceLight(surface, guide, draw, legs, light); });
+        if (!drawn) {
+            return;
+        }
+        const LightSample& light = drawn->candidate.light;
+        const bool farSide = drawn->candidate.farSide;
         // One evaluation for the value and per-lobe split, each lobe cosine-weighted about its own normal, its orders kept for MIS.
-        const std::size_t nodes = graph_.lights.size();
         const std::size_t ordersBegin = graph_.orders.size();
         const BsdfEval value = profiled(tag_, Zone::BsdfEvaluation, [&] {
-            return evaluateForLight(surface.closure, wiLocalLight, draw.revisit, streams_.walk, graph_.orders);
+            return evaluateForLight(surface.closure, light.direction * surface.frame, draw.revisit, legs, streams_.walk, graph_.orders);
         });
         const SampledSpectrum bsdfValue = farSide ? value.transmission : value.diffuse + value.specular;
+        const std::size_t nodes = graph_.lights.size();
         if (maxChannel(bsdfValue) > 0.0F) {
-            const Ray shadowRay = shadowRayTo(surface.at, *lightSample, geoCos > 0.0F);
+            const SampledSpectrum radiance = profiled(tag_, Zone::LightSampling, [&] { return pass_.lights.radianceOf(light, lambda_); });
+            const Ray shadowRay = shadowRayTo(surface.at, light, farSide != surface.woAbove);
             ++rays_.shadow;
-            const SampledSpectrum visibility = transmittanceAlong(shadowRay, pass_.scene, lambda_, heroLane_,
-                                                                  shadowMedium(segment, surface, farSide), rays_.shadow, tag_);
+            const SampledSpectrum visibility =
+                transmittanceAlong(shadowRay, pass_.scene, lambda_, heroLane_, shadowMedium(segment, surface, farSide), rays_.shadow, tag_);
             if (bounce_ == 0) {
-                recordShadow(bsdfValue * throughput_ * lightSample->radiance / lightSample->pdf, visibility);
+                recordShadow(bsdfValue * throughput_ * radiance / light.pdf * drawn->scale, visibility);
             }
             if (!isBlack(visibility)) {
                 // Deeper bounces keep the sticky bucket; only the primary walk's boundary takes direct light past bounce 0.
                 const Route route = bounce_ > 0 ? Route::Bucket : farSide ? Route::DirectRefraction : Route::DirectLobes;
-                graph_.lights.push_back({LightTechnique::SurfaceNee, draw.vertex, visibility * throughput_ * lightSample->radiance / lightSample->pdf,
-                                         lightSample->pdf, 0.0F, farSide, ordersBegin, graph_.orders.size(), route, pathBucket_, primaryWalk_ >= 0,
-                                         surfaceMix(guide, lightSample->direction)});
+                graph_.lights.push_back({LightTechnique::SurfaceNee, draw.vertex,
+                                         visibility * throughput_ * radiance / light.pdf * drawn->scale, light.pdf, 0.0F, farSide,
+                                         ordersBegin, graph_.orders.size(), route, pathBucket_, primaryWalk_ >= 0,
+                                         drawn->candidate.mix});
             }
         }
         // Orders no node took: dropped, so the buffer holds only what the evaluation reads.
@@ -1636,6 +1716,7 @@ private:
     const SampledWavelengths& lambda_;
     std::vector<MediumEntry>& mediumStack_;
     PathGraph& graph_;
+    std::vector<LightCandidate>& candidates_;
     ManifoldScratch& scratch_;
     ChunkGuide* guide_;
     pathtracer::debug::RayCounts& rays_;

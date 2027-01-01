@@ -3,6 +3,17 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Resampled light sampling
+
+- feat: next event estimation draws `pathTracer.lightCandidates` lights per shadow ray, sky included, and keeps one by the light it would
+  add unshadowed, MIS weight included (Talbot et al. 2005; Bitterli et al. 2020). Unbiased for any count, at surfaces and in volumes.
+- feat!: `profile.json` requires `lightCandidates`, at least 1. It ships at 4, the best of 1, 2, 4, 8 and 16 by noise x pass time over the
+  shipped scenes. Benchmark records carry it as `light_candidates`.
+- perf: candidates are weighed by the closed-form lobes and the cosine proxy for deeper orders (Heitz et al. 2016); only the kept one pays
+  for the microsurface walk and the sky's filtered texel.
+- note: at equal noise against one light per ray, utah_lights takes 0.30 of the time and utah 0.71, but cornell takes 1.31, cloud 1.20 and
+  macbeth 1.07, where the choice of light causes little of the noise. The geometric mean is 0.81.
+
 ## Pixel Cost is removed
 
 - feat!: the **Pixel Cost** AOV is removed, with its lane, clock reads, display and the restart that selecting it caused. Sample Count

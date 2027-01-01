@@ -1,10 +1,14 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 
 #include <glm/glm.hpp>
 
 namespace pathtracer::scene {
+
+// The largest float below 1: a rescaled draw stays in [0, 1).
+inline constexpr float kBelowOne = 1.0F - (0.5F * std::numeric_limits<float>::epsilon());
 
 // Owen-scrambled shuffled Sobol (Burley 2020), pixels taking blocks in scrambled Morton order (Ahmed & Wonka 2020): blue-noise error.
 class Sampler {

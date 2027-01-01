@@ -102,6 +102,13 @@ struct ConductorSlab {
     SampledSpectrum filmKappa;
 };
 
+// An interface's single-scattering and 2+ order energies, each by what its exit side carries: its walk technique's mass by order.
+struct WalkEnergy {
+    float single;
+    float multi;
+    [[nodiscard]] float total() const { return single + multi; }
+};
+
 // A GGX dielectric interface at one wo (OpenPBR's specular slab): reflection, refraction, and the Smith walk's 2+ orders.
 struct DielectricSlab {
     glm::vec2 alpha;       // (alpha_t, alpha_b) along the frame's tangent and bitangent
@@ -119,6 +126,7 @@ struct DielectricSlab {
     SampledSpectrum transmitSingle;  // T_ss(mu_o), a selection mass: 1 - F(mu_o) when smooth; undeviated, plus transmitted 2+ orders
     float multiReflect;      // the walk's 2+ order energy at mu_o leaving on wo's side, untinted (Heitz et al. 2016)
     float multiTransmit;     // the same leaving across the interface, before eta^2 and the transmission weights
+    WalkEnergy energy;       // the four above under their tints and weights
     float roughness;         // the escape tables' coordinates: specular roughness and anisotropy, for their per-node errors
     float anisotropy;
     float etaSq;             // (etaI/etaT)^2, the radiance compression refraction carries
@@ -322,15 +330,18 @@ struct WalkOrder {
     BsdfEval closed;  // the closed-form techniques' exits alone and their density: what a guided draw estimates
     SampledSpectrum weight;
     float diffusePdf = 0.0F;  // the part of closed.pdf from techniques a draw names diffuse, on wo's side
+    SampledSpectrum multi{0.0F};  // the interface walks' 2+ orders by energy over their MIS proxy's cosine lobe: a stand-in, no estimate
 };
-// evaluateBsdfSplit's value, appending each facet vertex's unweighted exits to orders: MIS weighs them after construction.
+// evaluateBsdfSplit's value, each facet vertex's unweighted exits appended to orders for MIS; facet returns on legs, interfaces on walk.
 [[nodiscard]] BsdfEval evaluateForLight(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit,
-                                        Sampler& walk, std::vector<WalkOrder>& orders);
+                                        Sampler legs, Sampler& walk, std::vector<WalkOrder>& orders);
 // Veach 1997 ch. 9 at every facet vertex: each order's exits by powerHeuristic(lightPdf, mix.density(its densities)); pdf zero.
 [[nodiscard]] BsdfEval weighOrders(std::span<const WalkOrder> orders, float lightPdf, const ContinuationMix& mix = {});
-// evaluateForLight's orders for a guided draw, which reads their closed exits and densities alone: no interface walk's 2+ orders.
-void guidedOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler& walk,
-                  std::vector<WalkOrder>& orders);
+// evaluateForLight's orders with no interface walked: its exits lack their 2+ orders, which multi stands in for.
+void closedFormOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler& legs,
+                      std::vector<WalkOrder>& orders);
+// weighOrders' value on one side from closedFormOrders, multi included: positive wherever evaluateForLight's is, as RIS's target must be.
+[[nodiscard]] SampledSpectrum expectedOrders(std::span<const WalkOrder> orders, bool farSide, float lightPdf, const ContinuationMix& mix);
 // A one-sample MIS guided draw per facet vertex: closed exits over mix.density(their density), by powerHeuristic against lightPdf.
 [[nodiscard]] BsdfEval weighGuidedOrders(std::span<const WalkOrder> orders, const ContinuationMix& mix, float lightPdf);
 // Herholz et al. 2025 eq. 24: the odds BSDF sampling names a reflected guided direction diffuse, its techniques' densities there.

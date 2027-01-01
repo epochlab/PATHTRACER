@@ -10,6 +10,7 @@
 #include <numeric>
 #include <utility>
 
+#include "pathtracer/scene/sampler.h"
 #include "shading_math.h"
 
 namespace pathtracer::scene {
@@ -246,9 +247,6 @@ float importance(const LightTree::Node& node, const LightReceiver& receiver) {
     const float cosReceived = reduced(angleOf(receiver.transmits ? std::abs(cosNormal) : cosNormal), subtended).cos;
     return cosReceived > 0.0F ? falloff * cosEmitted * cosReceived : 0.0F;
 }
-
-// The largest float below 1: a rescaled draw stays in [0, 1).
-constexpr float kBelowOne = 1.0F - (0.5F * std::numeric_limits<float>::epsilon());
 
 // Takes the first child or the second by u, rescaling u to its position within the one taken (Algorithm 2).
 bool takesSecond(float first, float second, float& u) {

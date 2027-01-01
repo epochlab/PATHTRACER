@@ -814,20 +814,31 @@ PT_CHECK(glowing_surface_lights_a_medium, Slow, Statistical) {
     addFloor(surfaces, 10.0F, 4.0F, glowing);
     // Beside the floor, looking down past its edge: the glow reaches the view by scattering alone.
     const Camera camera = downCamera(glm::vec3(5.0F, 0.0F, 15.5F));
-    const auto meanOf = [&](bool drawn, std::uint64_t seed) {
+    const auto meanOf = [&](bool drawn, std::uint64_t seed, int lightCandidates = 1) {
         pathtracer::scene::PathGuide guide;
+        pathtracer::scene::PathTraceSettings settings = settingsOf(8, 64);
+        settings.lightCandidates = lightCandidates;
         const PathTraceResult result =
-            render(surfaces, set, camera, settingsOf(8, 64), true, ctx, static_cast<std::uint32_t>(seed), guide, drawn);
+            render(surfaces, set, camera, settings, true, ctx, static_cast<std::uint32_t>(seed), guide, drawn);
         const std::array<tools::stats::Welford, 3> means = pixelMeans(result.beauty);
         return pathtracer::scene::luminance(Rgb(glm::vec3(means[0].mean(), means[1].mean(), means[2].mean())));
     };
     tools::stats::Welford drawn;
+    tools::stats::Welford resampled;
     tools::stats::Welford found;
     for (std::uint64_t r = 0; r < tools::stats::kReplicates; ++r) {
         drawn.add(meanOf(true, ctx.subSeed("drawn") + r));
+        resampled.add(meanOf(true, ctx.subSeed("resampled") + r, 4));
         found.add(meanOf(false, ctx.subSeed("found") + r));
     }
-    ctx.plan(2);
+    ctx.plan(4);
+    const tools::stats::Band resampledBand = tools::stats::differenceBand(resampled, drawn, ctx.alpha());
+    char resampledDetail[192];
+    std::snprintf(resampledDetail, sizeof(resampledDetail), "glow in a medium: one of 4 lights %.5f (SE %.1e), one of 1 %.5f (SE %.1e), band +/-%.1e",
+                  resampled.mean(), resampled.standardError(), drawn.mean(), drawn.standardError(), resampledBand.halfWidth());
+    std::cout << "  " << resampledDetail << '\n';
+    PT_EXPECT(ctx, resampledBand.contains(resampled.mean() - drawn.mean()), resampledDetail);
+    PT_EXPECT(ctx, resampled.mean() != drawn.mean(), "four candidates drew what one does, so nothing was resampled");
     const tools::stats::Band band = tools::stats::differenceBand(drawn, found, ctx.alpha());
     char detail[192];
     std::snprintf(detail, sizeof(detail), "glow in a medium: drawn %.5f (SE %.1e), by bounces alone %.5f (SE %.1e), band +/-%.1e", drawn.mean(),

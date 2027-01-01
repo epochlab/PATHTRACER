@@ -81,6 +81,8 @@ struct PathTraceSettings {
     int replicates = 1;
     // OIDN's albedo and normal lanes; false leaves the chain unopened, so the lanes read 0 and the paths pay nothing for them.
     bool denoiseFeatures = false;
+    // Lights drawn per shadow ray, one kept by its unshadowed light (Talbot et al. 2005); 1 is plain next event estimation.
+    int lightCandidates = 1;
     // The learned light's weight: RIS's target share, one-sample MIS's draw odds (0.5, Herholz et al. 2025); 0 neither guides nor trains.
     float guideProbability = 0.0F;
     AdaptiveSampling adaptive;
