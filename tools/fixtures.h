@@ -14,6 +14,8 @@
 #include "pathtracer/gfx/hdr_image.h"
 #include "pathtracer/scene/bsdf.h"
 #include "pathtracer/scene/environment_map.h"
+#include "pathtracer/scene/gltf_loader.h"
+#include "pathtracer/scene/light.h"
 #include "pathtracer/scene/material.h"
 #include "pathtracer/scene/sampler.h"
 #include "pathtracer/scene/thread_pool.h"
@@ -209,6 +211,22 @@ inline pathtracer::scene::EnvironmentMap makeUniformEnvironment() {
     return makeEnvironment(kWidth, kHeight,
                            std::vector<float>(static_cast<std::size_t>(kWidth) * kHeight * pathtracer::gfx::kRgbChannels, 1.0F));
 }
+
+// A scene's emitters and the lights drawn from them, which refer to it and to the scene: it stays where it is built.
+struct SceneLights {
+    // drawn false leaves every light and glowing surface to the bounces that find it: the reference NEE and its weights are held to.
+    SceneLights(const pathtracer::scene::EnvironmentMap* environment, const std::vector<pathtracer::scene::AreaLight>& lights,
+                const std::vector<pathtracer::scene::ShadingTriangle>& triangles, const std::vector<pathtracer::scene::MeshInstance>& instances,
+                const std::vector<int>& instanceLightIndex, bool drawn = true)
+        : emitters(drawn ? pathtracer::scene::buildEmitterSet(lights, triangles, instances, instanceLightIndex)
+                         : pathtracer::scene::EmitterSet{{}, std::vector<int>(lights.size(), -1), std::vector<int>(triangles.size(), -1), {}}),
+          set(environment, /*envRotationDegrees=*/glm::vec3(0.0F), /*envExposure=*/1.0F, {lights, triangles, instances, emitters}) {}
+    SceneLights(const SceneLights&) = delete;
+    SceneLights& operator=(const SceneLights&) = delete;
+
+    pathtracer::scene::EmitterSet emitters;
+    pathtracer::scene::LightSet set;
+};
 
 // A dielectric over a white diffuse base at specular_roughness, every other input at its OpenPBR default.
 inline pathtracer::scene::Material makeMaterial(float specularRoughness) {

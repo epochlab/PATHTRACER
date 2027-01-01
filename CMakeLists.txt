@@ -220,6 +220,7 @@ add_library(pathtracer_core STATIC
     src/scene/gltf_loader.cpp
     src/scene/lens.cpp
     src/scene/light.cpp
+    src/scene/light_tree.cpp
     src/scene/manifold.cpp
     src/scene/material_binding.cpp
     src/scene/measured.cpp
@@ -324,7 +325,7 @@ add_custom_command(OUTPUT ${PATHTRACER_TANGENT_MESH}.gltf ${PATHTRACER_TANGENT_M
                    COMMAND tangent_mesh --out ${PATHTRACER_TANGENT_MESH}.gltf
                    DEPENDS tangent_mesh ${CMAKE_SOURCE_DIR}/assets/config/profile.json VERBATIM)
 
-option(PATHTRACER_FETCH_ASSETS "Download the geometry utah.json and cloud.json render" ON)
+option(PATHTRACER_FETCH_ASSETS "Download the geometry the utah and cloud scenes render" ON)
 if(PATHTRACER_FETCH_ASSETS)
     # Third-party geometry, gitignored: fetched on the first build, each file held to the SHA-256 pinned in the script.
     set(PATHTRACER_FETCH_ASSET ${CMAKE_SOURCE_DIR}/tools/fetch_asset.py)
@@ -383,8 +384,8 @@ function(pathtracer_add_check target)
 endfunction()
 
 # Every validator links pathtracer_core and pathtracer_check; what each asserts is documented at the top of its own tools/*.cpp.
-foreach(validator embree_validate bsdf_validate sampler_validate nee_validate gbuffer_validate driver_validate display_validate
-                  filter_validate camera_validate)
+foreach(validator embree_validate bsdf_validate sampler_validate nee_validate light_tree_validate gbuffer_validate driver_validate
+                  display_validate filter_validate camera_validate)
     pathtracer_add_check(${validator} LINK pathtracer_core)
 endforeach()
 # integrator_validate and io_validate resolve real assets/ files against named instances -- the materialOverrides path.
@@ -501,7 +502,7 @@ set_tests_properties(image.convergence PROPERTIES LABELS "image;slow;statistical
 
 # The fetched geometry end to end through each scene that ships it.
 if(PATHTRACER_FETCH_ASSETS)
-    foreach(scene utah cloud)
+    foreach(scene utah utah_lights cloud)
         add_test(NAME image.scene_${scene}
                  COMMAND render_beauty --scene scenes/${scene}.json --width 48 --height 27 --passes 4 --out scene_${scene}.png)
         set_tests_properties(image.scene_${scene} PROPERTIES LABELS "image;fast;exact" TIMEOUT 300)
@@ -544,6 +545,7 @@ pathtracer_discover_checks(sampler_validate)
 pathtracer_discover_checks(embree_validate)
 pathtracer_discover_checks(gbuffer_validate)
 pathtracer_discover_checks(nee_validate)
+pathtracer_discover_checks(light_tree_validate)
 pathtracer_discover_checks(integrator_validate)
 pathtracer_discover_checks(bsdf_validate)
 pathtracer_discover_checks(driver_validate)

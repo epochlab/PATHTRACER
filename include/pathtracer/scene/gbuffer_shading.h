@@ -18,6 +18,10 @@ struct LineProximity {
 };
 [[nodiscard]] LineProximity nearLineSegmentPx(glm::vec2 p, glm::vec2 a, glm::vec2 b, float thicknessPx);
 
+// The first hit the camera sees along ray: a light's surface with visible false is looked straight past.
+[[nodiscard]] std::optional<Hit> intersectFromCamera(const EmbreeAccel& accel, const std::vector<ShadingTriangle>& triangles,
+                                                     const std::vector<MeshInstance>& instances, Ray ray);
+
 // A primary hit's st footprint (Igehy 1999): dirFootprint's direction offsets moved onto the hit plane, then into uv.
 [[nodiscard]] pathtracer::gfx::TextureFootprint primaryHitFootprint(const ShadingTriangle& triangle, const Ray& ray, float t,
                                                                     const glm::mat2x3& dirFootprint);
@@ -42,6 +46,9 @@ struct LineProximity {
 [[nodiscard]] SampledSpectrum emittedRadiance(const Material& material, const ShadingTriangle& triangle, const ShadingVertex& shading,
                                               const glm::vec3& wo, const pathtracer::gfx::TextureFootprint& footprint,
                                               const SampledWavelengths& lambda);
+
+// emission_luminance times emission_color's luminance and the opacity, each its mean over the face: the light tree's estimate of its glow.
+[[nodiscard]] float meanEmittedLuminance(const Material& material, const ShadingTriangle& triangle);
 
 // Gram-Schmidt re-orthogonalized tangent frame: normal map, bump, then tangent map from one input; triangle's edges carry dP/duv.
 [[nodiscard]] ShadingFrame buildShadingFrame(const ShadingTriangle& triangle, const ShadingVertex& shading, const NormalInput& geometryNormal);

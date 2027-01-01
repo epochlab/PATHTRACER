@@ -437,6 +437,11 @@ std::optional<SceneGeometry> buildSceneGeometry(const std::string& assetRoot, co
         return std::nullopt;
     }
     appendLightGeometry(*loaded, *areaLights, instanceLightIndex);
+    for (std::size_t i = 0; i < loaded->instances.size(); ++i) {
+        if (const int light = instanceLightIndex[i]; light >= 0) {
+            loaded->instances[i].visible = lights[static_cast<std::size_t>(light)].visible;
+        }
+    }
     // After appendLightGeometry, so the lights' own instances are bounded too, and before the shapes move into the accel.
     std::vector<AabbBounds> instanceBounds =
         computeInstanceBounds(loaded->shadingTriangles, static_cast<int>(loaded->instances.size()), loaded->shapes);
@@ -447,8 +452,13 @@ std::optional<SceneGeometry> buildSceneGeometry(const std::string& assetRoot, co
         return std::nullopt;
     }
     const double accelBuildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - accelStart).count();
-    return SceneGeometry{std::move(*loaded), std::move(*areaLights), std::move(instanceLightIndex), std::move(instanceBounds),
+    return SceneGeometry{std::move(*loaded), std::move(*areaLights), std::move(instanceLightIndex), EmitterSet{}, std::move(instanceBounds),
                          std::move(*accel), accelBuildMs};
+}
+
+void bindEmitters(SceneGeometry& geometry) {
+    geometry.emitters =
+        buildEmitterSet(geometry.lights, geometry.model.shadingTriangles, geometry.model.instances, geometry.instanceLightIndex);
 }
 
 PathTraceSettings baseSettingsOf(const pathtracer::config::ProfileConfig& profile) {

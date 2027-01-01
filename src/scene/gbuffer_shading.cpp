@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <type_traits>
 #include <variant>
 
@@ -60,6 +61,21 @@ pathtracer::gfx::TextureFootprint planeFootprint(const ShadingTriangle& triangle
 }
 
 }  // namespace
+
+std::optional<Hit> intersectFromCamera(const EmbreeAccel& accel, const std::vector<ShadingTriangle>& triangles,
+                                       const std::vector<MeshInstance>& instances, Ray ray) {
+    std::optional<Hit> hit = accel.intersect(ray);
+    const auto hidden = [&] {
+        const int instance = hit->shape >= 0 ? accel.shapes()[static_cast<std::size_t>(hit->shape)].instanceIndex
+                                             : triangles[static_cast<std::size_t>(hit->triangleIndex)].instanceIndex;
+        return !instances[static_cast<std::size_t>(instance)].visible;
+    };
+    while (hit && hidden()) {
+        ray.tMin = std::nextafter(hit->t, std::numeric_limits<float>::infinity());
+        hit = accel.intersect(ray);
+    }
+    return hit;
+}
 
 pathtracer::gfx::TextureFootprint primaryHitFootprint(const ShadingTriangle& triangle, const Ray& ray, float t,
                                                       const glm::mat2x3& dirFootprint) {
@@ -214,6 +230,24 @@ SampledSpectrum emittedRadiance(const Material& material, const ShadingTriangle&
         emitted *= 1.0F - (fuzzWeight * fuzzAlbedo(roughness, std::abs(glm::dot(fuzzNormal, wo))));
     }
     return emitted;
+}
+
+float meanEmittedLuminance(const Material& material, const ShadingTriangle& triangle) {
+    const glm::vec2 uv = (triangle.v0.uv + triangle.v1.uv + triangle.v2.uv) / 3.0F;
+    // The face's uv edges about its centroid: a filter that covers the face.
+    const pathtracer::gfx::TextureFootprint face{triangle.v1.uv - triangle.v0.uv, triangle.v2.uv - triangle.v0.uv};
+    const auto meanOf = [&]<typename T>(const MaterialInput<T>& input, InputRange range) {
+        // A checker's bits are fair, so its mean is its levels'.
+        if (const RandomChecker* checker = std::get_if<RandomChecker>(&input)) {
+            return T(clampToRange(0.5F * (checker->low + checker->high), range));
+        }
+        return evaluate(input, uv, face, range);
+    };
+    const float emitted = meanOf(material.emissionLuminance, InputRange::NonNegative);
+    if (!(emitted > 0.0F)) {
+        return 0.0F;
+    }
+    return emitted * luminance(meanOf(material.emissionColor, InputRange::NonNegative)) * meanOf(material.geometryOpacity, InputRange::Unit);
 }
 
 ShadingFrame buildShadingFrame(const ShadingTriangle& triangle, const ShadingVertex& shading, const NormalInput& geometryNormal) {

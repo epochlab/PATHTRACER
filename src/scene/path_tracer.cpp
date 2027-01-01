@@ -365,7 +365,7 @@ void recordGuideSamples(const PathGraph& graph, const SampledWavelengths& lambda
         segment.scatteredContribution = toPgl(toScene(laneRatio(graph.scattered[k], before), lambda));
         if (k <= last) {
             const PathVertex& vertex = graph.vertices[k];
-            segment.position = toPgl(vertex.position);
+            segment.position = toPgl(vertex.receiver.position);
             segment.directionIn = toPgl(vertex.wi);
             segment.directionOut = toPgl(vertex.wo);
             segment.normal = toPgl(vertex.normal);
@@ -378,7 +378,7 @@ void recordGuideSamples(const PathGraph& graph, const SampledWavelengths& lambda
             segment.scatteringWeight = toPgl(reflectanceToScene(laneRatio(vertex.throughput, before), lambda));
         } else {
             const PathVertex& from = graph.vertices[last];
-            segment.position = toPgl(graph.end.value_or(from.position + (guide.segments.GetMaxDistance() * from.wi)));
+            segment.position = toPgl(graph.end.value_or(from.receiver.position + (guide.segments.GetMaxDistance() * from.wi)));
             segment.directionOut = toPgl(-from.wi);
         }
         guide.segments.AddSegment(segment);
@@ -408,9 +408,6 @@ WeighedNode weighNode(const PathGraph& graph, const LightNode& node) {
             // Power heuristic (Veach 1997): full weight after the camera or a delta draw; a covered chain against the walk's density.
             contribution = node.covered ? node.radiance * (node.lightPdf > 0.0F ? powerHeuristic(node.bsdfPdf, node.lightPdf) : 1.0F)
                                         : node.radiance * hitWeight(graph, graph.vertices[static_cast<std::size_t>(node.parent)], node.lightPdf);
-            break;
-        case LightTechnique::Emission:
-            contribution = node.radiance;
             break;
         case LightTechnique::SurfaceNee: {
             const std::span<const WalkOrder> orders{graph.orders.data() + node.ordersBegin, node.ordersEnd - node.ordersBegin};
@@ -475,7 +472,7 @@ void evaluatePathGraph(PathGraph& graph, const SampledWavelengths& lambda, Chunk
         // A hit arrives at the segment after its parent, MIS-weighted already (Open PGL's miWeight 1); NEE leaves from its own vertex.
         if (guide != nullptr) {
             const auto parent = static_cast<std::size_t>(node.parent);
-            const bool hit = node.technique == LightTechnique::BsdfHit || node.technique == LightTechnique::Emission;
+            const bool hit = node.technique == LightTechnique::BsdfHit;
             (hit ? graph.direct[parent + 1] : graph.scattered[parent]) += weighed.contribution;
         }
         const Rgb rgb = toScene(weighed.contribution, lambda);
@@ -670,7 +667,7 @@ public:
         // Techniques append to the graph and weigh nothing; the camera is vertex 0, a delta with no density for a hit to balance.
         graph_.clear();
         // The camera's throughput is 1: the ratio the first segment's scattering weight is taken against.
-        vertexAt(addVertex(glm::vec3(0.0F), 0.0F, true)).throughput = SampledSpectrum(1.0F);
+        vertexAt(addVertex({}, 0.0F, true)).throughput = SampledSpectrum(1.0F);
         // bounce 0 always traces: maxBounces counts secondary bounces, so maxBounces==0 is direct lighting with no continuation rays.
         for (; bounce_ <= pass_.settings.maxBounces + 1; ++bounce_) {
             if (!advance()) {
@@ -703,9 +700,9 @@ private:
     PathVertex& vertexAt(int vertex) { return graph_.vertices[static_cast<std::size_t>(vertex)]; }
 
     // Value-initialised, so every guide and training field starts unguided and untraced.
-    int addVertex(const glm::vec3& position, float pdf, bool delta) {
+    int addVertex(const LightReceiver& receiver, float pdf, bool delta) {
         PathVertex& vertex = graph_.vertices.emplace_back();
-        vertex.position = position;
+        vertex.receiver = receiver;
         vertex.pdf = pdf;
         vertex.drawPdf = pdf;
         vertex.delta = delta;
@@ -772,8 +769,8 @@ private:
     }
 
     // A light the continuation met: lightPdf as NEE from misParent would have drawn it, covered as the walk would have where it reaches.
-    void addHit(LightTechnique technique, const SampledSpectrum& radiance, float lightPdf, std::optional<float> covered) {
-        graph_.lights.push_back({technique, misParent_, radiance, covered.value_or(lightPdf), 0.0F, false, 0, 0, Route::Bucket, pathBucket_,
+    void addHit(const SampledSpectrum& radiance, float lightPdf, std::optional<float> covered) {
+        graph_.lights.push_back({LightTechnique::BsdfHit, misParent_, radiance, covered.value_or(lightPdf), 0.0F, false, 0, 0, Route::Bucket, pathBucket_,
                                  directHit(), {}, covered.has_value(), chainPdf_});
     }
 
@@ -812,7 +809,10 @@ private:
     Segment traceSegment() {
         (bounce_ == 0 ? rays_.primary : rays_.bounce) += 1;
         Segment segment;
-        segment.hit = profiled(tag_, Zone::PathRays, [&] { return pass_.scene.accel.intersect(ray_); });
+        const PassThroughScene& scene = pass_.scene;
+        segment.hit = profiled(tag_, Zone::PathRays, [&] {
+            return bounce_ == 0 ? intersectFromCamera(scene.accel, scene.shadingTriangles, scene.instances, ray_) : scene.accel.intersect(ray_);
+        });
         if (training_) {
             graph_.end = segment.hit ? std::optional(ray_.origin + (segment.hit->t * ray_.dir)) : std::nullopt;
         }
@@ -889,7 +889,7 @@ private:
         if (featurePending_) {
             recordFeatures(featureWeight_, glm::vec3(0.0F));
         }
-        at.vertex = addVertex(at.position, 0.0F, false);
+        at.vertex = addVertex({at.position}, 0.0F, false);
         at.guideOdds = volumeGuideOdds(at);
         addVolumeNee(at, segment.medium);
         ManifoldFiring firing;
@@ -921,7 +921,7 @@ private:
     // NEE from the scattering point, against the phase-sampled continuation by the power heuristic on directional pdfs.
     void addVolumeNee(const VolumeVertex& at, const HomogeneousMedium* medium) {
         const std::optional<LightSample> lightSample =
-            profiled(tag_, Zone::LightSampling, [&] { return pass_.lights.sample(at.position, streams_.path, lambda_); });
+            profiled(tag_, Zone::LightSampling, [&] { return pass_.lights.sample({at.position}, streams_.path, lambda_); });
         if (!lightSample) {
             return;
         }
@@ -997,7 +997,7 @@ private:
         // The phase sample weighs f/pdf = 1; with no NEE beside it, its miss or emitter hit takes full weight.
         const glm::vec3 dir = glm::normalize(ray_.dir);
         const glm::vec3 wi = sampleHenyeyGreenstein(dir, anisotropy, streams_.path.next2D());
-        misParent_ = addVertex(position, 0.0F, true);
+        misParent_ = addVertex({position}, 0.0F, true);
         anchorChain(std::nullopt, wi, 0.0F, 0.0F);
         if (!survivesRoulette(true)) {
             return false;
@@ -1021,7 +1021,7 @@ private:
             return;
         }
         const LightSet& lights = pass_.lights;
-        const LightPoint sky{-1, glm::vec3(0.0F), glm::vec3(0.0F), glm::normalize(ray_.dir), 0.0F};
+        const LightPoint sky{.direction = glm::normalize(ray_.dir)};
         const std::optional<float> covered = chainDensity(sky);
         // Filtered only at full MIS weight: both NEEs read the sky at a point, and strategies MIS blends must share one integrand.
         const SampledSpectrum envRadiance = profiled(tag_, Zone::EnvironmentLookup, [&] {
@@ -1029,7 +1029,18 @@ private:
                    : parentDelta() && !covered ? lights.environmentRadiance(ray_.dir, spreadAcross(sky.direction, coneSpread_), lambda_)
                                                : lights.environmentRadiance(ray_.dir, lambda_);
         });
-        addHit(LightTechnique::BsdfHit, throughput_ * envRadiance, parentDelta() ? 0.0F : lights.pdfEnvironment(ray_.dir), covered);
+        addHit(throughput_ * envRadiance, parentDelta() ? 0.0F : lights.pdfEnvironment(ray_.dir), covered);
+    }
+
+    // Light met at a point on an emitter, weighed against both NEEs' draws of it: at full weight where neither draws it, emitter -1.
+    void addEmission(const SampledSpectrum& emitted, const LightPoint& reached) {
+        if (reached.emitter < 0) {
+            addHit(throughput_ * emitted, 0.0F, std::nullopt);
+            return;
+        }
+        const float lightPdf =
+            parentDelta() ? 0.0F : pass_.lights.pdfEmitter(reached.emitter, vertexAt(misParent_).receiver, reached.point, reached.normal);
+        addHit(throughput_ * emitted, lightPdf, chainDensity(reached));
     }
 
     // An emitter hit, every light's surface in the BVH: Le MIS-weighted like a miss, ending the path. True if the hit was one.
@@ -1051,10 +1062,10 @@ private:
             recordFeatures(SampledSpectrum(0.0F), lightNormal);
         }
         const SampledSpectrum emitted = pass_.lights.radianceToward(lightIndex, ray_.dir, lightNormal, lambda_);
-        const glm::vec3 from = vertexAt(misParent_).position;
-        const LightPoint reached{lightIndex, point, lightNormal, glm::vec3(0.0F), 0.0F};
-        addHit(LightTechnique::BsdfHit, throughput_ * emitted, parentDelta() ? 0.0F : pass_.lights.pdfArea(lightIndex, from, point, lightNormal),
-               chainDensity(reached));
+        const EmitterSet& emitters = pass_.lights.emitters();
+        const int emitter = hit.shape >= 0 ? emitters.ofLight[static_cast<std::size_t>(lightIndex)]
+                                           : emitters.ofTriangle[static_cast<std::size_t>(hit.triangleIndex)];
+        addEmission(emitted, {emitter, point, lightNormal, {hit.u, hit.v}});
         return true;
     }
 
@@ -1072,9 +1083,13 @@ private:
                       .footprint = bounce_ == 0 ? primaryHitFootprint(triangle, ray_, hit.t, primary_.dirFootprint)
                                                 : coneHitFootprint(triangle, ray_, width),
                       .shading = interpolateShading(triangle, hit.u, hit.v)};
+        // Filtered only at full MIS weight, as the sky: an emitter a NEE may also draw reads its glow and opacity at the point NEE does.
+        const int emitter = pass_.lights.emitters().ofTriangle[static_cast<std::size_t>(hit.triangleIndex)];
+        const bool weighed = emitter >= 0 && (!parentDelta() || (chainStart_ && !scratch_.chain.empty()));
+        const pathtracer::gfx::TextureFootprint presence = weighed ? pathtracer::gfx::TextureFootprint{} : at.footprint;
         // OpenPBR's presence, mix(ambient, surface, alpha) (spec eq. 23): absent, the same ray continues, no bounce and no vertex.
         if (pass_.scene.mayPassThrough[instance]) {
-            const float opacity = profiled(tag_, Zone::Textures, [&] { return opacityAt(at.material, at.shading.uv, at.footprint); });
+            const float opacity = profiled(tag_, Zone::Textures, [&] { return opacityAt(at.material, at.shading.uv, presence); });
             if (opacity < 1.0F && streams_.path.next1D() >= opacity) {
                 continuePast(hit.t);
                 --bounce_;
@@ -1083,11 +1098,11 @@ private:
         }
         at.geoNormal = geometricNormalOf(triangle);
         at.shading.normal = viewAdaptedNormal(at.shading.normal, at.geoNormal, -ray_.dir);
-        // Surface emission, absent from LightSet, so the hit takes MIS weight 1. Before the depth cap, as an emitter hit.
+        // Before the depth cap, as an emitter hit.
         const SampledSpectrum emitted = profiled(
-            tag_, Zone::Textures, [&] { return emittedRadiance(at.material, triangle, at.shading, -ray_.dir, at.footprint, lambda_); });
+            tag_, Zone::Textures, [&] { return emittedRadiance(at.material, triangle, at.shading, -ray_.dir, presence, lambda_); });
         if (!isBlack(emitted)) {
-            addHit(LightTechnique::Emission, throughput_ * emitted, 0.0F, std::nullopt);
+            addEmission(emitted, {emitter, at.shading.position, at.geoNormal, {hit.u, hit.v}});
         }
         // Depth cap. The extra iteration exists only so the final BSDF ray can collect its MIS-weighted miss or emitter hit.
         if (bounce_ > pass_.settings.maxBounces && !pass_.scene.mayPassThrough[instance]) {
@@ -1397,9 +1412,14 @@ private:
         }
     }
 
+    // NEE's side rule as the light tree reads it: light from behind the surface counts only where it transmits.
+    static LightReceiver receiverOf(const SurfaceVertex& surface) {
+        return {surface.at.shading.position, surface.woAbove ? surface.at.geoNormal : -surface.at.geoNormal, transmits(surface.closure)};
+    }
+
     // A passed-through or failed draw continues no density, so the vertex is NEE's parent only; a drawn one is the next hit's too.
     void addSurfaceVertex(const SurfaceVertex& surface, const SurfaceGuide& guide, SurfaceDraw& draw) {
-        draw.vertex = addVertex(surface.at.shading.position, draw.pdf, draw.delta);
+        draw.vertex = addVertex(receiverOf(surface), draw.pdf, draw.delta);
         PathVertex& vertex = vertexAt(draw.vertex);
         if (draw.resampledPdf.has_value()) {
             vertex.drawPdf = *draw.resampledPdf;
@@ -1421,7 +1441,7 @@ private:
     // NEE: sample a light, evaluate the BSDF toward it, append it unweighted if unoccluded. Fired whatever lobe the draw took.
     void addSurfaceNee(const Segment& segment, const SurfaceVertex& surface, const SurfaceGuide& guide, const SurfaceDraw& draw) {
         const std::optional<LightSample> lightSample =
-            profiled(tag_, Zone::LightSampling, [&] { return pass_.lights.sample(surface.at.shading.position, streams_.path, lambda_); });
+            profiled(tag_, Zone::LightSampling, [&] { return pass_.lights.sample(receiverOf(surface), streams_.path, lambda_); });
         if (!lightSample.has_value()) {
             return;
         }

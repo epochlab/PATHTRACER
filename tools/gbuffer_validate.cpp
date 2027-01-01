@@ -697,6 +697,23 @@ PT_CHECK(presence_walks_through_cutouts, Fast, Exact) {
     PT_EXPECT(ctx, present.depth.texels != behind.depth.texels, "an opacity-1 occluder did not hide the surface behind it");
 }
 
+// An invisible light is not there to the camera: every lane behind it reads as without it, and it draws no box of its own.
+PT_CHECK(camera_looks_past_an_invisible_instance, Fast, Exact) {
+    ctx.plan(2);
+    const std::array<ShadingTriangle, 2> back = makeQuad(5.0F, glm::vec3(0.0F, 0.0F, -10.0F), 0);
+    const std::array<ShadingTriangle, 2> front = makeQuad(1.0F, glm::vec3(0.0F, 0.0F, -5.0F), 1);
+    const std::unique_ptr<Fixture> open = makeFixture({back[0], back[1]}, 1);
+    const std::unique_ptr<Fixture> lit = makeFixture({back[0], back[1], front[0], front[1]}, 2);
+    const GBuffer behind = open->render(straightOnCamera(), straightOnCamera());
+    const GBuffer seen = lit->render(straightOnCamera(), straightOnCamera());
+    lit->instances[1].visible = false;
+    const GBuffer hidden = lit->render(straightOnCamera(), straightOnCamera());
+    PT_EXPECT(ctx, hidden.depth.texels == behind.depth.texels && hidden.objectId.texels == behind.objectId.texels &&
+                       hidden.wireframe.texels == behind.wireframe.texels,
+              "an invisible instance changed the depth, object ID or wireframe and boxes behind it");
+    PT_EXPECT(ctx, seen.depth.texels != behind.depth.texels, "the visible instance hid nothing, so the comparison is vacuous");
+}
+
 // The pass's row reduction is the Depth lane's own maximum bit for bit, through misses and a fisheye's unimaged corners alike.
 PT_CHECK(depth_max_is_the_depth_lanes_maximum, Fast, Exact) {
     ctx.plan(3);

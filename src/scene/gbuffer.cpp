@@ -293,7 +293,7 @@ void renderPixel(GBuffer& result, const GBufferView& view, const GBufferScene& s
     if (!pixel) {
         return;
     }
-    std::optional<Hit> hit = scene.accel.intersect(pixel->ray);
+    std::optional<Hit> hit = intersectFromCamera(scene.accel, scene.shadingTriangles, scene.instances, pixel->ray);
     // OpenPBR's presence with one uniform per pixel, fixed so the buffer is stable: a cutout shows what lies behind where u >= alpha.
     std::optional<float> presence;
     Ray ray = pixel->ray;
@@ -318,7 +318,7 @@ void renderPixel(GBuffer& result, const GBufferView& view, const GBufferScene& s
         }
         // The same ray past the hit, so the next surface's footprint still measures from the camera.
         ray.tMin = std::nextafter(hit->t, std::numeric_limits<float>::infinity());
-        hit = scene.accel.intersect(ray);
+        hit = intersectFromCamera(scene.accel, scene.shadingTriangles, scene.instances, ray);
     }
     // A miss sees the environment, the plane at infinity, along the ray direction (w = 0); a hit is its worldPos (w = 1).
     glm::vec4 seen(pixel->ray.dir, 0.0F);
@@ -381,10 +381,10 @@ void renderGBuffer(const Camera& camera, const Camera& previousCamera, const Emb
     GBufferView view{lattice, projectorFor(camera, aspect), projectorFor(previousCamera, aspect), pixelsPerNdc,
                      glm::mat2(pixelSide / pixelsPerNdc.x, 0.0F, 0.0F, pixelSide / pixelsPerNdc.y), {},
                      result.wrapsHorizontally && wrapsHorizontally(previousCamera.lens().projection)};
-    // One box per instance in its ObjectID false colour; an instance that contributed no triangles has an empty box and no edges.
+    // One box per visible instance in its ObjectID false colour; one that contributed no triangles has an empty box and no edges.
     view.boxes.reserve(instanceBounds.size());
     for (std::size_t i = 0; i < instanceBounds.size(); ++i) {
-        if (!isEmpty(instanceBounds[i])) {
+        if (instances[i].visible && !isEmpty(instanceBounds[i])) {
             view.boxes.push_back(viewBox(instanceBounds[i], camera.position(), falseColorForId(static_cast<int>(i))));
         }
     }

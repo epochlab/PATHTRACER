@@ -676,19 +676,19 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
     }
 }
 
-// Each light type reads into its own shape with the shared keys beside it; a mesh's scale is optional at 1, a twoSided at false.
+// Each light type reads into its own shape with the shared keys; a mesh's scale is optional at 1, twoSided at false, visible at true.
 PT_CHECK(scene_config_reads_every_light_shape, Fast, Exact) {
     const std::filesystem::path path = writeJson(
         "engine_io_scene_shapes.json",
         "{\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":405.5},\"lights\":["
-        "{\"type\":\"disk\",\"position\":[1,2,3],\"rotation\":[10,20,30],\"radius\":0.25,\"color\":[1,0.5,0.25],\"nits\":4.0,\"twoSided\":true},"
+        "{\"type\":\"disk\",\"position\":[1,2,3],\"rotation\":[10,20,30],\"radius\":0.25,\"color\":[1,0.5,0.25],\"nits\":4.0,\"twoSided\":true,\"visible\":false},"
         "{\"type\":\"sphere\",\"position\":[0,1,0],\"rotation\":[0,0,0],\"radius\":0.5,\"kelvin\":6504,\"illuminant\":\"daylight\",\"nits\":2.0},"
         "{\"type\":\"mesh\",\"position\":[0,0,1],\"rotation\":[0,90,0],\"gltfPath\":\"mesh.gltf\","
         "\"scale\":0.3,\"color\":[1,1,1],\"lumens\":800.0},"
         "{\"type\":\"mesh\",\"position\":[0,0,0],\"rotation\":[0,0,0],\"gltfPath\":\"m.gltf\",\"color\":[1,1,1],\"nits\":1.0}]}");
     const std::optional<pathtracer::config::SceneConfig> scene = pathtracer::config::loadSceneConfig(path.string(), ASSET_ROOT_DIR);
     std::filesystem::remove(path);
-    ctx.plan(5);
+    ctx.plan(6);
     PT_EXPECT(ctx, scene && scene->lights.size() == 4, "a scene of one disk, one sphere and two mesh lights did not load as four lights");
     if (!scene || scene->lights.size() != 4) {
         return;
@@ -715,6 +715,7 @@ PT_CHECK(scene_config_reads_every_light_shape, Fast, Exact) {
     const auto* flux = std::get_if<pathtracer::config::LuminousFlux>(&scene->lights[2].emission);
     PT_EXPECT(ctx, flux && flux->lumens == 800.0F && scene->environment.illuminanceLux == 405.5F,
               "a light's lumens or the environment's illuminance did not read as authored");
+    PT_EXPECT(ctx, !scene->lights[0].visible && scene->lights[1].visible, "a light's visible did not read as authored, or an absent one is not true");
 }
 
 // Scene light text over a quad at the origin: each source key and its emission, so a row states only what differs.
