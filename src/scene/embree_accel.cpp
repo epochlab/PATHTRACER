@@ -67,7 +67,7 @@ std::size_t embreeAllocatedBytes() {
 EmbreeAccel::EmbreeAccel(RTCDeviceTy* device, RTCSceneTy* scene, std::vector<Triangle> triangles, std::vector<AnalyticShape> shapes,
                          unsigned int triangleGeometry, std::vector<std::vector<int>> shapeOfPrimitive)
     : device_(device), scene_(scene), triangles_(std::move(triangles)), shapes_(std::move(shapes)), triangleGeometry_(triangleGeometry),
-      shapeOfPrimitive_(std::move(shapeOfPrimitive)), triangleCount_(static_cast<int>(triangles_.size())) {}
+      shapeOfPrimitive_(std::move(shapeOfPrimitive)) {}
 
 EmbreeAccel::EmbreeAccel(EmbreeAccel&& other) noexcept
     : device_(std::exchange(other.device_, nullptr)),
@@ -75,8 +75,7 @@ EmbreeAccel::EmbreeAccel(EmbreeAccel&& other) noexcept
       triangles_(std::move(other.triangles_)),
       shapes_(std::move(other.shapes_)),
       triangleGeometry_(other.triangleGeometry_),
-      shapeOfPrimitive_(std::move(other.shapeOfPrimitive_)),
-      triangleCount_(std::exchange(other.triangleCount_, 0)) {}
+      shapeOfPrimitive_(std::move(other.shapeOfPrimitive_)) {}
 
 EmbreeAccel& EmbreeAccel::operator=(EmbreeAccel&& other) noexcept {
     if (this != &other) {
@@ -87,7 +86,6 @@ EmbreeAccel& EmbreeAccel::operator=(EmbreeAccel&& other) noexcept {
         shapes_ = std::move(other.shapes_);
         triangleGeometry_ = other.triangleGeometry_;
         shapeOfPrimitive_ = std::move(other.shapeOfPrimitive_);
-        triangleCount_ = std::exchange(other.triangleCount_, 0);
     }
     return *this;
 }

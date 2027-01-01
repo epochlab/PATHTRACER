@@ -37,7 +37,9 @@ float indexOf(const MediumEntry* entry, std::optional<float> heroNm) {
 
 int drawLane(const SampledSpectrum& throughput, float u) {
     int lane = 0;
-    for (float below = throughput[0]; lane < kSpectrumSamples - 1 && u >= below; below += throughput[++lane]) {
+    float below = throughput[0];
+    while (lane < kSpectrumSamples - 1 && u >= below) {
+        below += throughput[++lane];
     }
     return lane;
 }

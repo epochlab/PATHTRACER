@@ -58,7 +58,7 @@ void encodeRow(std::span<const float> rgb, int width, int y, const glm::vec3& ga
         }
     }
     if (applyDisplayTransform) {
-        OCIO::PackedImageDesc desc(row.data(), width, 1, OCIO::CHANNEL_ORDERING_RGBA);
+        const OCIO::PackedImageDesc desc(row.data(), width, 1, OCIO::CHANNEL_ORDERING_RGBA);
         cpuProcessor(OcioDisplayTransform::Lut::SRGB)->apply(desc);
     }
 }
@@ -83,7 +83,7 @@ void applyOcioDisplayTransform(std::span<float> rgb, int width, int height, Ocio
     if (lut == OcioDisplayTransform::Lut::Raw) {
         return;
     }
-    OCIO::PackedImageDesc desc(rgb.data(), width, height, OCIO::CHANNEL_ORDERING_RGB);
+    const OCIO::PackedImageDesc desc(rgb.data(), width, height, OCIO::CHANNEL_ORDERING_RGB);
     cpuProcessor(lut)->apply(desc);
 }
 

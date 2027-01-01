@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <optional>
+#include <stdexcept>
+#include <utility>
 
 #include <glm/gtc/constants.hpp>
 
@@ -45,11 +48,19 @@ EquirectTexel equirectTexelOf(int width, int height, const glm::vec3& direction,
             std::max(std::sin(uv.y * glm::pi<float>()), 1e-6F)};
 }
 
+pathtracer::gfx::HdrImage skyTexels(const pathtracer::gfx::ImageTexture& texture) {
+    std::optional<pathtracer::gfx::HdrImage> texels = pathtracer::gfx::readTexels(texture);
+    if (!texels) {
+        throw std::runtime_error("EnvironmentMap: the sky's texels could not be read back");
+    }
+    return std::move(*texels);
+}
+
 }  // namespace
 
 EnvironmentMap::EnvironmentMap(std::shared_ptr<const pathtracer::gfx::ImageTexture> texture, std::optional<float> illuminanceLux)
     : texture_(std::move(texture)) {
-    const pathtracer::gfx::HdrImage image = pathtracer::gfx::readTexels(*texture_).value();
+    const pathtracer::gfx::HdrImage image = skyTexels(*texture_);
     width_ = image.width;
     height_ = image.height;
     const int width = width_;

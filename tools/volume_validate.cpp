@@ -701,7 +701,7 @@ pathtracer::scene::PathTraceSettings settingsOf(int maxBounces, int samples) {
 
 // One pass lit by the uniform unit environment and nothing else, reading and then training guide where settings guide.
 PathTraceResult render(const Surfaces& surfaces, const VolumeSet& volumes, const Camera& camera, const pathtracer::scene::PathTraceSettings& settings,
-                       bool showSky, tools::check::Context& ctx, std::uint32_t seed, pathtracer::scene::PathGuide& guide) {
+                       bool showSky, const tools::check::Context& ctx, std::uint32_t seed, pathtracer::scene::PathGuide& guide) {
     const std::optional<EmbreeAccel> accel = EmbreeAccel::build(surfaces.world);
     if (!accel) {
         std::fprintf(stderr, "volume_validate: Embree build failed\n");
@@ -722,7 +722,7 @@ PathTraceResult render(const Surfaces& surfaces, const VolumeSet& volumes, const
 
 // One pass with a guide of its own, so nothing it learns outlives it.
 PathTraceResult render(const Surfaces& surfaces, const VolumeSet& volumes, const Camera& camera, const pathtracer::scene::PathTraceSettings& settings,
-                       bool showSky, tools::check::Context& ctx, std::uint32_t seed = 7U) {
+                       bool showSky, const tools::check::Context& ctx, std::uint32_t seed = 7U) {
     pathtracer::scene::PathGuide guide;
     return render(surfaces, volumes, camera, settings, showSky, ctx, seed, guide);
 }

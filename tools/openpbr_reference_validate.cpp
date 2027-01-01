@@ -50,9 +50,10 @@ double relative(double ours, double reference) { return std::abs(ours - referenc
 // Two float evaluations of one formula, each within a few rounding steps of the real value: 16 ulps of the larger covers both chains.
 constexpr double kFloatAgreement = 16.0 * 1.1920929e-7;
 
-std::string format(const char* pattern, double a, double b = 0.0, double c = 0.0) {
+template <typename... Values>
+std::string format(const char* pattern, Values... values) {
     char text[128];
-    std::snprintf(text, sizeof(text), pattern, a, b, c);
+    std::snprintf(text, sizeof(text), pattern, values...);
     return text;
 }
 

@@ -415,7 +415,7 @@ PT_CHECK(hsv_inverts_to_rgb, Fast, Exact) {
 }
 
 // The same camera through either lens, so a check can hold everything but the projection fixed.
-pathtracer::scene::Camera withLens(const pathtracer::scene::Camera& camera, pathtracer::scene::Lens lens) {
+pathtracer::scene::Camera withLens(const pathtracer::scene::Camera& camera, const pathtracer::scene::Lens& lens) {
     return pathtracer::scene::Camera{camera.position(), camera.rotationDegrees(), camera.filmBack(),
                                      camera.focalLengthMm(), camera.nearClip(), camera.farClip(), camera.aperture(),
                                      camera.shutterSeconds(), camera.iso(), lens};
@@ -765,7 +765,7 @@ PT_CHECK(motion_vector_follows_the_previous_camera, Fast, Exact) {
         return;
     }
     const pathtracer::scene::Camera& camera = renderer->defaultCamera();
-    const auto posed = [&camera](float yawOffset, pathtracer::scene::Lens lens) {
+    const auto posed = [&camera](float yawOffset, const pathtracer::scene::Lens& lens) {
         return pathtracer::scene::Camera{camera.position(), camera.rotationDegrees() + glm::vec3(0.0F, yawOffset, 0.0F), camera.filmBack(),
                                          camera.focalLengthMm(), camera.nearClip(), camera.farClip(), camera.aperture(),
                                          camera.shutterSeconds(), camera.iso(), lens};
@@ -966,34 +966,15 @@ PT_CHECK(disabled_denoiser_refuses_denoised_and_leaves_beauty, Fast, Exact) {
     std::filesystem::remove_all(offRoot);
 }
 
-// open() takes profile.json's size and samples and the scene's authored pose (cloud authors a camera) as its defaults.
-PT_CHECK(open_takes_the_profile_and_scene_camera, Fast, Exact) {
-    ctx.plan(1);
-    const std::filesystem::path assets(ASSET_ROOT_DIR);
-    const std::optional<pathtracer::config::ProfileConfig> profile =
-        pathtracer::config::loadProfileConfig((assets / "config" / "profile.json").string());
-    const std::optional<pathtracer::config::SceneConfig> scene =
-        pathtracer::config::loadSceneConfig((assets / "scenes" / "cloud.json").string(), ASSET_ROOT_DIR);
-    std::string error;
-    const auto renderer = pathtracer::api::HeadlessRenderer::open(ASSET_ROOT_DIR, "scenes/cloud.json", error);
-    PT_EXPECT(ctx, profile && scene && scene->camera && renderer && renderer->defaultWidth() == profile->render.width &&
-                       renderer->defaultHeight() == profile->render.height &&
-                       renderer->defaultSamples() == profile->pathTracer.samplesPerPixel &&
-                       renderer->defaultCamera().position() == scene->camera->position &&
-                       renderer->defaultCamera().rotationDegrees() == scene->camera->rotation &&
-                       renderer->defaultCamera().farClip() == scene->camera->farClip,
-              "open(cloud) did not take profile.json's size and samples and the scene's pose: " + error);
-}
-
 // Cornell's scene.json, parsed, for a check to re-author in another pose.
 [[nodiscard]] nlohmann::json cornellScene() {
     std::ifstream file(std::filesystem::path(ASSET_ROOT_DIR) / "scenes" / "cornell.json");
     return nlohmann::json::parse(file);
 }
 
-// An asset root whose scenes/posed.json is `scene`, every other directory linked to the real one, so the scene file is all that differs.
-[[nodiscard]] std::filesystem::path posedAssetRoot(const nlohmann::json& scene) {
-    const std::filesystem::path root = std::filesystem::temp_directory_path() / "engine_api_posed_assets";
+// The real assets with `scene` as scenes/posed.json, in a temp directory `name`: unique per check, since ctest runs them concurrently.
+[[nodiscard]] std::filesystem::path posedAssetRoot(const char* name, const nlohmann::json& scene) {
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / name;
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root / "scenes");
     for (const char* directory : {"config", "geometry", "materials", "spectra", "textures"}) {
@@ -1001,6 +982,28 @@ PT_CHECK(open_takes_the_profile_and_scene_camera, Fast, Exact) {
     }
     std::ofstream(root / "scenes" / "posed.json") << scene.dump();
     return root;
+}
+
+// open() takes profile.json's size and samples and the scene's authored camera as its defaults.
+PT_CHECK(open_takes_the_profile_and_scene_camera, Fast, Exact) {
+    ctx.plan(1);
+    nlohmann::json authored = cornellScene();
+    authored["camera"] = {{"position", {0.1F, -0.2F, 0.3F}}, {"rotation", {-24.0F, 33.0F, 5.0F}}, {"farClip", 10.0F}};
+    const std::filesystem::path root = posedAssetRoot("engine_api_scene_camera_assets", authored);
+    const std::optional<pathtracer::config::ProfileConfig> profile =
+        pathtracer::config::loadProfileConfig((root / "config" / "profile.json").string());
+    const std::optional<pathtracer::config::SceneConfig> scene =
+        pathtracer::config::loadSceneConfig((root / "scenes" / "posed.json").string(), root.string());
+    std::string error;
+    const auto renderer = pathtracer::api::HeadlessRenderer::open(root.string(), "scenes/posed.json", error);
+    PT_EXPECT(ctx, profile && scene && scene->camera && renderer && renderer->defaultWidth() == profile->render.width &&
+                       renderer->defaultHeight() == profile->render.height &&
+                       renderer->defaultSamples() == profile->pathTracer.samplesPerPixel &&
+                       renderer->defaultCamera().position() == scene->camera->position &&
+                       renderer->defaultCamera().rotationDegrees() == scene->camera->rotation &&
+                       renderer->defaultCamera().farClip() == scene->camera->farClip,
+              "open() did not take profile.json's size and samples and the scene's pose: " + error);
+    std::filesystem::remove_all(root);
 }
 
 // A request's pose renders exactly what scene.json authored in that pose renders, and returning to the authored pose restores it.
@@ -1011,7 +1014,7 @@ PT_CHECK(pose_override_matches_the_scene_authored_in_that_pose, Slow, Exact) {
     nlohmann::json authored = cornellScene();
     authored["model"]["rotation"] = {rootRotation.x, rootRotation.y, rootRotation.z};
     authored["lights"][0]["rotation"] = {lightRotation.x, lightRotation.y, lightRotation.z};
-    const std::filesystem::path posedRoot = posedAssetRoot(authored);
+    const std::filesystem::path posedRoot = posedAssetRoot("engine_api_posed_assets", authored);
     std::string error;
     const auto renderer = pathtracer::api::HeadlessRenderer::open(ASSET_ROOT_DIR, "scenes/cornell.json", error);
     const auto posed = pathtracer::api::HeadlessRenderer::open(posedRoot.string(), "scenes/posed.json", error);

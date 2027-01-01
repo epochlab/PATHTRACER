@@ -72,10 +72,13 @@ struct alignas(128) ProfileTag {
 [[nodiscard]] constexpr std::uint32_t parentPath(std::uint32_t path) { return path >> 8U; }
 [[nodiscard]] constexpr Zone innermostZone(std::uint32_t path) { return static_cast<Zone>(path & 0xFFU); }
 
+[[nodiscard]] constexpr std::uint64_t ownerBits(std::uint32_t owner) { return static_cast<std::uint64_t>(owner) << kOwnerShift; }
+
 // A worker took a chunk: busy, owned by the camera, at the empty path. Null tags are a disabled profiler, so every helper is a branch.
 inline void enterChunk(ProfileTag* tag) {
     if (tag != nullptr) {
-        tag->word.store(kBusyBit | (static_cast<std::uint64_t>(kCameraOwner) << kOwnerShift), std::memory_order_relaxed);
+        static_assert(ownerBits(kCameraOwner) == 0, "the busy bit alone names the camera");
+        tag->word.store(kBusyBit, std::memory_order_relaxed);
     }
 }
 
@@ -88,7 +91,7 @@ inline void leaveChunk(ProfileTag* tag) {
 inline void setOwner(ProfileTag* tag, std::uint32_t owner) {
     if (tag != nullptr) {
         const std::uint64_t word = tag->word.load(std::memory_order_relaxed);
-        tag->word.store((word & ~kOwnerMask) | (static_cast<std::uint64_t>(owner) << kOwnerShift), std::memory_order_relaxed);
+        tag->word.store((word & ~kOwnerMask) | ownerBits(owner), std::memory_order_relaxed);
     }
 }
 

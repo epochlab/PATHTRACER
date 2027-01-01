@@ -640,7 +640,7 @@ PT_CHECK(disk_light_solid_angle, Fast, Exact) {
         const double analytic = ellipse ? static_cast<double>(ellipse->solidAngle) : -1.0;
         char detail[192];
         std::snprintf(detail, sizeof(detail), "%s: closed form %.9g sr, quadrature %.9g sr, |difference| %.3g > bound %.3g", pose.label, analytic,
-                      oracle, std::abs(analytic - oracle), bound);
+                      oracle, std::fabs(analytic - oracle), bound);
         PT_EXPECT(ctx, std::abs(analytic - oracle) <= bound, detail);
     }
 }

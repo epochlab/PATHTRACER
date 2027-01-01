@@ -499,6 +499,20 @@ float albedoGridMu(float index) {
     return t * t;
 }
 
+namespace {
+
+// A zero mean deficit has every deficit zero: the lobe vanishes, its exact limit, with no 0/0 to form.
+void addMultiScatter(ConductorSlab& slab, const SampledSpectrum& average, float deficit, float deficitAvg) {
+    if (deficitAvg > 0.0F) {
+        slab.msTint = multiScatterTint(average, deficitAvg);
+        slab.msScaleWo = deficit / (kPi * deficitAvg);
+        slab.multiEnergy = channelMean(slab.msTint) * deficit;
+        slab.albedo += slab.msTint * deficit;
+    }
+}
+
+}  // namespace
+
 ConductorSlab makeConductorSlab(float roughness, float anisotropy, const SampledSpectrum& f0, const SampledSpectrum& tint, float scale,
                                 const FilmLayer& film, const glm::vec3& wo) {
     // Written field by field, not zeroed: the multiple-scattering terms start at their zero, the film's index only where a film is.
@@ -558,13 +572,7 @@ ConductorSlab makeConductorSlab(float roughness, float anisotropy, const Sampled
     }
     slab.singleEnergy = channelMean(single);
     slab.albedo = single;
-    // A zero mean deficit has every deficit zero: the lobe vanishes, its exact limit, with no 0/0 to form.
-    if (deficitAvg > 0.0F) {
-        slab.msTint = multiScatterTint(average, deficitAvg);
-        slab.msScaleWo = deficit / (kPi * deficitAvg);
-        slab.multiEnergy = channelMean(slab.msTint) * deficit;
-        slab.albedo += slab.msTint * deficit;
-    }
+    addMultiScatter(slab, average, deficit, deficitAvg);
     return slab;
 }
 
@@ -594,9 +602,8 @@ float interfaceMultiReflect(const EscapeRow& row, const AnisoCell& cell, float a
     return std::max(multi + anisoMultiReflectDelta(cell, eta), 0.0F);
 }
 
-}  // namespace
-
-DielectricSlab makeDielectricSlab(const InterfaceInputs& interface, const glm::vec3& wo) {
+// The interface's own properties, before any energy at a direction is read.
+DielectricSlab slabOf(const InterfaceInputs& interface) {
     // Written field by field, not zeroed: the multiple-scattering energies start at zero, the smooth and index-matched slabs' values.
     DielectricSlab slab;
     slab.reflectSingle = SampledSpectrum(0.0F);
@@ -619,6 +626,13 @@ DielectricSlab makeDielectricSlab(const InterfaceInputs& interface, const glm::v
     slab.fromBase = interface.fromBase;
     // Index-matched media refract undeviated at every roughness: no facet can bend the ray, so refraction is a delta.
     slab.deltaRefraction = isSmooth(slab.alpha.x) || interface.etaI == interface.etaT;
+    return slab;
+}
+
+}  // namespace
+
+DielectricSlab makeDielectricSlab(const InterfaceInputs& interface, const glm::vec3& wo) {
+    DielectricSlab slab = slabOf(interface);
     if (isSmooth(slab.alpha.x)) {
         // A mirror past the geometric critical angle reflects all, even Fresnel-matched: no refracted direction exists to carry 1 - F.
         const bool tir = cos2Transmitted(wo.z, interface.etaI / interface.etaT) < 0.0F;

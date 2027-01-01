@@ -510,6 +510,11 @@ void PathTraceDriver::setPublishesFinalOnly(bool finalOnly) {
     publishesFinalOnly_.store(finalOnly, std::memory_order_relaxed);
 }
 
+std::uint64_t PathTraceDriver::wakeEpoch() {
+    const std::lock_guard<std::mutex> lock(requestMutex_);
+    return wakeEpoch_;
+}
+
 void PathTraceDriver::idleUntilWake(const std::stop_token& stopToken, std::uint64_t seen) {
     std::unique_lock<std::mutex> lock(requestMutex_);
     wakeCv_.wait(lock, stopToken, [this, seen] { return wakeEpoch_ != seen; });
@@ -654,11 +659,7 @@ void PathTraceDriver::driverLoop(const std::stop_token& stopToken) {
 
     while (!stopToken.stop_requested()) {
         // Read before any idle decision below: whatever makes those decisions stale also bumps this, so no wake can be missed.
-        std::uint64_t wakeSeen = 0;
-        {
-            const std::lock_guard<std::mutex> lock(requestMutex_);
-            wakeSeen = wakeEpoch_;
-        }
+        const std::uint64_t wakeSeen = wakeEpoch();
         const std::uint64_t requestedGeneration = generation_.load(std::memory_order_relaxed);
         if (requestedGeneration == 0 || suspended_.load(std::memory_order_relaxed)) {
             idleUntilWake(stopToken, wakeSeen);

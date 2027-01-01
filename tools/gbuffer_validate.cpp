@@ -1367,7 +1367,7 @@ PT_CHECK(motion_vector_takes_the_short_way_across_the_seam, Fast, Exact) {
     const GBuffer g = fixture->render(camera, previous);
     // Turning left by the step moves a fixed direction right by step / 360 of the width; float yaw and atan2 round to 16 ulps of a turn.
     const double expected = static_cast<double>(kYawStepDegrees) / 360.0 * kWidth;
-    const double budget = kClosedFormUlps * kEps * kWidth;
+    const double budget = static_cast<double>(kClosedFormUlps) * kEps * kWidth;
     int seamMisses = 0;
     int departures = 0;
     for (int y = 0; y < kHeight; ++y) {

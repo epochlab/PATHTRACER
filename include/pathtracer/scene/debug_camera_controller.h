@@ -42,7 +42,7 @@ public:
     [[nodiscard]] float aperture() const { return aperture_; }
     [[nodiscard]] float shutterSeconds() const { return shutterSeconds_; }
     [[nodiscard]] float iso() const { return iso_; }
-    [[nodiscard]] Lens lens() const { return lens_; }
+    [[nodiscard]] const Lens& lens() const { return lens_; }
     [[nodiscard]] pathtracer::gfx::PixelLattice pixelLattice() const { return pixelLattice_; }
     [[nodiscard]] float acceptanceAngleDegrees() const { return acceptanceAngleDegrees_; }
 

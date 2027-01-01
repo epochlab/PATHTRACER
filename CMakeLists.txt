@@ -9,6 +9,13 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+# Checked before anything reads one: an empty submodule otherwise fails as a missing CMakeLists.txt or header far from the cause.
+foreach(source imgui/imgui.cpp mikktspace/mikktspace.c openimageio/CMakeLists.txt openpbr-bsdf/openpbr.h openpgl/CMakeLists.txt)
+    if(NOT EXISTS ${CMAKE_SOURCE_DIR}/third_party/${source})
+        message(FATAL_ERROR "third_party/${source} is missing, run: git submodule update --init --recursive")
+    endif()
+endforeach()
+
 find_package(OpenGL REQUIRED)
 find_package(glfw3 3.5 REQUIRED)
 find_package(GLEW REQUIRED)
@@ -23,7 +30,10 @@ find_package(embree 4 CONFIG REQUIRED)
 find_package(OpenImageDenoise 2 CONFIG REQUIRED)
 # Path guiding's radiance field (Open PGL, ASWF), vendored at v0.7.1: static and private to pathtracer_core; its TBB is Embree's.
 set(OPENPGL_BUILD_STATIC ON CACHE BOOL "Open PGL as a static library" FORCE)
+# Open PGL asks for CMake 3.5's policies, deprecated; 3.12's also honour the TBB_ROOT it is given (CMP0074). This subdirectory alone.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.12)
 add_subdirectory(third_party/openpgl EXCLUDE_FROM_ALL SYSTEM)
+unset(CMAKE_POLICY_VERSION_MINIMUM)
 # OpenImageIO v3.2.3.0 minus LibRaw (its libomp collides with torch's), its own project: as a subdirectory its include path breaks.
 set(OIIO_SOURCE_DIR ${CMAKE_SOURCE_DIR}/third_party/openimageio)
 set(OIIO_PREFIX ${CMAKE_BINARY_DIR}/openimageio)
@@ -59,6 +69,9 @@ find_package(Boost 1.66 CONFIG REQUIRED COMPONENTS headers)
 find_library(OPENVDB_LIBRARY_FILE openvdb REQUIRED)
 get_filename_component(OPENVDB_LIBRARY_DIR ${OPENVDB_LIBRARY_FILE} DIRECTORY)
 list(APPEND CMAKE_MODULE_PATH ${OPENVDB_LIBRARY_DIR}/cmake/OpenVDB)
+# FindOpenVDB sets a policy version older than CMP0167: NEW finds Boost by Boost's own config, CMake's FindBoost being removed.
+set(CMAKE_POLICY_DEFAULT_CMP0167 NEW)
+
 # Last of the packages: that directory also holds Find modules for OpenEXR and TBB, which must not shadow the configs found above.
 find_package(OpenVDB 13 REQUIRED COMPONENTS openvdb nanovdb)
 
@@ -107,8 +120,9 @@ set(PATHTRACER_PROVENANCE_DEFINITIONS PATHTRACER_BUILD_TYPE="$<CONFIG>" PATHTRAC
 
 find_program(CPPCHECK_EXE NAMES cppcheck)
 if(CPPCHECK_EXE)
+    cmake_host_system_information(RESULT CPPCHECK_JOBS QUERY NUMBER_OF_LOGICAL_CORES)
     add_custom_target(cppcheck
-        COMMAND ${CPPCHECK_EXE} --enable=warning,style,performance --std=c++20
+        COMMAND ${CPPCHECK_EXE} -j ${CPPCHECK_JOBS} --enable=warning,style,performance --std=c++20
                 --suppress=missingInclude
                 --suppressions-list=${CMAKE_SOURCE_DIR}/.cppcheck-suppressions
                 -I ${CMAKE_SOURCE_DIR}/include
@@ -134,9 +148,6 @@ if(PATHTRACER_SANITIZE)
 endif()
 
 set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/third_party/imgui)
-if(NOT EXISTS ${IMGUI_DIR}/imgui.cpp)
-    message(FATAL_ERROR "third_party/imgui is empty, run: git submodule update --init")
-endif()
 
 set(IMGUI_SOURCES
     ${IMGUI_DIR}/imgui.cpp
@@ -148,9 +159,6 @@ set(IMGUI_SOURCES
 
 set(CGLTF_DIR ${CMAKE_SOURCE_DIR}/third_party/cgltf)
 set(MIKKTSPACE_DIR ${CMAKE_SOURCE_DIR}/third_party/mikktspace)
-if(NOT EXISTS ${MIKKTSPACE_DIR}/mikktspace.c)
-    message(FATAL_ERROR "third_party/mikktspace is empty, run: git submodule update --init")
-endif()
 set(JSON_DIR ${CMAKE_SOURCE_DIR}/third_party)
 
 # Vendored, not ours to fix. OBJECT libraries since CXX_CLANG_TIDY is target-level only; kept separate so headless targets skip imgui.
@@ -298,11 +306,26 @@ add_executable(bluenoise_mask tools/bluenoise_mask.cpp)
 pathtracer_target_defaults(bluenoise_mask NATIVE IPO)
 target_link_libraries(bluenoise_mask PRIVATE pathtracer_core)
 
-# Offline generator for assets/textures/macbeth.exr, a regenerable (gitignored) asset, so it stays out of ctest.
+# Generator for assets/textures/macbeth.exr, macbeth.json's emission chart: a regenerable (gitignored) asset, written by every build.
 add_executable(colorchecker_texture tools/colorchecker_texture.cpp)
 target_compile_definitions(colorchecker_texture PRIVATE ASSET_ROOT_DIR="${CMAKE_SOURCE_DIR}/assets")
 pathtracer_target_defaults(colorchecker_texture)
 target_link_libraries(colorchecker_texture PRIVATE pathtracer_core)
+set(PATHTRACER_MACBETH_TEXTURE ${CMAKE_SOURCE_DIR}/assets/textures/macbeth.exr)
+add_custom_command(OUTPUT ${PATHTRACER_MACBETH_TEXTURE} COMMAND colorchecker_texture --out ${PATHTRACER_MACBETH_TEXTURE}
+                   DEPENDS colorchecker_texture ${CMAKE_SOURCE_DIR}/assets/spectra/colorchecker_babelcolor_average.csv VERBATIM)
+
+# Generator for the torus io_validate measures generated tangents against, sized by profile.json's tangentMesh; gitignored likewise.
+add_executable(tangent_mesh tools/tangent_mesh.cpp)
+target_include_directories(tangent_mesh PRIVATE tools ${JSON_DIR})
+target_compile_definitions(tangent_mesh PRIVATE ASSET_ROOT_DIR="${CMAKE_SOURCE_DIR}/assets")
+pathtracer_target_defaults(tangent_mesh)
+target_link_libraries(tangent_mesh PRIVATE glm::glm)
+set(PATHTRACER_TANGENT_MESH ${CMAKE_SOURCE_DIR}/assets/geometry/tangent/tangent_v001)
+add_custom_command(OUTPUT ${PATHTRACER_TANGENT_MESH}.gltf ${PATHTRACER_TANGENT_MESH}.bin
+                   COMMAND tangent_mesh --out ${PATHTRACER_TANGENT_MESH}.gltf
+                   DEPENDS tangent_mesh ${CMAKE_SOURCE_DIR}/assets/config/profile.json VERBATIM)
+add_custom_target(generated_assets ALL DEPENDS ${PATHTRACER_MACBETH_TEXTURE} ${PATHTRACER_TANGENT_MESH}.gltf)
 
 # Offline generator for albedo_table.inc. Built without -march=native or IPO: its output is committed source and must reproduce exactly.
 add_executable(albedo_table tools/albedo_table.cpp)
@@ -342,6 +365,7 @@ endforeach()
 # integrator_validate and io_validate resolve real assets/ files against named instances -- the materialOverrides path.
 pathtracer_add_check(integrator_validate LINK pathtracer_core ASSETS)
 pathtracer_add_check(io_validate LINK pathtracer_core ASSETS)
+add_dependencies(io_validate generated_assets)
 
 # The viewer's GL display path run in a hidden context against the CPU encode; each check skips where no context can be created.
 pathtracer_add_check(display_gl_validate LINK pathtracer_gl)

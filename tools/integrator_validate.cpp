@@ -1178,7 +1178,8 @@ PT_CHECK(emission_returns_luminance_times_colour, Slow, Statistical) {
     }
     // One untinted factor between 1 - F at normal incidence and 1 - F at the 36x24 mm film corner's obliquity, which bounds every pixel.
     const float cornerMu = kFocalLengthMm / std::sqrt((kFocalLengthMm * kFocalLengthMm) + (18.0F * 18.0F) + (12.0F * 12.0F));
-    const float coatIor = pathtracer::scene::OpenPbrInputs<pathtracer::scene::Constant>{}.coatIor;  // the clear coat keeps the default
+    const pathtracer::scene::OpenPbrInputs<pathtracer::scene::Constant> defaults{};
+    const float coatIor = defaults.coatIor;  // the clear coat keeps the default
     const double ratioHalf = t * clearRatio.standardError();
     PT_EXPECT(ctx, std::abs(clearTint.mean()) <= t * clearTint.standardError() &&
                        clearRatio.mean() <= 1.0 - pathtracer::scene::fresnelDielectric(1.0F, 1.0F, coatIor) + ratioHalf &&
@@ -1517,10 +1518,8 @@ PT_CHECK(texture_binding_resolution, Fast, Exact) {
                                          MeshInstance{makeMaterial(1.0F), glm::mat4(1.0F), "beta"}};
     };
     using pathtracer::config::TextureConfig;
-    const auto apply = [&](std::vector<MeshInstance>& instances,
-                           const std::map<std::string, std::map<std::string, TextureConfig>>& textures) {
-        return pathtracer::scene::bindSceneTextures(instances, textures, root.string());
-    };
+    using pathtracer::scene::bindSceneTextures;
+    const std::string assetRoot = root.string();
     const TextureConfig file{exr, std::nullopt, 0, std::nullopt};
     const auto texelOf = [](const TextureHandle* handle) { return pathtracer::gfx::sampleTexture(**handle, glm::vec2(0.5F)); };
     const auto channelsOf = [](const TextureHandle* handle) { return pathtracer::gfx::readTexels(**handle).value().channels; };
@@ -1534,7 +1533,7 @@ PT_CHECK(texture_binding_resolution, Fast, Exact) {
     PT_EXPECT(ctx, written, "could not write the override EXR");
     std::vector<MeshInstance> instances = makeInstances();
     const TextureConfig packed{exr, std::nullopt, 1, std::nullopt};
-    PT_EXPECT(ctx, apply(instances, {{"beta", {{"base_color", file}, {"specular_roughness", file}, {"base_metalness", packed}}}}),
+    PT_EXPECT(ctx, bindSceneTextures(instances, {{"beta", {{"base_color", file}, {"specular_roughness", file}, {"base_metalness", packed}}}}, assetRoot),
               "a valid override was rejected");
     const TextureHandle* baseColor1 = std::get_if<TextureHandle>(&instances[1].material.baseColor);
     const TextureHandle* baseColor2 = std::get_if<TextureHandle>(&instances[2].material.baseColor);
@@ -1560,14 +1559,14 @@ PT_CHECK(texture_binding_resolution, Fast, Exact) {
     PT_EXPECT(ctx, instances[0].material.baseColor == makeMaterial(1.0F).baseColor, "the override leaked onto alpha, which it does not name");
     // geometry_coat_normal is the coat's own normal input: a bump on it reaches the coat's sources and leaves the base's alone.
     std::vector<MeshInstance> coatBumped = makeInstances();
-    PT_EXPECT(ctx, apply(coatBumped, {{"alpha", {{"geometry_coat_normal", TextureConfig{std::nullopt, std::nullopt, 0, pathtracer::config::BumpConfig{exr, 0.01F}}}}}}),
+    PT_EXPECT(ctx, bindSceneTextures(coatBumped, {{"alpha", {{"geometry_coat_normal", TextureConfig{std::nullopt, std::nullopt, 0, pathtracer::config::BumpConfig{exr, 0.01F}}}}}}, assetRoot),
               "a bump on geometry_coat_normal was rejected");
     PT_EXPECT(ctx, coatBumped[0].material.geometryCoatNormal.height && coatBumped[0].material.geometryCoatNormal.heightMetres == 0.01F &&
                        !coatBumped[0].material.geometryNormal.height,
               "geometry_coat_normal's bump did not reach the coat's normal input alone");
     // A frame's normal and tangent inputs bind field by field: neither replaces the other, and the coat's tangent stays the coat's.
     std::vector<MeshInstance> oriented = makeInstances();
-    PT_EXPECT(ctx, apply(oriented, {{"alpha", {{"geometry_tangent", file}, {"geometry_normal", file}, {"geometry_coat_tangent", file}}}}),
+    PT_EXPECT(ctx, bindSceneTextures(oriented, {{"alpha", {{"geometry_tangent", file}, {"geometry_normal", file}, {"geometry_coat_tangent", file}}}}, assetRoot),
               "tangent maps beside a normal map were rejected");
     PT_EXPECT(ctx, oriented[0].material.geometryNormal.tangent && oriented[0].material.geometryNormal.map &&
                        oriented[0].material.geometryCoatNormal.tangent && !oriented[0].material.geometryCoatNormal.map,
@@ -1575,22 +1574,22 @@ PT_CHECK(texture_binding_resolution, Fast, Exact) {
 
     std::cout << "  the stderr diagnostics below are expected: they are the function under test refusing a bad scene\n";
     std::vector<MeshInstance> untouched = makeInstances();
-    PT_EXPECT(ctx, !apply(untouched, {{"delta", {{"base_color", file}}}}), "a key naming no node was accepted");
+    PT_EXPECT(ctx, !bindSceneTextures(untouched, {{"delta", {{"base_color", file}}}}, assetRoot), "a key naming no node was accepted");
     // A pre-OpenPBR slot name binds nothing: rejected rather than loading a map no input reads.
-    PT_EXPECT(ctx, !apply(untouched, {{"beta", {{"baseColorTexture", file}}}}), "a retired slot name was accepted");
-    PT_EXPECT(ctx, !apply(untouched, {{"beta", {{"base_color", TextureConfig{"does_not_exist.exr", std::nullopt, 0, std::nullopt}}}}}),
+    PT_EXPECT(ctx, !bindSceneTextures(untouched, {{"beta", {{"baseColorTexture", file}}}}, assetRoot), "a retired slot name was accepted");
+    PT_EXPECT(ctx, !bindSceneTextures(untouched, {{"beta", {{"base_color", TextureConfig{"does_not_exist.exr", std::nullopt, 0, std::nullopt}}}}}, assetRoot),
               "a missing texture file was accepted");
     // A normal map is data: naming a colour space for it asks for a conversion that would corrupt every direction it encodes.
-    PT_EXPECT(ctx, !apply(untouched, {{"beta", {{"geometry_normal", TextureConfig{exr, "ACEScg", 0, std::nullopt}}}}}),
+    PT_EXPECT(ctx, !bindSceneTextures(untouched, {{"beta", {{"geometry_normal", TextureConfig{exr, "ACEScg", 0, std::nullopt}}}}}, assetRoot),
               "a colour space on a data input was accepted");
     // A channel picks one of a scalar input's R, G, B; a colour input reads all three, and only a normal input takes a bump.
-    PT_EXPECT(ctx, !apply(untouched, {{"beta", {{"base_color", TextureConfig{exr, std::nullopt, 1, std::nullopt}}}}}),
+    PT_EXPECT(ctx, !bindSceneTextures(untouched, {{"beta", {{"base_color", TextureConfig{exr, std::nullopt, 1, std::nullopt}}}}}, assetRoot),
               "a channel on a colour input was accepted");
-    PT_EXPECT(ctx, !apply(untouched, {{"beta", {{"base_weight", TextureConfig{exr, std::nullopt, 0, pathtracer::config::BumpConfig{exr, 1.0F}}}}}}),
+    PT_EXPECT(ctx, !bindSceneTextures(untouched, {{"beta", {{"base_weight", TextureConfig{exr, std::nullopt, 0, pathtracer::config::BumpConfig{exr, 1.0F}}}}}}, assetRoot),
               "a bump on an input other than a normal input was accepted");
     // A bulk's subsurface is a medium resolved where a path enters it, so a texture on its weight binds as a thin wall's does.
     std::vector<MeshInstance> bulk = makeInstances();
-    PT_EXPECT(ctx, apply(bulk, {{"beta", {{"subsurface_weight", file}, {"subsurface_radius", file}}}}) &&
+    PT_EXPECT(ctx, bindSceneTextures(bulk, {{"beta", {{"subsurface_weight", file}, {"subsurface_radius", file}}}}, assetRoot) &&
                        std::holds_alternative<TextureHandle>(bulk[1].material.subsurfaceWeight) &&
                        std::holds_alternative<TextureHandle>(bulk[1].material.subsurfaceRadius),
               "a bulk material's subsurface_weight or subsurface_radius texture did not bind");
@@ -1599,15 +1598,15 @@ PT_CHECK(texture_binding_resolution, Fast, Exact) {
     for (MeshInstance& instance : sheets) {
         instance.material.geometryThinWalled = true;
     }
-    PT_EXPECT(ctx, apply(sheets, {{"beta", {{"subsurface_weight", file}, {"geometry_opacity", file}}}}),
+    PT_EXPECT(ctx, bindSceneTextures(sheets, {{"beta", {{"subsurface_weight", file}, {"geometry_opacity", file}}}}, assetRoot),
               "subsurface_weight and geometry_opacity textures on a thin wall were rejected");
     PT_EXPECT(ctx, std::holds_alternative<TextureHandle>(sheets[1].material.subsurfaceWeight) &&
                        std::holds_alternative<TextureHandle>(sheets[1].material.geometryOpacity),
               "a thin wall's subsurface_weight or geometry_opacity texture did not bind");
     // MaterialX declares geometry_thin_walled uniform: a texture on it is refused, not read as a constant.
-    PT_EXPECT(ctx, !apply(sheets, {{"beta", {{"geometry_thin_walled", file}}}}), "a texture on the uniform geometry_thin_walled was accepted");
+    PT_EXPECT(ctx, !bindSceneTextures(sheets, {{"beta", {{"geometry_thin_walled", file}}}}, assetRoot), "a texture on the uniform geometry_thin_walled was accepted");
     // alpha is valid and sorts first, so a non-atomic implementation would have bound it before beta's missing file failed.
-    PT_EXPECT(ctx, !apply(untouched, {{"alpha", {{"base_color", file}}}, {"beta", {{"base_color", TextureConfig{"missing.exr", std::nullopt, 0, std::nullopt}}}}}),
+    PT_EXPECT(ctx, !bindSceneTextures(untouched, {{"alpha", {{"base_color", file}}}, {"beta", {{"base_color", TextureConfig{"missing.exr", std::nullopt, 0, std::nullopt}}}}}, assetRoot),
               "a scene with one bad entry was accepted");
     PT_EXPECT(ctx, untouched[0].material.baseColor == makeMaterial(1.0F).baseColor,
               "a rejected scene still rebound alpha: validation must finish before any instance changes");
@@ -1623,10 +1622,10 @@ PT_CHECK(texture_binding_resolution, Fast, Exact) {
         pathtracer::gfx::ImageRole::Colour);
     std::vector<MeshInstance> clamped = makeInstances();
     const bool excursionBound =
-        excursionWritten && apply(clamped, {{"alpha", {{"base_color", TextureConfig{excursion, std::nullopt, 0, std::nullopt}}}}});
+        excursionWritten && bindSceneTextures(clamped, {{"alpha", {{"base_color", TextureConfig{excursion, std::nullopt, 0, std::nullopt}}}}}, assetRoot);
     const glm::vec3 resolved = resolveInputs(clamped[0].material, glm::vec2(0.5F), {}, Rgb(1.0F)).baseColor.vec3();
     PT_EXPECT(ctx, excursionBound && resolved == glm::vec3(1.0F, 0.0F, 0.5F), "an out-of-range base_color texel was not clamped into [0, 1]");
-    PT_EXPECT(ctx, nonFiniteWritten && !apply(untouched, {{"alpha", {{"base_color", TextureConfig{nonFinite, std::nullopt, 0, std::nullopt}}}}}),
+    PT_EXPECT(ctx, nonFiniteWritten && !bindSceneTextures(untouched, {{"alpha", {{"base_color", TextureConfig{nonFinite, std::nullopt, 0, std::nullopt}}}}}, assetRoot),
               "a texture with a non-finite texel was bound");
     std::filesystem::remove(root / excursion);
     std::filesystem::remove(root / nonFinite);

@@ -6,13 +6,12 @@
 *.exr
 
 /build
+/docs
 
 __pycache__/
 *.egg-info/
 *.*_cache/
 
-!**/cornell/*.gltf
-!**/cornell/*.bin
-!**/macbeth/*.gltf
-!**/macbeth/*.bin
-!assets/textures/republiqueHDR_2k.exr
+!**/cornell/*.*
+!**/macbeth/*.*
+!**/republique.exr

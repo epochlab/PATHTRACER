@@ -766,9 +766,9 @@ pathtracer::debug::PixelProbeSample samplePixelProbe(
 }
 
 // Re-uploads only when the displayed image's contents changed: re-sending texels the GPU already holds is work without a reason.
-void ensurePathTraceDisplayTexture(AppResources& app, const DisplayedAovSource& source, int samples) {
+unsigned int ensurePathTraceDisplayTexture(AppResources& app, const DisplayedAovSource& source, int samples) {
     if (app.pathTraceDisplayTexture.has_value() && app.pathTraceDisplayed == source) {
-        return;
+        return app.pathTraceDisplayTexture->id();
     }
     const pathtracer::gfx::HdrImage& image = *source.image;
     // Started after the cache-key check, never before: on a hit this does nothing and must report 0, not the last real upload's cost.
@@ -795,6 +795,7 @@ void ensurePathTraceDisplayTexture(AppResources& app, const DisplayedAovSource& 
     app.pathTraceDisplayTexture->setWrapsHorizontally(source.wrapsHorizontally);
     app.pathTraceDisplayed = source;
     app.bloomStale = true;
+    return app.pathTraceDisplayTexture->id();
 }
 
 // Clears the whole viewport, so the letterbox bars are black and an AOV with no buffer leaves no stale contents on screen.
@@ -818,7 +819,7 @@ void presentFrame(AppResources& app,
         return;
     }
     pathtracer::gfx::drawImageBounds(imageRect, 0);
-    ensurePathTraceDisplayTexture(app, source, pathTraceSnapshot != nullptr ? pathTraceSnapshot->samples : 0);
+    const unsigned int displayTexture = ensurePathTraceDisplayTexture(app, source, pathTraceSnapshot != nullptr ? pathTraceSnapshot->samples : 0);
     const bool isPicture = pathtracer::debug::aovIsPicture(aovId);
     app.ocioTransform.setActiveLut(isPicture ? app.userLut
                                               : pathtracer::gfx::OcioDisplayTransform::Lut::Raw);
@@ -830,7 +831,6 @@ void presentFrame(AppResources& app,
     app.ocioTransform.setInvert(app.invert);
     // The picture only -- an artistic lens effect over the rendered image, not meaningful on a raw data AOV like Normal/Depth/Albedo.
     app.ocioTransform.setAberration(isPicture ? app.aberrationStrength : 0.0F);
-    const unsigned int displayTexture = app.pathTraceDisplayTexture->id();
     // Built only on a new upload, before bind() and draw() rebind its units, as the pyramid of the image's own lattice.
     const bool bloomOn = isPicture && app.bloomStrength > 0.0F;
     if (bloomOn && app.bloomStale) {
@@ -1003,7 +1003,7 @@ void updateHud(AppResources& app, const pathtracer::platform::Window& window,
     const pathtracer::debug::SceneStats sceneStats{
         static_cast<int>(app.scene.model.instances.size()),
         app.scene.totalTriangles,
-        app.scene.totalTriangles * 3,  // "Points": total vertex-index count, i.e. 3 per triangle
+        3LL * app.scene.totalTriangles,  // "Points": total vertex-index count, i.e. 3 per triangle
         app.imageWidth,
         app.imageHeight,
     };
@@ -1280,7 +1280,7 @@ void waitForPreviousFrame(AppResources& app) {
 }
 
 // Paces to the vblank, drains the previous frame's fence, polls input and ticks the clocks; returns this frame's dt in seconds.
-float beginFrame(pathtracer::platform::Window& window, pathtracer::platform::DisplayLink& displayLink, AppResources& app) {
+float beginFrame(const pathtracer::platform::Window& window, pathtracer::platform::DisplayLink& displayLink, AppResources& app) {
     // Every stage zeroed first: one that does not run must read 0, or the dashboard reports the last time it did as if it still were.
     app.stages = {};
     {
@@ -1520,14 +1520,9 @@ std::optional<Options> parseOptions(int argc, char** argv) {
 }
 
 // The checks that need both configs but no GL object: each rejects a run that would start and then never produce what was asked.
-bool validStartup(const Options& options, const std::optional<pathtracer::config::SceneConfig>& sceneConfig,
-                  const std::optional<pathtracer::config::ProfileConfig>& profileConfig) {
-    if (!sceneConfig || !profileConfig) {
-        std::cerr << "main: scene/profile config load failed, aborting startup\n";
-        return false;
-    }
+bool validStartup(const Options& options, const pathtracer::config::ProfileConfig& profileConfig) {
     // -size and -spp replaced counts loadProfileConfig validated, so their cross-constraints are checked again.
-    if (!pathtracer::config::validCounts(profileConfig->render, profileConfig->pathTracer, "the profile under command-line overrides")) {
+    if (!pathtracer::config::validCounts(profileConfig.render, profileConfig.pathTracer, "the profile under command-line overrides")) {
         return false;
     }
     if (options.benchLogPath.empty() && !options.benchAovs.empty()) {
@@ -1535,20 +1530,20 @@ bool validStartup(const Options& options, const std::optional<pathtracer::config
         return false;
     }
     if (!options.benchLogPath.empty() &&
-        (profileConfig->pathTracer.samplesPerPixel <= 0 ||
+        (profileConfig.pathTracer.samplesPerPixel <= 0 ||
          !aovNeedsLightTransport(static_cast<pathtracer::debug::AovId>(
-             options.benchAovs.empty() ? profileConfig->render.defaultAov : options.benchAovs.front())))) {
+             options.benchAovs.empty() ? profileConfig.render.defaultAov : options.benchAovs.front())))) {
         // An unbounded accumulation never ends and a G-buffer AOV parks the driver, so neither is a benchmark workload.
         std::cerr << "main: -bench needs samplesPerPixel > 0 and a path-traced first AOV\n";
         return false;
     }
-    if (!profileConfig->denoiser.enabled && std::find(options.benchAovs.begin(), options.benchAovs.end(),
+    if (!profileConfig.denoiser.enabled && std::find(options.benchAovs.begin(), options.benchAovs.end(),
                                                       static_cast<int>(pathtracer::debug::AovId::Denoised)) != options.benchAovs.end()) {
         std::cerr << "main: -bench-aovs names denoised, but the profile disables the denoiser\n";
         return false;
     }
     if (!std::all_of(options.benchAovs.begin(), options.benchAovs.end(), [&](int aov) {
-            return pathtracer::debug::aovSupportsLattice(static_cast<pathtracer::debug::AovId>(aov), profileConfig->camera.pixelLattice);
+            return pathtracer::debug::aovSupportsLattice(static_cast<pathtracer::debug::AovId>(aov), profileConfig.camera.pixelLattice);
         })) {
         std::cerr << "main: -bench-aovs names an AOV the profile's pixelLattice cannot render\n";
         return false;
@@ -1641,7 +1636,12 @@ int main(int argc, char** argv) {
     if (profileConfig && sceneConfig) {
         pathtracer::config::applySceneCamera(*sceneConfig, *profileConfig);
     }
-    const int exitCode = validStartup(*options, sceneConfig, profileConfig)
+    if (!sceneConfig || !profileConfig) {
+        std::cerr << "main: scene/profile config load failed, aborting startup\n";
+        glfwTerminate();
+        return EXIT_FAILURE;
+    }
+    const int exitCode = validStartup(*options, *profileConfig)
                              ? runApp(*options, *sceneConfig, *profileConfig, argc, argv)
                              : EXIT_FAILURE;
     glfwTerminate();

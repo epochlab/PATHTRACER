@@ -187,7 +187,7 @@ PT_CHECK(encode_matches_whole_image_transform, Fast, Exact) {
     PT_EXPECT(ctx, outOfBound == 0, std::to_string(outOfBound) + " codes lie beyond the dither's reach of their value");
     std::vector<float> raw = mapped;
     pathtracer::gfx::applyOcioDisplayTransform(raw, kWidth, kHeight, pathtracer::gfx::OcioDisplayTransform::Lut::Raw);
-    PT_EXPECT(ctx, raw == mapped, "the Raw LUT must leave every value untouched");
+    PT_EXPECT(ctx, std::ranges::equal(raw, mapped), "the Raw LUT must leave every value untouched");
 }
 
 // --- Dither: one 128x128 tile of the mask, so every quantile of the TPDF appears exactly once in each test field.

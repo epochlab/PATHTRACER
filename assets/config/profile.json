@@ -10,11 +10,11 @@
         "shutterSeconds": 0.008,
         "iso": 400.0,
         "lens": {
-            "projection": "omnidirectional",
+            "projection": "rectilinear",
             "maxFieldOfViewDegrees": 180.0,
             "radialCoefficients": [0.0, 0.0, 0.0, 0.0]
         },
-        "pixelLattice": "hexagonal",
+        "pixelLattice": "square",
         "acceptanceAngleDegrees": 0.0
     },
     "controls": {
@@ -60,5 +60,8 @@
     },
     "performanceMonitor": {
         "samplesPerSecond": 1000.0
+    },
+    "tangentMesh": {
+        "segments": 32
     }
 }

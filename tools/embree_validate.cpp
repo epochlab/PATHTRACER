@@ -133,7 +133,6 @@ std::vector<AnalyticShape> makeSyntheticShapes(std::mt19937& rng) {
 struct AnalyticHit {
     double t;
     int shape;
-    double margin;  // distance from the nearest shape boundary along the hit's own measure, relative to its radius
 };
 
 std::optional<AnalyticHit> nearestShape(const std::vector<AnalyticShape>& shapes, const Ray& ray, double& closestMargin) {
@@ -171,7 +170,7 @@ std::optional<AnalyticHit> nearestShape(const std::vector<AnalyticShape>& shapes
         }
         closestMargin = std::min(closestMargin, margin);
         if (t && (!nearest || *t < nearest->t)) {
-            nearest = AnalyticHit{*t, static_cast<int>(i), margin};
+            nearest = AnalyticHit{*t, static_cast<int>(i)};
         }
     }
     return nearest;

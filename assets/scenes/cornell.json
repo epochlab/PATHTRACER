@@ -5,7 +5,7 @@
         "rotation": [0.0, 0.0, 0.0]
     },
     "environment": {
-        "hdriPath": "textures/republiqueHDR_2k.exr",
+        "hdriPath": "textures/republique.exr",
         "lux": 405.6
     },
     "materialPath": "materials/clay.json",
@@ -22,5 +22,10 @@
             "illuminant": "LED-B3",
             "lumens": 880.3
         }
-    ]
+    ],
+    "camera": {
+        "position": [0.0, 0.0, 6.5],
+        "rotation": [0.0, 0.0, 0.0],
+        "farClip": 100.0
+    }
 }

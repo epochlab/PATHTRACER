@@ -7,9 +7,11 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -60,7 +62,7 @@ constexpr double kBlackmanHarrisA3 = 0.01168;
 constexpr int kFilterCdfKnots = 64;
 
 // CDF of |x| / kFilterRadius from the window's closed-form integral: the window spans t in [0, 1] centred at 0.5, so |x| = 0 maps there.
-std::array<float, kFilterCdfKnots> buildFilterCdf() {
+std::array<float, kFilterCdfKnots> buildFilterCdf() noexcept {
     constexpr double kTwoPi = 2.0 * std::numbers::pi;
     const auto integral = [](double t) {
         return (kBlackmanHarrisA0 * t) - (kBlackmanHarrisA1 * std::sin(kTwoPi * t) / kTwoPi) +
@@ -79,7 +81,7 @@ std::array<float, kFilterCdfKnots> buildFilterCdf() {
 }
 
 // CDF of r / kFilterRadius for the radially symmetric window on the disc, int_0^u f(s) s ds: the area element weights f by s.
-std::array<float, kFilterCdfKnots> buildRadialFilterCdf() {
+std::array<float, kFilterCdfKnots> buildRadialFilterCdf() noexcept {
     // f(u) = w(1/2 + u/2) = a0 + sum a_k cos(k pi u), each odd term's sign flipped by the half-period shift.
     const std::array<double, 3> coefficients{kBlackmanHarrisA1, kBlackmanHarrisA2, kBlackmanHarrisA3};
     // int_0^u s cos(w s) ds = u sin(w u) / w + (cos(w u) - 1) / w^2, by parts.
@@ -222,7 +224,7 @@ glm::mat2x3 spreadAcross(const glm::vec3& dir, float spread) {
 
 // The index ratio etaI/etaT a crossing bends by, from wo's side: the base dielectric's, 1 through a thin wall.
 float bendRatio(const NormalMappedBsdf& bsdf) {
-    const BsdfClosure& base = !bsdf.perturbed || bsdf.lambdaP > 0.0F ? bsdf.facet : bsdf.viaWall;
+    const BsdfClosure& base = bsdf.viaWall && !(bsdf.lambdaP > 0.0F) ? *bsdf.viaWall : bsdf.facet;
     return base.thinWalled ? 1.0F : base.dielectric.etaI / base.dielectric.etaT;
 }
 
@@ -391,6 +393,77 @@ void recordGuideSamples(const PathGraph& graph, const SampledWavelengths& lambda
     guide.records.zeros.insert(guide.records.zeros.end(), empty, empty + zeros);
 }
 
+// A node's MIS-weighted lanes; split holds them per lobe group where a surface evaluation carries the light.
+struct WeighedNode {
+    SampledSpectrum contribution{0.0F};
+    BsdfEval split{};
+};
+
+WeighedNode weighNode(const PathGraph& graph, const LightNode& node) {
+    WeighedNode result;
+    SampledSpectrum& contribution = result.contribution;
+    BsdfEval& weighted = result.split;
+    switch (node.technique) {
+        case LightTechnique::BsdfHit:
+            // Power heuristic (Veach 1997): full weight after the camera or a delta draw; a covered chain against the walk's density.
+            contribution = node.covered ? node.radiance * (node.lightPdf > 0.0F ? powerHeuristic(node.bsdfPdf, node.lightPdf) : 1.0F)
+                                        : node.radiance * hitWeight(graph, graph.vertices[static_cast<std::size_t>(node.parent)], node.lightPdf);
+            break;
+        case LightTechnique::Emission:
+            contribution = node.radiance;
+            break;
+        case LightTechnique::SurfaceNee: {
+            const std::span<const WalkOrder> orders{graph.orders.data() + node.ordersBegin, node.ordersEnd - node.ordersBegin};
+            weighted = weighOrders(orders, node.lightPdf, node.mix);
+            contribution = (node.farSide ? weighted.transmission : weighted.diffuse + weighted.specular) * node.radiance;
+            break;
+        }
+        case LightTechnique::VolumeNee:
+            contribution = node.radiance * (node.phase * powerHeuristic(node.lightPdf, node.mix.density(node.phase)) / node.lightPdf);
+            break;
+        case LightTechnique::Manifold: {
+            // Hanika et al. 2015's MIS with the continuation: a fold's density vanishes, so the drawn chain carries it there.
+            const float weight = powerHeuristic(node.lightPdf, node.bsdfPdf);
+            if (node.ordersBegin == node.ordersEnd) {
+                contribution = node.radiance * weight;
+            } else {
+                weighted = graph.orders[node.ordersBegin].exits;
+                weighted.diffuse *= weight;
+                weighted.specular *= weight;
+                weighted.transmission *= weight;
+                contribution = (node.farSide ? weighted.transmission : weighted.diffuse + weighted.specular) * node.radiance;
+            }
+            break;
+        }
+    }
+    return result;
+}
+
+// Adds a node's light to its transport-component lane.
+void routeNode(const LightNode& node, const BsdfEval& weighted, const Rgb& rgb, const SampledWavelengths& lambda, TraceResult& result) {
+    switch (node.route) {
+        case Route::Bucket:
+            addToBucket(result, node.bucket, rgb, node.direct);
+            break;
+        case Route::DirectVolume:
+            result.directVolume += rgb;
+            break;
+        case Route::DirectRefraction:
+            result.refraction += rgb;
+            break;
+        case Route::DirectLobes:
+            // Bounce 0 splits NEE by the lobe that carried it, not the continuation's lobe.
+            result.directDiffuse += toScene(weighted.diffuse * node.radiance, lambda);
+            result.directSpecular += toScene(weighted.specular * node.radiance, lambda);
+            break;
+        case Route::IndirectLobes:
+            // A chain's light at bounce 0 is indirect, split by the lobe that carried it as a drawn continuation would be.
+            result.indirectDiffuse += toScene(weighted.diffuse * node.radiance, lambda);
+            result.indirectSpecular += toScene(weighted.specular * node.radiance, lambda);
+            break;
+    }
+}
+
 // The path's MIS after construction, each node weighed and routed in order; a training pass's guide gets the path's segments.
 void evaluatePathGraph(PathGraph& graph, const SampledWavelengths& lambda, ChunkGuide* guide, TraceResult& result, ProfileTag* tag) {
     if (guide != nullptr) {
@@ -398,70 +471,16 @@ void evaluatePathGraph(PathGraph& graph, const SampledWavelengths& lambda, Chunk
         graph.scattered.assign(graph.vertices.size() + 1, SampledSpectrum(0.0F));
     }
     for (const LightNode& node : graph.lights) {
-        BsdfEval weighted{};
-        SampledSpectrum contribution(0.0F);
-        switch (node.technique) {
-            case LightTechnique::BsdfHit:
-                // Power heuristic (Veach 1997): full weight after the camera or a delta draw; a covered chain against the walk's density.
-                contribution = node.covered ? node.radiance * (node.lightPdf > 0.0F ? powerHeuristic(node.bsdfPdf, node.lightPdf) : 1.0F)
-                                            : node.radiance * hitWeight(graph, graph.vertices[static_cast<std::size_t>(node.parent)], node.lightPdf);
-                break;
-            case LightTechnique::Emission:
-                contribution = node.radiance;
-                break;
-            case LightTechnique::SurfaceNee: {
-                const std::span<const WalkOrder> orders{graph.orders.data() + node.ordersBegin, node.ordersEnd - node.ordersBegin};
-                weighted = weighOrders(orders, node.lightPdf, node.mix);
-                contribution = (node.farSide ? weighted.transmission : weighted.diffuse + weighted.specular) * node.radiance;
-                break;
-            }
-            case LightTechnique::VolumeNee:
-                contribution = node.radiance * (node.phase * powerHeuristic(node.lightPdf, node.mix.density(node.phase)) / node.lightPdf);
-                break;
-            case LightTechnique::Manifold: {
-                // Hanika et al. 2015's MIS with the continuation: a fold's density vanishes, so the drawn chain carries it there.
-                const float weight = powerHeuristic(node.lightPdf, node.bsdfPdf);
-                if (node.ordersBegin == node.ordersEnd) {
-                    contribution = node.radiance * weight;
-                } else {
-                    weighted = graph.orders[node.ordersBegin].exits;
-                    weighted.diffuse *= weight;
-                    weighted.specular *= weight;
-                    weighted.transmission *= weight;
-                    contribution = (node.farSide ? weighted.transmission : weighted.diffuse + weighted.specular) * node.radiance;
-                }
-                break;
-            }
-        }
+        const WeighedNode weighed = weighNode(graph, node);
         // A hit arrives at the segment after its parent, MIS-weighted already (Open PGL's miWeight 1); NEE leaves from its own vertex.
         if (guide != nullptr) {
             const auto parent = static_cast<std::size_t>(node.parent);
             const bool hit = node.technique == LightTechnique::BsdfHit || node.technique == LightTechnique::Emission;
-            (hit ? graph.direct[parent + 1] : graph.scattered[parent]) += contribution;
+            (hit ? graph.direct[parent + 1] : graph.scattered[parent]) += weighed.contribution;
         }
-        const Rgb rgb = toScene(contribution, lambda);
+        const Rgb rgb = toScene(weighed.contribution, lambda);
         result.radiance += rgb;
-        switch (node.route) {
-            case Route::Bucket:
-                addToBucket(result, node.bucket, rgb, node.direct);
-                break;
-            case Route::DirectVolume:
-                result.directVolume += rgb;
-                break;
-            case Route::DirectRefraction:
-                result.refraction += rgb;
-                break;
-            case Route::DirectLobes:
-                // Bounce 0 splits NEE by the lobe that carried it, not the continuation's lobe.
-                result.directDiffuse += toScene(weighted.diffuse * node.radiance, lambda);
-                result.directSpecular += toScene(weighted.specular * node.radiance, lambda);
-                break;
-            case Route::IndirectLobes:
-                // A chain's light at bounce 0 is indirect, split by the lobe that carried it as a drawn continuation would be.
-                result.indirectDiffuse += toScene(weighted.diffuse * node.radiance, lambda);
-                result.indirectSpecular += toScene(weighted.specular * node.radiance, lambda);
-                break;
-        }
+        routeNode(node, weighed.split, rgb, lambda, result);
     }
     if (guide != nullptr) {
         const ProfileScope scope(tag, Zone::PathGuiding);
@@ -498,829 +517,1146 @@ float obscuranceAlong(Ray ray, const PassThroughScene& scene, float maxDistance)
     return ao + transmittance;
 }
 
-// dirFootprint: the primary ray's direction offsets across its stratum, filtering bounce 0; a ray cone carries it on over N = 1/invSamples.
+// What every path of a pass reads and none writes.
+struct PassContext {
+    const PassThroughScene& scene;
+    const std::vector<int>& instanceLightIndex;
+    const LightSet& lights;
+    const CasterSet& casters;
+    const PathTraceSettings& settings;
+    bool showSky;
+    float invSamples;  // 1/N: a ray cone carries one sample's footprint on over the N of a pixel's estimate
+};
+
+// One worker's buffers, reused by every path of its chunk so that none allocates once warm.
+struct ChunkScratch {
+    std::vector<MediumEntry> mediumStack;  // the interiors the path is inside, innermost last
+    PathGraph graph;
+    ManifoldScratch manifold;
+    std::optional<ChunkGuide> guide;
+    pathtracer::debug::RayCounts rays;
+};
+
+// A sample's streams, one per estimator whose draw count varies, so that none shifts another's dimensions.
+struct SampleStreams {
+    Sampler path;
+    Sampler volume;
+    Sampler walk;
+    Sampler guide;
+    Sampler manifold;
+    glm::vec2 ao;
+    glm::vec2 fresnel;
+    SampledWavelengths lambda;
+};
+
+struct PrimarySample {
+    Ray ray;
+    glm::mat2x3 dirFootprint;  // the ray's direction offsets across its stratum, filtering bounce 0
+    float pixelSolidAngle;     // a lobe denser than its inverse stays open in the feature chain; read only with denoiser features
+};
+
+// What ended a ray segment: a scattering in a VDB medium or in the interior it ran through, else its hit or a miss.
+enum class SegmentEnd { Surface, Volume, Walk };
+
+struct Segment {
+    std::optional<Hit> hit;
+    const HomogeneousMedium* medium;  // the interior it ran through, nullptr outside every one
+    bool inWalk;                      // that interior scatters
+    SampledSpectrum odds{0.0F};       // a walk's lane selection odds
+    SegmentEnd end = SegmentEnd::Surface;
+    float t = std::numeric_limits<float>::infinity();  // the end's ray parameter, unbounded at a miss
+    float g = 0.0F;                                    // a VDB scattering's asymmetry
+};
+
+// A scattering in a VDB medium; guideOdds is the guide's share of the continuation's draw.
+struct VolumeVertex {
+    glm::vec3 position;
+    glm::vec3 dir;
+    float g;
+    int vertex;
+    float guideOdds;
+};
+
+// Where manifold NEE may start at a vertex, and the odds it fires at there.
+struct ManifoldFiring {
+    std::optional<ManifoldStart> start;  // unset where no walk may run
+    float odds = 0.0F;
+};
+
+// A surface hit's geometry, before its material is resolved.
+struct SurfaceHit {
+    const Hit& hit;
+    const ShadingTriangle& triangle;
+    std::size_t instance;
+    const Material& material;
+    float width;  // the ray cone's, at the hit
+    pathtracer::gfx::TextureFootprint footprint;
+    ShadingVertex shading;
+    glm::vec3 geoNormal{0.0F};  // the flat plane's, for light-leak rejection and ray-origin offsets: both need geometry
+};
+
+// A scattering surface vertex. closure is built once: the continuation draw and NEE share every wo-side lookup it holds.
+struct SurfaceVertex {
+    const SurfaceHit& at;
+    const OpenPbrInputs<Spectral>& inputs;
+    const MediumEntry* ambient;  // the medium beyond this boundary as seen from its inside
+    float ambientIor;
+    const ShadingFrame& frame;
+    const NormalMappedBsdf& closure;
+    glm::vec3 wo;
+    bool woAbove;  // one side rule for NEE and continuation: reflection lobes count on wo's geometric side, transmission across it
+    bool bulk;
+    std::optional<HomogeneousMedium> interior;  // the one a crossing enters, unset where the path is inside it or there is none
+};
+
+// The guide at a surface. It joins the closed-form techniques alone: deltas have no density to share, Smith walks only a proxy.
+struct SurfaceGuide {
+    float share = 0.0F;  // the closed-form techniques' selection mass
+    bool guiding = false;
+    bool resampled = false;  // RIS, where the closed forms' density is closed-form; a microsurface walk keeps one-sample MIS
+    float odds = 0.0F;       // one-sample MIS's odds of the guide
+    bool guided = false;     // one-sample MIS picked the guide
+};
+
+// A surface vertex's drawn continuation.
+struct SurfaceDraw {
+    std::optional<WalkVertex> revisit;  // where the draw's walk first returned to the facet: NEE resumes its later orders there
+    std::optional<BsdfSample> sample;
+    std::optional<BsdfSample> unguided;  // BSDF sampling's own weights for the drawn direction, where the guide changed them
+    std::optional<float> resampledPdf;   // RIS's effective density, which its estimate divides by and the guide trains on
+    ContinuationMix mix;                 // a one-sample guided draw's, over its walk orders in PathGraph::orders
+    std::size_t guidedBegin = 0;
+    std::size_t guidedEnd = 0;
+    glm::vec3 wi{0.0F};
+    bool crosses = false;
+    float bend = 1.0F;          // the index ratio etaI/etaT wi bends by: 1 unless it crosses, as through a thin wall
+    bool entersWalk = false;    // into a scattering interior
+    bool walkReflects = false;  // back into the scattering interior the path walks: part of the same one bounce
+    bool continues = false;     // a drawn direction with a density or delta of its own, not a window's undeviated pass
+    float pdf = 0.0F;           // the continuation's, 0 where none continues
+    bool delta = true;          // no density for a hit to weigh against
+    int vertex = 0;
+};
+
+// An RIS candidate for the closed-form group's draw (Herholz et al. 2025 eq. 9-14).
+struct GuideCandidate {
+    glm::vec3 wiLocal;
+    SampledSpectrum value;         // the closed forms' f cos at wiLocal
+    SampledSpectrum transmission;  // its transmission lobes' part
+    float closedPdf;               // the closed forms' density, their selection mass in it
+    float exitsPdf;                // the whole mixture's density
+    float guidePdf;
+    float target;
+    float weight;  // target over the candidates' balance density (eq. 9, 11)
+    LobeType type = LobeType::Diffuse;  // the drawn lobe and its density, which the guide's pick takes once picked
+    float lobePdf = 0.0F;
+};
+
+// One path from the camera: its state between vertices, and the stages each ray segment passes through.
 template <bool kProfiling>  // false compiles every zone out, so a closed monitor costs the path loop nothing
-TraceResult tracePath(const Ray& primaryRay, const glm::mat2x3& dirFootprint, float invSamples, float pixelSolidAngle,
-                       const PassThroughScene& scene, const std::vector<int>& instanceLightIndex, const LightSet& lights,
-                       bool showSky, const PathTraceSettings& settings, const SampledWavelengths& lambda,
-                       Sampler& sampler, Sampler& volumeSampler, Sampler& walkSampler, Sampler& guideSampler, glm::vec2 aoSample,
-                       glm::vec2 fresnelSample, std::vector<MediumEntry>& mediumStack, PathGraph& graph, ChunkGuide* guide,
-                       const CasterSet& casters, Sampler& manifoldSampler, ManifoldScratch& manifoldScratch, ProfileTag* profileTag,
-                       pathtracer::debug::RayCounts& __restrict rays) {
-    ProfileTag* const tag = kProfiling ? profileTag : nullptr;
-    const EmbreeAccel& accel = scene.accel;
-    const ManifoldContext manifold{scene, casters, lights, lambda, tag};
-    pathtracer::debug::setOwner(tag, pathtracer::debug::kCameraOwner);
-    const bool training = guide != nullptr && guide->training;
-    TraceResult result;
-    result.ao = 1.0F;  // background is fully unoccluded, matching the polarity in PathTraceResult
-    // Radiance per lane at the path's wavelengths; every lane is projected onto scene RGB through the sensor as it is recorded.
-    SampledSpectrum throughput(1.0F);
-    // Herholz et al. 2025 eq. 18: BSDF sampling's weight over the drawn one at each guided vertex, so roulette reads its albedo product.
-    SampledSpectrum rouletteCorrection(1.0F);
-    // (n_here / n_camera)^2: the inverse of the radiance compression the throughput carries across bulk boundaries (Veach 1997 5.2).
-    float etaScale = 1.0F;
-    Ray ray = primaryRay;
-    int bounce = 0;
-    // The ray cone (Amanatides 1984): width at ray.origin, spread^2 one sample's solid angle; a pinhole's starts at width 0.
-    float coneWidth = 0.0F;
-    float coneSpread = std::sqrt(glm::length(glm::cross(dirFootprint[0], dirFootprint[1])));
-    // Where the ray's current segment began: a ray continued past an absent surface or through a window keeps its origin.
-    float segmentStart = 0.0F;
-    // Past an absent surface or through a window's undeviated share: the same ray strictly past the hit, with no change to MIS state.
-    const auto continuePast = [&](float t) {
-        segmentStart = t;
-        ray.tMin = std::nextafter(t, std::numeric_limits<float>::infinity());
-    };
-    std::optional<PathBucket> pathBucket;  // unset until bounce 0 successfully samples a lobe
-    // The interiors the path is inside, innermost last: a bulk crossing removes its instance if present, else pushes it.
-    mediumStack.clear();
-    // The lane this path committed to at a dispersive interface, and its wavelength; unset, every lane follows the path.
-    std::optional<int> heroLane;
-    std::optional<float> heroNm;
-    // The instance whose walk bounce 0 entered, -1 once left: NEE at that walk's boundary is direct subsurface light.
-    int primaryWalk = -1;
-    // The ray leaving that walk, until its next vertex: its emitter or sky hit is direct subsurface light too.
-    bool leftPrimaryWalk = false;
-    // A hit ending a segment is direct when its segment leaves bounce 0's vertex, or for Subsurface the primary walk.
-    const auto directHit = [&] { return pathBucket == PathBucket::Subsurface ? leftPrimaryWalk : bounce == 1; };
-    // Shadow's lanes take a bounce-0 light estimator without its MIS weight: alone it estimates all direct light, occluded or not.
-    const auto recordShadow = [&](const SampledSpectrum& direct, const SampledSpectrum& visibility) {
-        result.shadowUnoccluded = luminance(toScene(direct, lambda));
-        result.shadowLost = luminance(toScene(direct * (1.0F - visibility), lambda));
-    };
-    // Techniques append to the graph and weigh nothing; the camera is vertex 0, a delta with no density for a hit to balance.
-    graph.clear();
+class PathTrace {
+public:
+    PathTrace(const PassContext& pass, const PrimarySample& primary, SampleStreams& streams, ChunkScratch& chunk, ProfileTag* tag)
+        : pass_(pass), primary_(primary), streams_(streams), lambda_(streams.lambda), mediumStack_(chunk.mediumStack), graph_(chunk.graph),
+          scratch_(chunk.manifold), guide_(chunk.guide ? &*chunk.guide : nullptr), rays_(chunk.rays), tag_(kProfiling ? tag : nullptr),
+          manifold_{pass.scene, pass.casters, pass.lights, streams.lambda, tag_}, training_(guide_ != nullptr && guide_->training),
+          ray_(primary.ray), coneSpread_(std::sqrt(glm::length(glm::cross(primary.dirFootprint[0], primary.dirFootprint[1])))),
+          featurePending_(pass.settings.denoiseFeatures) {}
+
+    TraceResult trace() {
+        pathtracer::debug::setOwner(tag_, pathtracer::debug::kCameraOwner);
+        result_.ao = 1.0F;  // background is fully unoccluded, matching the polarity in PathTraceResult
+        mediumStack_.clear();
+        // Techniques append to the graph and weigh nothing; the camera is vertex 0, a delta with no density for a hit to balance.
+        graph_.clear();
+        // The camera's throughput is 1: the ratio the first segment's scattering weight is taken against.
+        vertexAt(addVertex(glm::vec3(0.0F), 0.0F, true)).throughput = SampledSpectrum(1.0F);
+        // bounce 0 always traces: maxBounces counts secondary bounces, so maxBounces==0 is direct lighting with no continuation rays.
+        for (; bounce_ <= pass_.settings.maxBounces + 1; ++bounce_) {
+            if (!advance()) {
+                break;
+            }
+        }
+        result_.terminationBounce = bounce_;
+        const ProfileScope graphScope(tag_, Zone::PathGraph);
+        evaluatePathGraph(graph_, lambda_, training_ ? guide_ : nullptr, result_, tag_);
+        return result_;
+    }
+
+private:
+    // One segment and the event at its end; false ends the path, as each stage below does.
+    bool advance() {
+        const Segment segment = traceSegment();
+        if (segment.end == SegmentEnd::Volume) {
+            return scatterInVolume(segment);
+        }
+        if (segment.end == SegmentEnd::Walk) {
+            return collideInWalk(segment);
+        }
+        if (!segment.hit.has_value()) {
+            addSky();
+            return false;
+        }
+        return !addEmitterHit(*segment.hit) && meetSurface(segment, *segment.hit);
+    }
+
+    PathVertex& vertexAt(int vertex) { return graph_.vertices[static_cast<std::size_t>(vertex)]; }
+
     // Value-initialised, so every guide and training field starts unguided and untraced.
-    const auto addVertex = [&](const glm::vec3& position, float pdf, bool delta) {
-        PathVertex& vertex = graph.vertices.emplace_back();
+    int addVertex(const glm::vec3& position, float pdf, bool delta) {
+        PathVertex& vertex = graph_.vertices.emplace_back();
         vertex.position = position;
         vertex.pdf = pdf;
         vertex.drawPdf = pdf;
         vertex.delta = delta;
-        return static_cast<int>(graph.vertices.size()) - 1;
-    };
-    // The camera's throughput is 1: the ratio the first segment's scattering weight is taken against.
-    graph.vertices[static_cast<std::size_t>(addVertex(glm::vec3(0.0F), 0.0F, true))].throughput = SampledSpectrum(1.0F);
-    // The vertex whose drawn continuation the current ray is: a hit's MIS weighs against NEE from its shading position.
-    int misParent = 0;
-    // The chain since the vertex manifold NEE last could run at: its start, depth limit, continuation, density and firing odds there.
-    std::optional<ManifoldStart> chainStart;
-    int chainLimit = 0;
-    glm::vec3 chainDirection(0.0F);
-    float chainPdf = 0.0F;
-    float chainFiring = 0.0F;
-    const auto anchorChain = [&](std::optional<ManifoldStart> start, const glm::vec3& direction, float pdf, float firing) {
-        chainStart = start;
-        chainLimit = settings.maxBounces - bounce;
-        chainDirection = direction;
-        chainPdf = pdf;
-        chainFiring = firing;
-        manifoldScratch.chain.clear();
-        if (start) {
-            manifoldScratch.anchorMedia.assign(mediumStack.begin(), mediumStack.end());
-        }
-    };
-    // A caster chain to a light whose straight segment from its start meets a caster first is manifold NEE's too: MIS by its density.
-    const auto chainCovers = [&](const LightPoint& reached) {
-        const std::size_t chainLength = manifoldScratch.chain.size();
-        return chainStart && chainLength >= 1 && chainLength <= static_cast<std::size_t>(chainLimit) &&
-               profiled(tag, Zone::ManifoldNee, [&] { return throughCaster(manifold, *chainStart, reached, rays); });
-    };
-    // A light the continuation met: its density as NEE from misParent would have drawn it, or as the walk would have where it covers.
-    const auto addHit = [&](LightTechnique technique, const SampledSpectrum& radiance, float lightPdf, const LightPoint& reached, bool covered) {
-        const float density = covered ? chainFiring * profiled(tag, Zone::ManifoldNee, [&] {
-            return manifoldDensity(manifold, *chainStart, manifoldScratch.anchorMedia, manifoldScratch.chain, chainDirection, reached, heroLane,
-                                   manifoldScratch, rays);
-        })
-                                      : lightPdf;
-        graph.lights.push_back(
-            {technique, misParent, radiance, density, 0.0F, false, 0, 0, Route::Bucket, pathBucket, directHit(), {}, covered, chainPdf});
-    };
-    // A chain's light is the Refraction bucket's once it refracts, as a drawn continuation's would be, unless it is Subsurface.
-    const auto chainBucket = [&](bool refracts) {
-        return refracts && pathBucket != PathBucket::Subsurface ? std::optional(PathBucket::Refraction) : pathBucket;
-    };
-    const auto parentDelta = [&] { return graph.vertices[static_cast<std::size_t>(misParent)].delta; };
+        return static_cast<int>(graph_.vertices.size()) - 1;
+    }
 
-    // Denoiser features (OIDN): followed through deltas and sub-pixel lobes to the first rough vertex, apart from `throughput`.
-    SampledSpectrum featureWeight(1.0F);
-    float featureSurvival = 1.0F;  // 1 / Russian roulette's continuation odds while the chain is open, so both features stay unbiased
-    bool featurePending = settings.denoiseFeatures;
-    // Closes the chain at a surface: no ray, no draw and no Beauty float changes, so the lanes ride along at no cost to the image.
-    const auto recordFeatures = [&](const SampledSpectrum& albedo, const glm::vec3& normal) {
-        result.denoiseAlbedo = featureSurvival * reflectanceToScene(albedo, lambda);
-        result.denoiseNormal = featureSurvival * normal;
-        featurePending = false;
-    };
+    // Past an absent surface or through a window's undeviated share: the same ray strictly past the hit, with no change to MIS state.
+    void continuePast(float t) {
+        segmentStart_ = t;
+        ray_.tMin = std::nextafter(t, std::numeric_limits<float>::infinity());
+    }
+
+    void spawn(const glm::vec3& origin, const glm::vec3& dir) {
+        ray_ = Ray{origin, dir, 0.0F, std::numeric_limits<float>::max()};
+        segmentStart_ = 0.0F;
+    }
+
+    // A hit ending a segment is direct when its segment leaves bounce 0's vertex, or for Subsurface the primary walk.
+    [[nodiscard]] bool directHit() const { return pathBucket_ == PathBucket::Subsurface ? leftPrimaryWalk_ : bounce_ == 1; }
+
+    [[nodiscard]] bool parentDelta() const { return graph_.vertices[static_cast<std::size_t>(misParent_)].delta; }
+
+    [[nodiscard]] ShadowMedium mediumHere(const HomogeneousMedium* medium) const {
+        return {medium, indexOf(mediumStack_.empty() ? nullptr : &mediumStack_.back(), heroNm_)};
+    }
+
+    // Shadow's lanes take a bounce-0 light estimator without its MIS weight: alone it estimates all direct light, occluded or not.
+    void recordShadow(const SampledSpectrum& direct, const SampledSpectrum& visibility) {
+        result_.shadowUnoccluded = luminance(toScene(direct, lambda_));
+        result_.shadowLost = luminance(toScene(direct * (1.0F - visibility), lambda_));
+    }
+
+    // Closes the feature chain at a surface: no ray, no draw and no Beauty float changes, so the lanes cost the image nothing.
+    void recordFeatures(const SampledSpectrum& albedo, const glm::vec3& normal) {
+        result_.denoiseAlbedo = featureSurvival_ * reflectanceToScene(albedo, lambda_);
+        result_.denoiseNormal = featureSurvival_ * normal;
+        featurePending_ = false;
+    }
+
+    void anchorChain(const std::optional<ManifoldStart>& start, const glm::vec3& direction, float pdf, float firing) {
+        chainStart_ = start;
+        chainLimit_ = pass_.settings.maxBounces - bounce_;
+        chainDirection_ = direction;
+        chainPdf_ = pdf;
+        chainFiring_ = firing;
+        scratch_.chain.clear();
+        if (start) {
+            scratch_.anchorMedia.assign(mediumStack_.begin(), mediumStack_.end());
+        }
+    }
+
+    // A caster chain to a light whose straight segment from its start meets a caster first is manifold NEE's too: its density there.
+    std::optional<float> chainDensity(const LightPoint& reached) {
+        const std::size_t chainLength = scratch_.chain.size();
+        if (!chainStart_ || chainLength < 1 || chainLength > static_cast<std::size_t>(chainLimit_)) {
+            return std::nullopt;
+        }
+        const ProfileScope scope(tag_, Zone::ManifoldNee);
+        if (!throughCaster(manifold_, *chainStart_, reached, rays_)) {
+            return std::nullopt;
+        }
+        return chainFiring_ * manifoldDensity(manifold_, *chainStart_, scratch_.anchorMedia, scratch_.chain, chainDirection_, reached, heroLane_,
+                                              scratch_, rays_);
+    }
+
+    // A light the continuation met: lightPdf as NEE from misParent would have drawn it, covered as the walk would have where it reaches.
+    void addHit(LightTechnique technique, const SampledSpectrum& radiance, float lightPdf, std::optional<float> covered) {
+        graph_.lights.push_back({technique, misParent_, radiance, covered.value_or(lightPdf), 0.0F, false, 0, 0, Route::Bucket, pathBucket_,
+                                 directHit(), {}, covered.has_value(), chainPdf_});
+    }
+
+    // A chain's light is the Refraction bucket's once it refracts, as a drawn continuation's would be, unless it is Subsurface.
+    [[nodiscard]] std::optional<PathBucket> chainBucket(bool refracts) const {
+        return refracts && pathBucket_ != PathBucket::Subsurface ? std::optional(PathBucket::Refraction) : pathBucket_;
+    }
+
     // Roulette's continuation odds: the guide-corrected albedo product (Herholz et al. 2025 eq. 18) in basic radiance (pbrt-v4 etaScale).
-    const auto rouletteOdds = [&] {
-        return std::clamp(maxChannel(throughput * rouletteCorrection) * etaScale, settings.rrMinProb, settings.rrMaxProb);
-    };
+    [[nodiscard]] float rouletteOdds() const {
+        return std::clamp(maxChannel(throughput_ * rouletteCorrection_) * etaScale_, pass_.settings.rrMinProb, pass_.settings.rrMaxProb);
+    }
+
     // Manifold NEE fires at roulette's odds, 1 before its start bounce, and divides by them: unbiased, cost where the path carries most.
-    const auto walkOdds = [&] { return bounce < settings.russianRouletteStartBounce ? 1.0F : rouletteOdds(); };
-    const auto walkFires = [&](float odds) { return odds >= 1.0F || manifoldSampler.next1D() < odds; };
+    [[nodiscard]] float walkOdds() const { return bounce_ < pass_.settings.russianRouletteStartBounce ? 1.0F : rouletteOdds(); }
+
+    bool walkFires(float odds) { return odds >= 1.0F || streams_.manifold.next1D() < odds; }
+
     // Russian roulette from its start bounce, and at every walk event, the walk's sole termination as one bounce: false ends the path.
-    const auto survivesRoulette = [&](bool walkEvent) {
-        if (!walkEvent && bounce < settings.russianRouletteStartBounce) {
+    bool survivesRoulette(bool walkEvent) {
+        if (!walkEvent && bounce_ < pass_.settings.russianRouletteStartBounce) {
             return true;
         }
         const float continueProb = rouletteOdds();
-        if (sampler.next1D() >= continueProb) {
+        if (streams_.path.next1D() >= continueProb) {
             return false;
         }
-        throughput /= continueProb;
-        if (featurePending) {
-            featureSurvival /= continueProb;
+        throughput_ /= continueProb;
+        if (featurePending_) {
+            featureSurvival_ /= continueProb;
         }
         return true;
-    };
+    }
 
-    // bounce 0 always traces: maxBounces counts secondary bounces, so maxBounces==0 is direct lighting with no continuation rays.
-    for (; bounce <= settings.maxBounces + 1; ++bounce) {
-        (bounce == 0 ? rays.primary : rays.bounce) += 1;
-        const std::optional<Hit> hit = profiled(tag, Zone::PathRays, [&] { return accel.intersect(ray); });
-        if (training) {
-            graph.end = hit ? std::optional(ray.origin + (hit->t * ray.dir)) : std::nullopt;
+    // Intersects the ray, then finds the first scattering before the hit, each medium's weight folded into the throughput.
+    Segment traceSegment() {
+        (bounce_ == 0 ? rays_.primary : rays_.bounce) += 1;
+        Segment segment;
+        segment.hit = profiled(tag_, Zone::PathRays, [&] { return pass_.scene.accel.intersect(ray_); });
+        if (training_) {
+            graph_.end = segment.hit ? std::optional(ray_.origin + (segment.hit->t * ray_.dir)) : std::nullopt;
         }
-
         // The interior this segment ran through: a scattering one draws its first collision in closed form, a clear one attenuates.
-        const HomogeneousMedium* medium = mediumStack.empty() ? nullptr : &mediumStack.back().medium;
-        const bool inWalk = medium != nullptr && scatters(*medium);
-        const float segmentEnd = hit.has_value() ? hit->t : ray.tMax;
-        SampledSpectrum odds(0.0F);
-        std::optional<float> walkCollision;
-        if (inWalk) {
-            odds = channelOdds(*medium, throughput);
-            const float t = segmentStart + sampleCollision(*medium, odds, volumeSampler.next2D());
-            if (t < segmentEnd) {
-                walkCollision = t;
+        segment.medium = mediumStack_.empty() ? nullptr : &mediumStack_.back().medium;
+        segment.inWalk = segment.medium != nullptr && scatters(*segment.medium);
+        float flightEnd = ray_.tMax;
+        if (segment.hit.has_value()) {
+            segment.t = segment.hit->t;
+            flightEnd = segment.hit->t;
+        }
+        if (segment.inWalk) {
+            segment.odds = channelOdds(*segment.medium, throughput_);
+            const float t = segmentStart_ + sampleCollision(*segment.medium, segment.odds, streams_.volume.next2D());
+            if (t < flightEnd) {
+                segment.end = SegmentEnd::Walk;
+                segment.t = t;
+                flightEnd = t;
             }
         }
-
         // Free flight through the VDB media to that collision or the segment's end: the earlier of two independent processes wins.
-        std::optional<FreeFlight> flight;
-        if (!scene.volumes.empty()) {
-            const ProfileScope flightScope(tag, Zone::VolumeFlight);
-            const pathtracer::debug::ProfileOwnerScope owner(tag, pathtracer::debug::kVolumeOwner);
-            flight = scene.volumes.sampleFreeFlight(ray, segmentStart, walkCollision.value_or(segmentEnd), throughput, lambda, volumeSampler);
-            throughput *= flight->weight;
-            if (featurePending) {
-                featureWeight *= flight->weight;
+        if (!pass_.scene.volumes.empty()) {
+            const ProfileScope flightScope(tag_, Zone::VolumeFlight);
+            const pathtracer::debug::ProfileOwnerScope owner(tag_, pathtracer::debug::kVolumeOwner);
+            const FreeFlight flight =
+                pass_.scene.volumes.sampleFreeFlight(ray_, segmentStart_, flightEnd, throughput_, lambda_, streams_.volume);
+            if (flight.event == FreeFlightEvent::Scattered) {
+                segment.end = SegmentEnd::Volume;
+                segment.t = flight.t;
+                segment.g = flight.g;
+            }
+            throughput_ *= flight.weight;
+            if (featurePending_) {
+                featureWeight_ *= flight.weight;
             }
         }
-        const bool scattered = flight.has_value() && flight->event == FreeFlightEvent::Scattered;
-        const bool walkScattered = walkCollision.has_value() && !scattered;
-        if (bounce == 0) {
+        if (bounce_ == 0) {
             // E[mean(1 - w) 1{escape}] = 1 - mean(T): opacity projected, white's E[projection] = 1 a control variate; 0 exactly when clear.
-            result.alpha =
-                hit.has_value() || showSky || scattered ? 1.0F : channelMean(reflectanceToScene(1.0F - throughput, lambda));
+            result_.alpha = segment.hit.has_value() || pass_.showSky || segment.end == SegmentEnd::Volume
+                                ? 1.0F
+                                : channelMean(reflectanceToScene(1.0F - throughput_, lambda_));
         }
-
-        // The interior's weight to the event that ended the flight, or its own collision's; a miss is unbounded, t = inf.
-        if (medium != nullptr) {
-            const float travelled = (scattered       ? flight->t
-                                     : walkScattered ? *walkCollision
-                                     : hit.has_value() ? hit->t
-                                                       : std::numeric_limits<float>::infinity()) -
-                                    segmentStart;
-            const SampledSpectrum surviving = transmittance(*medium, travelled);
-            const SampledSpectrum weight =
-                !inWalk         ? surviving
-                : walkScattered ? collisionWeight(odds, surviving, medium->scattering, medium->absorption + medium->scattering)
-                                : passWeight(odds, surviving);
-            throughput *= weight;
-            // A walk's weights are its albedo estimate, so the feature chain carries them; a clear interior's colour it never did.
-            if (featurePending && inWalk) {
-                featureWeight *= weight;
-            }
+        if (segment.medium != nullptr) {
+            attenuate(segment, *segment.medium);
         }
+        return segment;
+    }
 
-        if (scattered) {
-            // The depth cap's extra iteration only collects the final ray's miss or emitter hit, which this scattering stops short of.
-            if (bounce > settings.maxBounces) {
-                break;
-            }
-            pathtracer::debug::setOwner(tag, pathtracer::debug::kVolumeOwner);
-            const glm::vec3 position = ray.origin + (flight->t * ray.dir);
-            const glm::vec3 dir = glm::normalize(ray.dir);
-            if (bounce == 0) {
-                pathBucket = PathBucket::Volume;
-            }
-            // The phase function integrates to 1, so the albedo estimate is the tracking weight already carried; no surface, no normal.
-            if (featurePending) {
-                recordFeatures(featureWeight, glm::vec3(0.0F));
-            }
-            const int vertex = addVertex(position, 0.0F, false);
-            // The phase function has no delta, so the guide may stand in for its whole draw; its HG product (Herholz et al. 2019).
-            float guideOdds = 0.0F;
-            if (guide != nullptr) {
-                const ProfileScope guideScope(tag, Zone::PathGuiding);
-                float u = guideSampler.next1D();
-                if (guide->volume.Init(&guide->field, toPgl(position), u)) {
-                    guide->volume.ApplySingleLobeHenyeyGreensteinProduct(toPgl(dir), flight->g);
-                    guideOdds = guide->probability;
-                }
-            }
-            const auto mixToward = [&](const glm::vec3& w) {
-                return ContinuationMix{1.0F - guideOdds, 0.0F, guideOdds > 0.0F ? guideOdds * guide->volume.PDF(toPgl(w)) : 0.0F};
-            };
-            // NEE from the scattering point, against the phase-sampled continuation by the power heuristic on directional pdfs.
-            if (const std::optional<LightSample> lightSample =
-                    profiled(tag, Zone::LightSampling, [&] { return lights.sample(position, sampler, lambda); })) {
-                const float phase = henyeyGreenstein(glm::dot(dir, lightSample->direction), flight->g);
-                const Ray shadowRay{position, lightSample->direction, 0.0F, lightSample->distance * (1.0F - kShadowDistanceEpsilon)};
-                ++rays.shadow;
-                const ShadowMedium in{medium, indexOf(mediumStack.empty() ? nullptr : &mediumStack.back(), heroNm)};
-                const SampledSpectrum visibility = transmittanceAlong(shadowRay, scene, lambda, heroLane, in, rays.shadow, tag);
-                if (bounce == 0) {
-                    recordShadow(throughput * lightSample->radiance * (phase / lightSample->pdf), visibility);
-                }
-                if (!isBlack(visibility)) {
-                    graph.lights.push_back({LightTechnique::VolumeNee, vertex, visibility * throughput * lightSample->radiance,
-                                            lightSample->pdf, phase, false, 0, 0, bounce == 0 ? Route::DirectVolume : Route::Bucket,
-                                            pathBucket, false, mixToward(lightSample->direction)});
-                }
-            }
-            // Manifold NEE from the scattering point, the phase function in place of a BSDF; a chain's light is indirect.
-            const bool walks = !casters.empty() && bounce < settings.maxBounces;
-            const ManifoldStart volumeStart{position, nullptr, 0.0F, 0.0F, glm::vec3(0.0F), false, std::nullopt};
-            const float firing = walks ? walkOdds() : 0.0F;
-            if (walks && walkFires(firing)) {
-                const ProfileScope manifoldScope(tag, Zone::ManifoldNee);
-                if (const std::optional<ManifoldLight> chain = sampleManifoldLight(manifold, volumeStart, mediumStack, settings.maxBounces - bounce,
-                                                                                   throughput, heroLane, manifoldSampler, manifoldScratch, rays)) {
-                    const float phase = henyeyGreenstein(glm::dot(dir, chain->direction), flight->g);
-                    graph.lights.push_back({LightTechnique::Manifold, vertex, throughput * chain->radiance * (phase / firing), firing * chain->density,
-                                            0.0F, false, 0, 0, Route::Bucket, chainBucket(chain->refracts), false, {}, false,
-                                            mixToward(chain->direction).density(phase) * chain->odds});
-                }
-            }
-            // One-sample MIS of phase and guide draws, balance heuristic: phase / their mixture's density, 1 unguided.
-            const bool guided = guideOdds > 0.0F && guideSampler.next1D() < guideOdds;
-            const glm::vec3 wi = guided ? fromPgl(guide->volume.Sample(toPgl(guideSampler.next2D())))
-                                        : sampleHenyeyGreenstein(dir, flight->g, sampler.next2D());
-            const float phase = henyeyGreenstein(glm::dot(dir, wi), flight->g);
-            const float density = mixToward(wi).density(phase);
-            throughput *= phase / density;
-            rouletteCorrection *= density / phase;  // phase sampling alone weighs 1
-            PathVertex& scattering = graph.vertices[static_cast<std::size_t>(vertex)];
-            scattering.pdf = density;
-            scattering.drawPdf = density;
-            scattering.inVolume = true;
-            scattering.wi = wi;
-            scattering.wo = -dir;
-            scattering.normal = -dir;  // any unit vector in a medium; Open PGL reads it only at a refraction
-            scattering.roughness = 1.0F - std::abs(flight->g);
-            misParent = vertex;
-            anchorChain(walks ? std::optional(volumeStart) : std::nullopt, wi, density, firing);
-            leftPrimaryWalk = false;
-            if (!survivesRoulette(false)) {
-                break;
-            }
-            coneWidth += coneSpread * flight->t;
-            coneSpread = lobeSpread(coneSpread, invSamples / density);
-            graph.vertices[static_cast<std::size_t>(vertex)].throughput = throughput;
-            ray = Ray{position, wi, 0.0F, std::numeric_limits<float>::max()};
-            segmentStart = 0.0F;
-            continue;
+    // The interior's weight to the event that ended the flight, or its own collision's; a miss is unbounded, t = inf.
+    void attenuate(const Segment& segment, const HomogeneousMedium& medium) {
+        const SampledSpectrum surviving = transmittance(medium, segment.t - segmentStart_);
+        const SampledSpectrum weight =
+            !segment.inWalk                   ? surviving
+            : segment.end == SegmentEnd::Walk ? collisionWeight(segment.odds, surviving, medium.scattering, medium.absorption + medium.scattering)
+                                              : passWeight(segment.odds, surviving);
+        throughput_ *= weight;
+        // A walk's weights are its albedo estimate, so the feature chain carries them; a clear interior's colour it never did.
+        if (featurePending_ && segment.inWalk) {
+            featureWeight_ *= weight;
         }
+    }
 
-        // A walk collision, past an entry vertex as every path starts outside: its shadow ray would meet the bulk boundary, so no NEE.
-        if (walkScattered) {
-            // The depth cap's extra iteration only collects the final ray's miss or emitter hit, which this collision stops short of.
-            if (bounce > settings.maxBounces) {
-                break;
-            }
-            const glm::vec3 position = ray.origin + (*walkCollision * ray.dir);
-            // The phase sample weighs f/pdf = 1; with no NEE beside it, its miss or emitter hit takes full weight.
-            const glm::vec3 dir = glm::normalize(ray.dir);
-            const glm::vec3 wi = sampleHenyeyGreenstein(dir, medium->anisotropy, sampler.next2D());
-            misParent = addVertex(position, 0.0F, true);
-            anchorChain(std::nullopt, wi, 0.0F, 0.0F);
-            if (!survivesRoulette(true)) {
-                break;
-            }
-            PathVertex& collision = graph.vertices[static_cast<std::size_t>(misParent)];
-            collision.wi = wi;
-            collision.wo = -dir;
-            collision.normal = -dir;
-            collision.throughput = throughput;
-            coneWidth += coneSpread * *walkCollision;
-            coneSpread = lobeSpread(coneSpread, invSamples / henyeyGreenstein(glm::dot(dir, wi), medium->anisotropy));
-            ray = Ray{position, wi, 0.0F, std::numeric_limits<float>::max()};
-            segmentStart = 0.0F;
-            // The walk is one bounce, counted at its entry: its collisions consume none of maxBounces.
-            --bounce;
-            continue;
+    bool scatterInVolume(const Segment& segment) {
+        // The depth cap's extra iteration only collects the final ray's miss or emitter hit, which this scattering stops short of.
+        if (bounce_ > pass_.settings.maxBounces) {
+            return false;
         }
-
-        if (!hit.has_value()) {
-            // showSky gates only the primary ray's miss; indirect bounces and NEE always sample real environment radiance.
-            if (bounce == 0 && !showSky) {
-                break;
-            }
-            const LightPoint sky{-1, glm::vec3(0.0F), glm::vec3(0.0F), glm::normalize(ray.dir), 0.0F};
-            const bool covered = chainCovers(sky);
-            // Filtered only at full MIS weight: both NEEs read the sky at a point, and strategies MIS blends must share one integrand.
-            const SampledSpectrum envRadiance = profiled(tag, Zone::EnvironmentLookup, [&] {
-                return bounce == 0                 ? lights.environmentRadiance(ray.dir, dirFootprint, lambda)
-                       : parentDelta() && !covered ? lights.environmentRadiance(ray.dir, spreadAcross(sky.direction, coneSpread), lambda)
-                                                   : lights.environmentRadiance(ray.dir, lambda);
-            });
-            addHit(LightTechnique::BsdfHit, throughput * envRadiance, parentDelta() ? 0.0F : lights.pdfEnvironment(ray.dir), sky, covered);
-            break;
+        pathtracer::debug::setOwner(tag_, pathtracer::debug::kVolumeOwner);
+        VolumeVertex at{ray_.origin + (segment.t * ray_.dir), glm::normalize(ray_.dir), segment.g, 0, 0.0F};
+        if (bounce_ == 0) {
+            pathBucket_ = PathBucket::Volume;
         }
-
-        // An emitter hit, every light's surface in the BVH: Le MIS-weighted like a miss, then terminate. Only lights have shapes.
-        const int hitInstance = hit->shape >= 0 ? accel.shapes()[static_cast<std::size_t>(hit->shape)].instanceIndex
-                                                : scene.shadingTriangles[static_cast<std::size_t>(hit->triangleIndex)].instanceIndex;
-        pathtracer::debug::setOwner(tag, pathtracer::debug::kFirstInstanceOwner + static_cast<std::uint32_t>(hitInstance));
-        const int lightIndex = instanceLightIndex[static_cast<std::size_t>(hitInstance)];
-        if (lightIndex >= 0) {
-            const glm::vec3 point = ray.origin + (hit->t * ray.dir);
-            const glm::vec3 lightNormal = hit->shape >= 0 ? shadingAt(accel.shapes()[static_cast<std::size_t>(hit->shape)], point).normal
-                                                          : geometricNormalOf(scene.shadingTriangles[static_cast<std::size_t>(hit->triangleIndex)]);
-            // An emitter is a surface with no BSDF: its normal, and no albedo.
-            if (featurePending) {
-                recordFeatures(SampledSpectrum(0.0F), lightNormal);
-            }
-            const SampledSpectrum emitted = lights.radianceToward(lightIndex, ray.dir, lightNormal, lambda);
-            const glm::vec3& from = graph.vertices[static_cast<std::size_t>(misParent)].position;
-            const LightPoint reached{lightIndex, point, lightNormal, glm::vec3(0.0F), 0.0F};
-            addHit(LightTechnique::BsdfHit, throughput * emitted, parentDelta() ? 0.0F : lights.pdfArea(lightIndex, from, point, lightNormal), reached,
-                   chainCovers(reached));
-            break;
+        // The phase function integrates to 1, so the albedo estimate is the tracking weight already carried; no surface, no normal.
+        if (featurePending_) {
+            recordFeatures(featureWeight_, glm::vec3(0.0F));
         }
+        at.vertex = addVertex(at.position, 0.0F, false);
+        at.guideOdds = volumeGuideOdds(at);
+        addVolumeNee(at, segment.medium);
+        ManifoldFiring firing;
+        if (!pass_.casters.empty() && bounce_ < pass_.settings.maxBounces) {
+            firing = {ManifoldStart{at.position, nullptr, 0.0F, 0.0F, glm::vec3(0.0F), false, std::nullopt}, walkOdds()};
+        }
+        addVolumeManifoldNee(at, firing);
+        return continueFromVolume(at, firing, segment.t);
+    }
 
-        const ShadingTriangle& triangle = scene.shadingTriangles[static_cast<std::size_t>(hit->triangleIndex)];
+    // The phase function has no delta, so the guide may stand in for its whole draw; its HG product (Herholz et al. 2019).
+    float volumeGuideOdds(const VolumeVertex& at) {
+        if (guide_ == nullptr) {
+            return 0.0F;
+        }
+        const ProfileScope guideScope(tag_, Zone::PathGuiding);
+        float u = streams_.guide.next1D();
+        if (!guide_->volume.Init(&guide_->field, toPgl(at.position), u)) {
+            return 0.0F;
+        }
+        guide_->volume.ApplySingleLobeHenyeyGreensteinProduct(toPgl(at.dir), at.g);
+        return guide_->probability;
+    }
+
+    [[nodiscard]] ContinuationMix volumeMix(const VolumeVertex& at, const glm::vec3& w) const {
+        return {1.0F - at.guideOdds, 0.0F, at.guideOdds > 0.0F ? at.guideOdds * guide_->volume.PDF(toPgl(w)) : 0.0F};
+    }
+
+    // NEE from the scattering point, against the phase-sampled continuation by the power heuristic on directional pdfs.
+    void addVolumeNee(const VolumeVertex& at, const HomogeneousMedium* medium) {
+        const std::optional<LightSample> lightSample =
+            profiled(tag_, Zone::LightSampling, [&] { return pass_.lights.sample(at.position, streams_.path, lambda_); });
+        if (!lightSample) {
+            return;
+        }
+        const float phase = henyeyGreenstein(glm::dot(at.dir, lightSample->direction), at.g);
+        const Ray shadowRay{at.position, lightSample->direction, 0.0F, lightSample->distance * (1.0F - kShadowDistanceEpsilon)};
+        ++rays_.shadow;
+        const SampledSpectrum visibility =
+            transmittanceAlong(shadowRay, pass_.scene, lambda_, heroLane_, mediumHere(medium), rays_.shadow, tag_);
+        if (bounce_ == 0) {
+            recordShadow(throughput_ * lightSample->radiance * (phase / lightSample->pdf), visibility);
+        }
+        if (!isBlack(visibility)) {
+            graph_.lights.push_back({LightTechnique::VolumeNee, at.vertex, visibility * throughput_ * lightSample->radiance, lightSample->pdf, phase,
+                                     false, 0, 0, bounce_ == 0 ? Route::DirectVolume : Route::Bucket, pathBucket_, false,
+                                     volumeMix(at, lightSample->direction)});
+        }
+    }
+
+    // Manifold NEE from the scattering point, the phase function in place of a BSDF; a chain's light is indirect.
+    void addVolumeManifoldNee(const VolumeVertex& at, const ManifoldFiring& firing) {
+        if (!firing.start || !walkFires(firing.odds)) {
+            return;
+        }
+        const ProfileScope manifoldScope(tag_, Zone::ManifoldNee);
+        if (const std::optional<ManifoldLight> chain =
+                sampleManifoldLight(manifold_, *firing.start, mediumStack_, pass_.settings.maxBounces - bounce_, throughput_, heroLane_,
+                                    streams_.manifold, scratch_, rays_)) {
+            const float phase = henyeyGreenstein(glm::dot(at.dir, chain->direction), at.g);
+            graph_.lights.push_back({LightTechnique::Manifold, at.vertex, throughput_ * chain->radiance * (phase / firing.odds),
+                                     firing.odds * chain->density, 0.0F, false, 0, 0, Route::Bucket, chainBucket(chain->refracts), false, {}, false,
+                                     volumeMix(at, chain->direction).density(phase) * chain->odds});
+        }
+    }
+
+    // One-sample MIS of phase and guide draws, balance heuristic: phase / their mixture's density, 1 unguided.
+    bool continueFromVolume(const VolumeVertex& at, const ManifoldFiring& firing, float t) {
+        const bool guided = at.guideOdds > 0.0F && streams_.guide.next1D() < at.guideOdds;
+        const glm::vec3 wi = guided ? fromPgl(guide_->volume.Sample(toPgl(streams_.guide.next2D())))
+                                    : sampleHenyeyGreenstein(at.dir, at.g, streams_.path.next2D());
+        const float phase = henyeyGreenstein(glm::dot(at.dir, wi), at.g);
+        const float density = volumeMix(at, wi).density(phase);
+        throughput_ *= phase / density;
+        rouletteCorrection_ *= density / phase;  // phase sampling alone weighs 1
+        PathVertex& scattering = vertexAt(at.vertex);
+        scattering.pdf = density;
+        scattering.drawPdf = density;
+        scattering.inVolume = true;
+        scattering.wi = wi;
+        scattering.wo = -at.dir;
+        scattering.normal = -at.dir;  // any unit vector in a medium; Open PGL reads it only at a refraction
+        scattering.roughness = 1.0F - std::abs(at.g);
+        misParent_ = at.vertex;
+        anchorChain(firing.start, wi, density, firing.odds);
+        leftPrimaryWalk_ = false;
+        if (!survivesRoulette(false)) {
+            return false;
+        }
+        coneWidth_ += coneSpread_ * t;
+        coneSpread_ = lobeSpread(coneSpread_, pass_.invSamples / density);
+        scattering.throughput = throughput_;
+        spawn(at.position, wi);
+        return true;
+    }
+
+    // A walk collision, past an entry vertex as every path starts outside: its shadow ray would meet the bulk boundary, so no NEE.
+    bool collideInWalk(const Segment& segment) {
+        // The depth cap's extra iteration only collects the final ray's miss or emitter hit, which this collision stops short of.
+        if (bounce_ > pass_.settings.maxBounces) {
+            return false;
+        }
+        const float anisotropy = segment.medium->anisotropy;
+        const glm::vec3 position = ray_.origin + (segment.t * ray_.dir);
+        // The phase sample weighs f/pdf = 1; with no NEE beside it, its miss or emitter hit takes full weight.
+        const glm::vec3 dir = glm::normalize(ray_.dir);
+        const glm::vec3 wi = sampleHenyeyGreenstein(dir, anisotropy, streams_.path.next2D());
+        misParent_ = addVertex(position, 0.0F, true);
+        anchorChain(std::nullopt, wi, 0.0F, 0.0F);
+        if (!survivesRoulette(true)) {
+            return false;
+        }
+        PathVertex& collision = vertexAt(misParent_);
+        collision.wi = wi;
+        collision.wo = -dir;
+        collision.normal = -dir;
+        collision.throughput = throughput_;
+        coneWidth_ += coneSpread_ * segment.t;
+        coneSpread_ = lobeSpread(coneSpread_, pass_.invSamples / henyeyGreenstein(glm::dot(dir, wi), anisotropy));
+        spawn(position, wi);
+        // The walk is one bounce, counted at its entry: its collisions consume none of maxBounces.
+        --bounce_;
+        return true;
+    }
+
+    void addSky() {
+        // showSky gates only the primary ray's miss; indirect bounces and NEE always sample real environment radiance.
+        if (bounce_ == 0 && !pass_.showSky) {
+            return;
+        }
+        const LightSet& lights = pass_.lights;
+        const LightPoint sky{-1, glm::vec3(0.0F), glm::vec3(0.0F), glm::normalize(ray_.dir), 0.0F};
+        const std::optional<float> covered = chainDensity(sky);
+        // Filtered only at full MIS weight: both NEEs read the sky at a point, and strategies MIS blends must share one integrand.
+        const SampledSpectrum envRadiance = profiled(tag_, Zone::EnvironmentLookup, [&] {
+            return bounce_ == 0                ? lights.environmentRadiance(ray_.dir, primary_.dirFootprint, lambda_)
+                   : parentDelta() && !covered ? lights.environmentRadiance(ray_.dir, spreadAcross(sky.direction, coneSpread_), lambda_)
+                                               : lights.environmentRadiance(ray_.dir, lambda_);
+        });
+        addHit(LightTechnique::BsdfHit, throughput_ * envRadiance, parentDelta() ? 0.0F : lights.pdfEnvironment(ray_.dir), covered);
+    }
+
+    // An emitter hit, every light's surface in the BVH: Le MIS-weighted like a miss, ending the path. True if the hit was one.
+    bool addEmitterHit(const Hit& hit) {
+        const PassThroughScene& scene = pass_.scene;
+        // Only lights have shapes.
+        const int hitInstance = hit.shape >= 0 ? scene.accel.shapes()[static_cast<std::size_t>(hit.shape)].instanceIndex
+                                               : scene.shadingTriangles[static_cast<std::size_t>(hit.triangleIndex)].instanceIndex;
+        pathtracer::debug::setOwner(tag_, pathtracer::debug::kFirstInstanceOwner + static_cast<std::uint32_t>(hitInstance));
+        const int lightIndex = pass_.instanceLightIndex[static_cast<std::size_t>(hitInstance)];
+        if (lightIndex < 0) {
+            return false;
+        }
+        const glm::vec3 point = ray_.origin + (hit.t * ray_.dir);
+        const glm::vec3 lightNormal = hit.shape >= 0 ? shadingAt(scene.accel.shapes()[static_cast<std::size_t>(hit.shape)], point).normal
+                                                     : geometricNormalOf(scene.shadingTriangles[static_cast<std::size_t>(hit.triangleIndex)]);
+        // An emitter is a surface with no BSDF: its normal, and no albedo.
+        if (featurePending_) {
+            recordFeatures(SampledSpectrum(0.0F), lightNormal);
+        }
+        const SampledSpectrum emitted = pass_.lights.radianceToward(lightIndex, ray_.dir, lightNormal, lambda_);
+        const glm::vec3 from = vertexAt(misParent_).position;
+        const LightPoint reached{lightIndex, point, lightNormal, glm::vec3(0.0F), 0.0F};
+        addHit(LightTechnique::BsdfHit, throughput_ * emitted, parentDelta() ? 0.0F : pass_.lights.pdfArea(lightIndex, from, point, lightNormal),
+               chainDensity(reached));
+        return true;
+    }
+
+    // A surface: absent, the ray passes on; present, it emits, then scatters unless the depth cap ends the path here.
+    bool meetSurface(const Segment& segment, const Hit& hit) {
+        const ShadingTriangle& triangle = pass_.scene.shadingTriangles[static_cast<std::size_t>(hit.triangleIndex)];
         const auto instance = static_cast<std::size_t>(triangle.instanceIndex);
-        const Material& material = scene.instances[instance].material;
         // Bounce 0 keeps the stratum's anisotropic differentials; later vertices read the cone, |width| across the ray at the hit.
-        const float hitWidth = coneWidth + (coneSpread * hit->t);
-        const pathtracer::gfx::TextureFootprint footprint =
-            bounce == 0 ? primaryHitFootprint(triangle, ray, hit->t, dirFootprint) : coneHitFootprint(triangle, ray, hitWidth);
-        ShadingVertex shading = interpolateShading(triangle, hit->u, hit->v);
-
+        const float width = coneWidth_ + (coneSpread_ * hit.t);
+        SurfaceHit at{.hit = hit,
+                      .triangle = triangle,
+                      .instance = instance,
+                      .material = pass_.scene.instances[instance].material,
+                      .width = width,
+                      .footprint = bounce_ == 0 ? primaryHitFootprint(triangle, ray_, hit.t, primary_.dirFootprint)
+                                                : coneHitFootprint(triangle, ray_, width),
+                      .shading = interpolateShading(triangle, hit.u, hit.v)};
         // OpenPBR's presence, mix(ambient, surface, alpha) (spec eq. 23): absent, the same ray continues, no bounce and no vertex.
-        if (scene.mayPassThrough[instance]) {
-            const float opacity = profiled(tag, Zone::Textures, [&] { return opacityAt(material, shading.uv, footprint); });
-            if (opacity < 1.0F && sampler.next1D() >= opacity) {
-                continuePast(hit->t);
-                --bounce;
-                continue;
+        if (pass_.scene.mayPassThrough[instance]) {
+            const float opacity = profiled(tag_, Zone::Textures, [&] { return opacityAt(at.material, at.shading.uv, at.footprint); });
+            if (opacity < 1.0F && streams_.path.next1D() >= opacity) {
+                continuePast(hit.t);
+                --bounce_;
+                return true;
             }
         }
-        // True flat plane normal, for light-leak rejection and ray-origin offsets: both need geometry, not the shading normal.
-        const glm::vec3 geoNormal = geometricNormalOf(triangle);
-        shading.normal = viewAdaptedNormal(shading.normal, geoNormal, -ray.dir);
-
+        at.geoNormal = geometricNormalOf(triangle);
+        at.shading.normal = viewAdaptedNormal(at.shading.normal, at.geoNormal, -ray_.dir);
         // Surface emission, absent from LightSet, so the hit takes MIS weight 1. Before the depth cap, as an emitter hit.
-        const SampledSpectrum emitted =
-            profiled(tag, Zone::Textures, [&] { return emittedRadiance(material, triangle, shading, -ray.dir, footprint, lambda); });
+        const SampledSpectrum emitted = profiled(
+            tag_, Zone::Textures, [&] { return emittedRadiance(at.material, triangle, at.shading, -ray_.dir, at.footprint, lambda_); });
         if (!isBlack(emitted)) {
-            addHit(LightTechnique::Emission, throughput * emitted, 0.0F, {}, false);
+            addHit(LightTechnique::Emission, throughput_ * emitted, 0.0F, std::nullopt);
         }
-
         // Depth cap. The extra iteration exists only so the final BSDF ray can collect its MIS-weighted miss or emitter hit.
-        const bool capped = bounce > settings.maxBounces;
-        if (capped && !scene.mayPassThrough[instance]) {
-            break;
+        if (bounce_ > pass_.settings.maxBounces && !pass_.scene.mayPassThrough[instance]) {
+            return false;
         }
+        return shadeSurface(segment, at);
+    }
 
-        const OpenPbrInputs<Constant> authored =
-            profiled(tag, Zone::Textures, [&] { return resolveInputs(material, shading.uv, footprint, shading.colour); });
-        const OpenPbrInputs<Spectral> inputs = profiled(tag, Zone::RgbToSpectrum, [&] { return toSpectral(authored, lambda); });
+    bool shadeSurface(const Segment& segment, const SurfaceHit& at) {
+        const ShadingTriangle& triangle = at.triangle;
+        const OpenPbrInputs<Constant> authored = profiled(
+            tag_, Zone::Textures, [&] { return resolveInputs(at.material, at.shading.uv, at.footprint, at.shading.colour); });
+        const OpenPbrInputs<Spectral> inputs = profiled(tag_, Zone::RgbToSpectrum, [&] { return toSpectral(authored, lambda_); });
         // The medium beyond this boundary as seen from its inside: its index is the ambient one this interface refracts against.
-        const MediumEntry* ambient = enclosingMedium(mediumStack, triangle.instanceIndex);
-        // Commit to one lane at the first dispersive interface (Wilkie et al. 2014's limit at a delta); rrMinProb keeps zero sums alive.
-        if (!heroLane.has_value() && isDispersive(authored, ambient != nullptr && disperses(ambient->index))) {
-            const float sum = channelSum(throughput);
-            if (sum > 0.0F) {
-                const int lane = drawLane(throughput, sampler.next1D() * sum);
-                // The one-sample spectral estimator: the drawn lane over its selection odds throughput[lane] / sum.
-                if (featurePending) {
-                    const float feature = featureWeight[lane] * sum / throughput[lane];
-                    featureWeight = SampledSpectrum(0.0F);
-                    featureWeight.lanes[lane] = feature;
-                }
-                throughput = SampledSpectrum(0.0F);
-                throughput.lanes[lane] = sum;
-                heroLane = lane;
-                heroNm = lambda.nm[lane];
-            }
+        const MediumEntry* ambient = enclosingMedium(mediumStack_, triangle.instanceIndex);
+        if (!heroLane_.has_value() && isDispersive(authored, ambient != nullptr && disperses(ambient->index))) {
+            commitLane();
         }
-
-        const glm::vec3 woWorld = -ray.dir;
-        // Built once for both estimators below: the continuation draw and NEE's evaluation share every wo-side lookup it holds.
-        const float ambientIor = indexOf(ambient, heroNm);
-        const ShadingFrame frame = profiled(tag, Zone::MaterialSetup, [&] { return buildShadingFrame(triangle, shading, material.geometryNormal); });
-        const NormalMappedBsdf closure = profiled(
-            tag, Zone::MaterialSetup, [&] { return closureAt(material, triangle, shading, inputs, frame, woWorld, lambda, heroLane, ambientIor); });
-
+        const glm::vec3 wo = -ray_.dir;
+        const float ambientIor = indexOf(ambient, heroNm_);
+        const ShadingFrame frame =
+            profiled(tag_, Zone::MaterialSetup, [&] { return buildShadingFrame(triangle, at.shading, at.material.geometryNormal); });
+        const NormalMappedBsdf closure = profiled(tag_, Zone::MaterialSetup, [&] {
+            return closureAt(at.material, triangle, at.shading, inputs, frame, wo, lambda_, heroLane_, ambientIor);
+        });
         // Past the cap a window still passes the final ray on to its emitter, by its expected undeviated share, as NEE's shadow rays do.
-        if (capped) {
+        if (bounce_ > pass_.settings.maxBounces) {
             const SampledSpectrum through = passThrough(closure);
             if (isBlack(through)) {
-                break;
+                return false;
             }
-            throughput *= through;
-            continuePast(hit->t);
-            --bounce;
-            continue;
+            throughput_ *= through;
+            continuePast(at.hit.t);
+            --bounce_;
+            return true;
         }
-        leftPrimaryWalk = false;
-
-        if (bounce == 0) {
-            // The Fresnel the microfacet lobe evaluates here, one VNDF draw per sample, on its own stream. No ray and no BVH query.
-            result.fresnel =
-                profiled(tag, Zone::FresnelEstimate, [&] { return reflectanceToScene(fresnelAtMicrofacet(closure, fresnelSample), lambda); });
-            // Obscurance (Zhukov 1998; Iones 2003): sampling at pdf = cos/pi cancels both factors, so the estimator is the mean of rho.
-            const bool frontSide = glm::dot(geoNormal, woWorld) > 0.0F;
-            const glm::vec3 aoDir =
-                frame * sampleCosineHemisphere(aoSample) * (frontSide ? 1.0F : -1.0F);
-            const glm::vec3 aoOrigin = spawnOrigin(triangle, hit->u, hit->v, geoNormal, frontSide);
-            ++rays.ao;
-            result.ao = profiled(tag, Zone::AoRays,
-                                 [&] { return obscuranceAlong(Ray{aoOrigin, aoDir, 0.0F, settings.aoMaxDistance}, scene, settings.aoMaxDistance); });
+        leftPrimaryWalk_ = false;
+        if (bounce_ == 0) {
+            recordPrimaryLanes(at, frame, closure, wo);
         }
-
         // A zero BSDF, emission alone, carries no light onward: the path ends here, its AO and Fresnel lanes already written.
         if (!scatters(closure)) {
-            if (featurePending) {
+            if (featurePending_) {
                 recordFeatures(SampledSpectrum(0.0F), frame[2]);
             }
-            break;
+            return false;
         }
-
-        // The guide joins the closed-form techniques' draws alone: deltas have no density to share and Smith walks only a proxy.
-        float share = 0.0F;
-        bool guiding = false;
-        if (guide != nullptr) {
-            const ProfileScope guideScope(tag, Zone::PathGuiding);
-            share = closedFormShare(closure);
-            float u = guideSampler.next1D();
-            if (share > 0.0F && guide->surface.Init(&guide->field, toPgl(shading.position), u)) {
-                // The cosine product (Ruppert et al. 2020) about the normal facing wo; a transmitting vertex's far side it would starve.
-                if (!transmits(closure)) {
-                    guide->surface.ApplyCosineProduct(toPgl(glm::dot(frame[2], woWorld) > 0.0F ? frame[2] : -frame[2]));
-                }
-                guiding = true;
-            }
-        }
-        // RIS where the closed forms' density is closed-form; a microsurface walk's is per order only, so it keeps one-sample MIS.
-        const bool resampled = guiding && !closure.perturbed;
-        const float guideOdds = guiding && closure.perturbed ? guide->probability * share : 0.0F;
-        const auto mixToward = [&](const glm::vec3& w) {
-            if (!guiding) {
-                return ContinuationMix{};
-            }
-            const float g = guide->surface.PDF(toPgl(w));
-            // RIS draws its closed-form candidates half from those techniques and half from the guide (Herholz et al. 2025 eq. 9).
-            return resampled ? ContinuationMix{1.0F, -0.5F, 0.5F * share * g} : ContinuationMix{1.0F - guideOdds, 0.0F, guideOdds * g};
-        };
-        const bool guided = guideOdds > 0.0F && guideSampler.next1D() < guideOdds;
-        // One side rule for NEE and continuation alike: reflection lobes count on wo's geometric side, transmission lobes across it.
-        const bool woAbove = glm::dot(woWorld, geoNormal) > 0.0F;
-        // A guide pick named as BSDF sampling names it (Herholz et al. 2025 eq. 24): transmission across, else by its techniques' odds.
-        const auto guidedLobe = [&](const glm::vec3& wiLocal, std::span<const WalkOrder> orders) {
-            if ((glm::dot(frame * wiLocal, geoNormal) > 0.0F) != woAbove) {
-                return LobeType::Transmission;
-            }
-            return guideSampler.next1D() < diffuseOdds(orders) ? LobeType::Diffuse : LobeType::SpecularReflection;
-        };
-
-        // A failed sample must not skip the NEE block: the two are independent estimators, sharing only this vertex's params and frame.
-        std::optional<WalkVertex> revisit;  // where the draw's walk first returned to the facet: NEE resumes its later orders there
-        std::optional<BsdfSample> sample;
-        std::optional<BsdfSample> unguided;  // BSDF sampling's own weights for the drawn direction, where the guide changed them
-        std::optional<float> resampledPdf;   // RIS's effective density, which its estimate divides by and the guide trains on
-        if (resampled) {
-            const ProfileScope guideScope(tag, Zone::PathGuiding);
-            // The BSDF picks the closed-form group by its mass as ever; within it a BSDF and a guide candidate are resampled.
-            if (guideSampler.next1D() < share) {
-                // Defensive target (Herholz et al. 2025 eq. 10): L~ is normalised on the sphere, so 1/4pi is its uniform match.
-                const float p = guide->probability;
-                struct Candidate {
-                    glm::vec3 wiLocal;
-                    SampledSpectrum value;         // the closed forms' f cos at wiLocal
-                    SampledSpectrum transmission;  // its transmission lobes' part
-                    float closedPdf;               // the closed forms' density, their selection mass in it
-                    float exitsPdf;                // the whole mixture's density
-                    float guidePdf;
-                    float target;
-                    float weight;  // target over the candidates' balance density (eq. 9, 11)
-                };
-                const auto candidate = [&](const glm::vec3& wiLocal, const BsdfEval& closed, float exitsPdf) {
-                    const glm::vec3 w = frame * wiLocal;
-                    const float g = guide->surface.PDF(toPgl(w));
-                    const float radiance = guide->surface.IncomingRadiancePDF(toPgl(w));
-                    const float t = channelMean(closed.total()) * (((1.0F - p) / (4.0F * kPi)) + (p * radiance));
-                    const float balance = 0.5F * ((closed.pdf / share) + g);
-                    const float weight = balance > 0.0F ? t / balance : 0.0F;
-                    return Candidate{wiLocal, closed.total(), closed.transmission, closed.pdf, exitsPdf, g, t, weight};
-                };
-                std::optional<Candidate> fromBsdf;
-                const std::optional<BsdfSample> drawn =
-                    profiled(tag, Zone::BsdfSampling, [&] { return sampleTechniqueGroup(closure, true, sampler, walkSampler); });
-                if (drawn.has_value()) {
-                    // A closed-form draw weighs their value over their density: its reflected and transmitted weights times that density.
-                    const float closedPdf = drawn->closedPdf;
-                    const BsdfEval closed{SampledSpectrum(0.0F), (drawn->throughputWeight - drawn->transmitWeight) * closedPdf,
-                                          drawn->transmitWeight * closedPdf, closedPdf};
-                    fromBsdf = candidate(drawn->wiLocal, closed, drawn->pdf);
-                }
-                const glm::vec3 guideWi = fromPgl(guide->surface.Sample(toPgl(guideSampler.next2D()))) * frame;
-                const WalkOrder guideOrder = profiled(tag, Zone::BsdfEvaluation, [&] { return firstOrder(closure, guideWi); });
-                const Candidate fromGuide = candidate(guideWi, guideOrder.closed, guideOrder.exits.pdf);
-                const float total = (fromBsdf ? fromBsdf->weight : 0.0F) + fromGuide.weight;
-                if (total > 0.0F) {
-                    const bool pickGuide = guideSampler.next1D() * total < fromGuide.weight;
-                    const Candidate& chosen = pickGuide ? fromGuide : *fromBsdf;
-                    // Eq. 14: f over the chosen target times the mean resampling weight, over the group's odds share.
-                    const float scale = 0.5F * total / (chosen.target * share);
-                    const LobeType type = pickGuide ? guidedLobe(guideWi, {&guideOrder, 1}) : drawn->type;
-                    // MIS weighs eq. 9's candidate density for RIS's own (sec. 3.3.1): half the closed forms' draws are the guide's.
-                    const float pdf = chosen.exitsPdf - (0.5F * chosen.closedPdf) + (0.5F * share * chosen.guidePdf);
-                    resampledPdf = 1.0F / scale;
-                    sample = BsdfSample{chosen.wiLocal, chosen.value * scale, chosen.transmission * scale, type, pdf, false, false,
-                                        pickGuide ? *resampledPdf : drawn->lobePdf, false, chosen.closedPdf};
-                    unguided = sample;
-                    unguided->throughputWeight = chosen.value / chosen.closedPdf;
-                    unguided->transmitWeight = chosen.transmission / chosen.closedPdf;
-                }
-            } else {
-                // The rest draw as BSDF sampling does, at their own odds; only their MIS density takes the guide's candidates in.
-                sample = profiled(tag, Zone::BsdfSampling, [&] { return sampleTechniqueGroup(closure, false, sampler, walkSampler); });
-                if (sample.has_value() && !sample->delta) {
-                    sample->pdf = mixToward(frame * sample->wiLocal).density(sample->pdf, firstOrder(closure, sample->wiLocal).closed.pdf);
-                }
-            }
-        } else {
-            // A guided vertex still walks a normal-mapped draw: NEE's later orders, and the guided estimate's, resume from its revisit.
-            if (!guided || closure.perturbed) {
-                sample = profiled(tag, Zone::BsdfSampling, [&] { return sampleBsdf(closure, sampler, walkSampler, revisit); });
-            }
-        }
-
-        // One-sample MIS of closed-form and guide draws per walk order (balance heuristic); against NEE, each order's exit density mixed.
-        ContinuationMix mix;
-        std::size_t guidedBegin = 0;
-        std::size_t guidedEnd = 0;
-        if (guided) {
-            const ProfileScope guideScope(tag, Zone::PathGuiding);
-            const glm::vec3 wiLocal = fromPgl(guide->surface.Sample(toPgl(guideSampler.next2D()))) * frame;
-            mix = mixToward(frame * wiLocal);
-            guidedBegin = graph.orders.size();
-            guidedOrders(closure, wiLocal, revisit, walkSampler, graph.orders);
-            guidedEnd = graph.orders.size();
-            const std::span<const WalkOrder> orders{graph.orders.data() + guidedBegin, guidedEnd - guidedBegin};
-            const BsdfEval estimate = weighGuidedOrders(orders, mix, 0.0F);
-            const LobeType type = guidedLobe(wiLocal, orders);
-            const float density = mix.density(graph.orders[guidedBegin].exits.pdf);
-            sample = BsdfSample{wiLocal, estimate.total(), estimate.transmission, type, density, false, false, density};
-            const BsdfEval alone = weighGuidedOrders(orders, ContinuationMix{}, 0.0F);
-            unguided = sample;
-            unguided->throughputWeight = alone.total();
-            unguided->transmitWeight = alone.transmission;
-        } else if (sample.has_value() && guideOdds > 0.0F) {
-            unguided = sample;
-            // A closed-form draw: f/pdf times its density over the group's mixture with the guide; a walk or delta over the BSDF's odds.
-            float scale = 1.0F / (1.0F - guideOdds);
-            if (!sample->delta) {
-                const ContinuationMix toward = mixToward(frame * sample->wiLocal);
-                if (sample->closedPdf > 0.0F) {
-                    scale = sample->closedPdf / toward.density(sample->closedPdf);
-                }
-                sample->pdf = toward.density(sample->pdf);
-            }
-            sample->throughputWeight *= scale;
-            sample->transmitWeight *= scale;
-        }
-        const glm::vec3 wiWorld = !sample.has_value() ? glm::vec3(0.0F) : sample->passThrough ? ray.dir : frame * sample->wiLocal;
-        // The side rule NEE applied: Schussler's microsurface keeps lobes on omega_g's sides, this the flat face's (his Fig. 18 residual).
-        const bool crosses = sample.has_value() && (glm::dot(wiWorld, geoNormal) > 0.0F) != woAbove;
-        // The index ratio etaI/etaT the drawn direction bends by: 1 unless it crosses, as through a thin wall.
-        const float bend = crosses ? bendRatio(closure) : 1.0F;
         // A bulk boundary leaves the interior the path is inside, or enters its own; the medium on each side follows.
         const bool bulk = hasInterior(inputs);
-        const bool inside = std::any_of(mediumStack.begin(), mediumStack.end(),
+        const bool inside = std::any_of(mediumStack_.begin(), mediumStack_.end(),
                                         [&](const MediumEntry& entry) { return entry.instance == triangle.instanceIndex; });
-        const std::optional<HomogeneousMedium> interior = bulk && !inside ? std::optional(interiorMedium(inputs)) : std::nullopt;
-        const bool entersWalk = crosses && interior.has_value() && scatters(*interior);
-        // A walk's boundary reflection back into its scattering interior is part of the same one bounce.
-        const bool walkReflects = !crosses && inWalk && mediumStack.back().instance == triangle.instanceIndex;
+        return scatterAtSurface(segment, SurfaceVertex{at, inputs, ambient, ambientIor, frame, closure, wo, glm::dot(wo, at.geoNormal) > 0.0F,
+                                                       bulk, bulk && !inside ? std::optional(interiorMedium(inputs)) : std::nullopt});
+    }
 
-        // Bucket assignment: bounce 0 sets it from scratch, a later transmission overrides it to Refraction unless it is Subsurface.
-        if (sample.has_value()) {
-            if (bounce == 0) {
-                pathBucket = entersWalk                                ? PathBucket::Subsurface
-                             : sample->type == LobeType::Transmission ? PathBucket::Refraction
-                             : sample->type == LobeType::Diffuse      ? PathBucket::Diffuse
-                                                                      : PathBucket::SpecularReflection;
-                primaryWalk = entersWalk ? triangle.instanceIndex : -1;
-            } else if (sample->type == LobeType::Transmission && pathBucket != PathBucket::Subsurface) {
-                pathBucket = PathBucket::Refraction;
-            }
+    // Commits to one lane at the first dispersive interface (Wilkie et al. 2014's limit at a delta); rrMinProb keeps zero sums alive.
+    void commitLane() {
+        const float sum = channelSum(throughput_);
+        if (!(sum > 0.0F)) {
+            return;
         }
+        const int lane = drawLane(throughput_, streams_.path.next1D() * sum);
+        // The one-sample spectral estimator: the drawn lane over its selection odds throughput[lane] / sum.
+        if (featurePending_) {
+            const float feature = featureWeight_[lane] * sum / throughput_[lane];
+            featureWeight_ = SampledSpectrum(0.0F);
+            featureWeight_.lanes[lane] = feature;
+        }
+        throughput_ = SampledSpectrum(0.0F);
+        throughput_.lanes[lane] = sum;
+        heroLane_ = lane;
+        heroNm_ = lambda_.nm[lane];
+    }
 
-        // A passed-through or failed draw continues no density, so the vertex is NEE's parent only; a drawn one is the next hit's too.
-        const bool continues = sample.has_value() && !sample->passThrough;
-        const int vertex = addVertex(shading.position, continues ? sample->pdf : 0.0F, !continues || sample->delta);
-        if (resampledPdf.has_value()) {
-            graph.vertices[static_cast<std::size_t>(vertex)].drawPdf = *resampledPdf;
-        }
-        if (training && sample.has_value()) {
-            PathVertex& segment = graph.vertices[static_cast<std::size_t>(vertex)];
-            segment.wo = woWorld;
-            segment.normal = frame[2];
-            segment.roughness = sample->type == LobeType::Diffuse ? 1.0F : inputs.specularRoughness;
-            segment.eta = 1.0F / bend;
-        }
-        if (guided) {
-            PathVertex& drawn = graph.vertices[static_cast<std::size_t>(vertex)];
-            drawn.guidedBegin = guidedBegin;
-            drawn.guidedEnd = guidedEnd;
-            drawn.mix = mix;
-            drawn.crosses = crosses;
-        }
+    void recordPrimaryLanes(const SurfaceHit& at, const ShadingFrame& frame, const NormalMappedBsdf& closure, const glm::vec3& wo) {
+        // The Fresnel the microfacet lobe evaluates here, one VNDF draw per sample, on its own stream. No ray and no BVH query.
+        result_.fresnel = profiled(
+            tag_, Zone::FresnelEstimate, [&] { return reflectanceToScene(fresnelAtMicrofacet(closure, streams_.fresnel), lambda_); });
+        // Obscurance (Zhukov 1998; Iones 2003): sampling at pdf = cos/pi cancels both factors, so the estimator is the mean of rho.
+        const bool frontSide = glm::dot(at.geoNormal, wo) > 0.0F;
+        const glm::vec3 aoDir = frame * sampleCosineHemisphere(streams_.ao) * (frontSide ? 1.0F : -1.0F);
+        const glm::vec3 aoOrigin = spawnOrigin(at.triangle, at.hit.u, at.hit.v, at.geoNormal, frontSide);
+        const float maxDistance = pass_.settings.aoMaxDistance;
+        ++rays_.ao;
+        result_.ao = profiled(
+            tag_, Zone::AoRays, [&] { return obscuranceAlong(Ray{aoOrigin, aoDir, 0.0F, maxDistance}, pass_.scene, maxDistance); });
+    }
 
-        // NEE: sample a light, evaluate the BSDF toward it, append it unweighted if unoccluded. Fired whatever lobe `sample` drew.
-        const std::optional<LightSample> lightSample =
-            profiled(tag, Zone::LightSampling, [&] { return lights.sample(shading.position, sampler, lambda); });
-        if (lightSample.has_value()) {
-            const float geoCos = glm::dot(lightSample->direction, geoNormal);
-            // A light across the surface reaches wo only through a refracting interface: only then is the far side worth a shadow ray.
-            const bool farSide = (geoCos > 0.0F) != woAbove;
-            if (!farSide || transmits(closure)) {
-                const glm::vec3 wiLocalLight = lightSample->direction * frame;
-                // One evaluation for the value and per-lobe split, each lobe cosine-weighted about its own normal, its orders kept for MIS.
-                const std::size_t nodes = graph.lights.size();
-                const std::size_t ordersBegin = graph.orders.size();
-                const BsdfEval value =
-                    profiled(tag, Zone::BsdfEvaluation, [&] { return evaluateForLight(closure, wiLocalLight, revisit, walkSampler, graph.orders); });
-                const SampledSpectrum bsdfValue = farSide ? value.transmission : value.diffuse + value.specular;
-                if (maxChannel(bsdfValue) > 0.0F) {
-                    const glm::vec3 shadowOrigin = spawnOrigin(triangle, hit->u, hit->v, geoNormal, geoCos > 0.0F);
-                    // pbrt's SpawnRayTo: re-formed from the offset origin to the sampled point, which a back-off along wi cannot reach.
-                    const bool finiteLight = lightSample->distance < std::numeric_limits<float>::max();
-                    const glm::vec3 toLight =
-                        finiteLight ? (shading.position - shadowOrigin) +
-                                           (lightSample->direction * lightSample->distance)
-                                     : lightSample->direction;  // the environment's point is at infinity
-                    const float shadowDistance = finiteLight ? glm::length(toLight) : lightSample->distance;
-                    const Ray shadowRay{shadowOrigin, finiteLight ? toLight / shadowDistance : toLight,
-                                         0.0F, shadowDistance * (1.0F - kShadowDistanceEpsilon)};
-                    ++rays.shadow;
-                    // Across a bulk boundary the shadow ray is in the interior it enters or the one enclosing it; else in this side's.
-                    const MediumEntry* here = mediumStack.empty() ? nullptr : &mediumStack.back();
-                    const ShadowMedium in = !farSide || !bulk ? ShadowMedium{medium, indexOf(here, heroNm)}
-                                            : inside          ? ShadowMedium{ambient != nullptr ? &ambient->medium : nullptr, ambientIor}
-                                                              : ShadowMedium{&*interior, indexAt(bulkIndexOf(inputs), heroNm)};
-                    const SampledSpectrum visibility = transmittanceAlong(shadowRay, scene, lambda, heroLane, in, rays.shadow, tag);
-                    if (bounce == 0) {
-                        recordShadow(bsdfValue * throughput * lightSample->radiance / lightSample->pdf, visibility);
-                    }
-                    if (!isBlack(visibility)) {
-                        // Deeper bounces keep the sticky bucket; only the primary walk's boundary takes direct light past bounce 0.
-                        const Route route = bounce > 0 ? Route::Bucket : farSide ? Route::DirectRefraction : Route::DirectLobes;
-                        graph.lights.push_back({LightTechnique::SurfaceNee, vertex, visibility * throughput * lightSample->radiance / lightSample->pdf,
-                                                lightSample->pdf, 0.0F, farSide, ordersBegin, graph.orders.size(), route, pathBucket,
-                                                primaryWalk >= 0, mixToward(lightSample->direction)});
-                    }
-                }
-                // Orders no node took: dropped, so the buffer holds only what the evaluation reads.
-                if (graph.lights.size() == nodes) {
-                    graph.orders.resize(ordersBegin);
-                }
-            }
+    // Draws the continuation, estimates direct light by both NEEs, then follows the draw: two independent estimators at one vertex.
+    bool scatterAtSurface(const Segment& segment, const SurfaceVertex& surface) {
+        const SurfaceGuide guide = guideAt(surface);
+        SurfaceDraw draw;
+        drawContinuation(surface, guide, draw);
+        classifyDraw(segment, surface, draw);
+        assignBucket(surface, draw);
+        addSurfaceVertex(surface, guide, draw);
+        addSurfaceNee(segment, surface, guide, draw);
+        ManifoldFiring firing;
+        const SurfaceHit& at = surface.at;
+        // Casters themselves have no lobe to evaluate toward a chain.
+        if (!pass_.casters.empty() && pass_.casters.isCaster[at.instance] == 0 && bounce_ < pass_.settings.maxBounces) {
+            const std::optional<MediumEntry> crossing =
+                surface.bulk ? std::optional(MediumEntry{at.triangle.instanceIndex, surface.interior.value_or(HomogeneousMedium{}),
+                                                         bulkIndexOf(surface.inputs)})
+                             : std::nullopt;
+            firing = {ManifoldStart{at.shading.position, &at.triangle, at.hit.u, at.hit.v, at.geoNormal, surface.woAbove, crossing}, walkOdds()};
         }
-
-        // The continuation's MIS density toward w, guided or not: both sides of manifold NEE's MIS read this one function of the start.
-        const auto continuationDensity = [&](const glm::vec3& w) {
-            const WalkOrder order = firstOrder(closure, w * frame);
-            return mixToward(w).density(order.exits.pdf, order.closed.pdf);
-        };
-        // Manifold NEE: light through a chain of casters, this vertex's every lobe evaluated toward it; casters themselves have no lobe to.
-        const bool walks = !casters.empty() && casters.isCaster[instance] == 0 && bounce < settings.maxBounces;
-        const std::optional<MediumEntry> crossing =
-            bulk && walks ? std::optional(MediumEntry{triangle.instanceIndex, interior.value_or(HomogeneousMedium{}), bulkIndexOf(inputs)}) : std::nullopt;
-        const ManifoldStart surfaceStart{shading.position, &triangle, hit->u, hit->v, geoNormal, woAbove, crossing};
-        const float firing = walks ? walkOdds() : 0.0F;
-        if (walks && walkFires(firing)) {
-            const ProfileScope manifoldScope(tag, Zone::ManifoldNee);
-            if (const std::optional<ManifoldLight> chain = sampleManifoldLight(manifold, surfaceStart, mediumStack, settings.maxBounces - bounce,
-                                                                               throughput, heroLane, manifoldSampler, manifoldScratch, rays)) {
-                const bool farSide = (glm::dot(chain->direction, geoNormal) > 0.0F) != woAbove;
-                if (!farSide || transmits(closure)) {
-                    const std::size_t ordersBegin = graph.orders.size();
-                    const BsdfEval value = profiled(
-                        tag, Zone::BsdfEvaluation, [&] { return evaluateBsdfSplit(closure, chain->direction * frame, revisit, manifoldSampler); });
-                    graph.orders.push_back({value, {}, SampledSpectrum(1.0F)});
-                    const Route route = bounce > 0                    ? Route::Bucket
-                                        : farSide || chain->refracts ? Route::DirectRefraction
-                                                                     : Route::IndirectLobes;
-                    graph.lights.push_back({LightTechnique::Manifold, vertex, throughput * chain->radiance / firing, firing * chain->density, 0.0F,
-                                            farSide, ordersBegin, ordersBegin + 1, route, chainBucket(chain->refracts), false, {}, false,
-                                            continuationDensity(chain->direction) * chain->odds});
-                }
-            }
-        }
-
+        addSurfaceManifoldNee(surface, guide, draw, firing);
         // No continuation direction could be sampled: terminate, NEE having already taken this vertex's direct lighting.
-        if (!sample.has_value()) {
+        if (!draw.sample.has_value()) {
             // A failed draw is the albedo estimator's zero, not a skipped sample; the surface's normal stands.
-            if (featurePending) {
-                recordFeatures(SampledSpectrum(0.0F), frame[2]);
+            if (featurePending_) {
+                recordFeatures(SampledSpectrum(0.0F), surface.frame[2]);
             }
-            break;
+            return false;
         }
+        return continueFromSurface(surface, guide, draw, *draw.sample, firing);
+    }
 
+    SurfaceGuide guideAt(const SurfaceVertex& surface) {
+        SurfaceGuide guide;
+        if (guide_ == nullptr) {
+            return guide;
+        }
+        {
+            const ProfileScope guideScope(tag_, Zone::PathGuiding);
+            guide.share = closedFormShare(surface.closure);
+            float u = streams_.guide.next1D();
+            if (guide.share > 0.0F && guide_->surface.Init(&guide_->field, toPgl(surface.at.shading.position), u)) {
+                // The cosine product (Ruppert et al. 2020) about the normal facing wo; a transmitting vertex's far side it would starve.
+                if (!transmits(surface.closure)) {
+                    const glm::vec3& normal = surface.frame[2];
+                    guide_->surface.ApplyCosineProduct(toPgl(glm::dot(normal, surface.wo) > 0.0F ? normal : -normal));
+                }
+                guide.guiding = true;
+            }
+        }
+        guide.resampled = guide.guiding && !surface.closure.perturbed;
+        guide.odds = guide.guiding && surface.closure.perturbed ? guide_->probability * guide.share : 0.0F;
+        guide.guided = guide.odds > 0.0F && streams_.guide.next1D() < guide.odds;
+        return guide;
+    }
+
+    [[nodiscard]] ContinuationMix surfaceMix(const SurfaceGuide& guide, const glm::vec3& w) const {
+        if (!guide.guiding) {
+            return {};
+        }
+        const float g = guide_->surface.PDF(toPgl(w));
+        // RIS draws its closed-form candidates half from those techniques and half from the guide (Herholz et al. 2025 eq. 9).
+        return guide.resampled ? ContinuationMix{1.0F, -0.5F, 0.5F * guide.share * g} : ContinuationMix{1.0F - guide.odds, 0.0F, guide.odds * g};
+    }
+
+    // A guide pick named as BSDF sampling names it (Herholz et al. 2025 eq. 24): transmission across, else by its techniques' odds.
+    LobeType guidedLobe(const SurfaceVertex& surface, const glm::vec3& wiLocal, std::span<const WalkOrder> orders) {
+        if ((glm::dot(surface.frame * wiLocal, surface.at.geoNormal) > 0.0F) != surface.woAbove) {
+            return LobeType::Transmission;
+        }
+        return streams_.guide.next1D() < diffuseOdds(orders) ? LobeType::Diffuse : LobeType::SpecularReflection;
+    }
+
+    void drawContinuation(const SurfaceVertex& surface, const SurfaceGuide& guide, SurfaceDraw& draw) {
+        if (guide.resampled) {
+            const ProfileScope guideScope(tag_, Zone::PathGuiding);
+            // The BSDF picks the closed-form group by its mass as ever; within it a BSDF and a guide candidate are resampled.
+            if (streams_.guide.next1D() < guide.share) {
+                resampleClosedForms(surface, guide, draw);
+                return;
+            }
+            // The rest draw as BSDF sampling does, at their own odds; only their MIS density takes the guide's candidates in.
+            draw.sample = profiled(
+                tag_, Zone::BsdfSampling, [&] { return sampleTechniqueGroup(surface.closure, false, streams_.path, streams_.walk); });
+            if (draw.sample.has_value() && !draw.sample->delta) {
+                draw.sample->pdf = surfaceMix(guide, surface.frame * draw.sample->wiLocal)
+                                       .density(draw.sample->pdf, firstOrder(surface.closure, draw.sample->wiLocal).closed.pdf);
+            }
+            return;
+        }
+        // A guided vertex still walks a normal-mapped draw: NEE's later orders, and the guided estimate's, resume from its revisit.
+        if (!guide.guided || surface.closure.perturbed) {
+            draw.sample = profiled(
+                tag_, Zone::BsdfSampling, [&] { return sampleBsdf(surface.closure, streams_.path, streams_.walk, draw.revisit); });
+        }
+        if (guide.guided) {
+            drawGuided(surface, guide, draw);
+        } else if (draw.sample.has_value() && guide.odds > 0.0F) {
+            weighAgainstGuide(surface, guide, draw, *draw.sample);
+        }
+    }
+
+    GuideCandidate guideCandidate(const SurfaceVertex& surface, float share, const glm::vec3& wiLocal, const BsdfEval& closed, float exitsPdf) {
+        const float p = guide_->probability;
+        const glm::vec3 w = surface.frame * wiLocal;
+        const float g = guide_->surface.PDF(toPgl(w));
+        const float radiance = guide_->surface.IncomingRadiancePDF(toPgl(w));
+        // Defensive target (Herholz et al. 2025 eq. 10): L~ is normalised on the sphere, so 1/4pi is its uniform match.
+        const float t = channelMean(closed.total()) * (((1.0F - p) / (4.0F * kPi)) + (p * radiance));
+        const float balance = 0.5F * ((closed.pdf / share) + g);
+        const float weight = balance > 0.0F ? t / balance : 0.0F;
+        return {wiLocal, closed.total(), closed.transmission, closed.pdf, exitsPdf, g, t, weight};
+    }
+
+    void resampleClosedForms(const SurfaceVertex& surface, const SurfaceGuide& guide, SurfaceDraw& draw) {
+        std::optional<GuideCandidate> fromBsdf;
+        const std::optional<BsdfSample> drawn =
+            profiled(tag_, Zone::BsdfSampling, [&] { return sampleTechniqueGroup(surface.closure, true, streams_.path, streams_.walk); });
+        if (drawn.has_value()) {
+            // A closed-form draw weighs their value over their density: its reflected and transmitted weights times that density.
+            const float closedPdf = drawn->closedPdf;
+            const BsdfEval closed{SampledSpectrum(0.0F), (drawn->throughputWeight - drawn->transmitWeight) * closedPdf,
+                                  drawn->transmitWeight * closedPdf, closedPdf};
+            fromBsdf = guideCandidate(surface, guide.share, drawn->wiLocal, closed, drawn->pdf);
+            fromBsdf->type = drawn->type;
+            fromBsdf->lobePdf = drawn->lobePdf;
+        }
+        const glm::vec3 guideWi = fromPgl(guide_->surface.Sample(toPgl(streams_.guide.next2D()))) * surface.frame;
+        const WalkOrder guideOrder = profiled(tag_, Zone::BsdfEvaluation, [&] { return firstOrder(surface.closure, guideWi); });
+        const GuideCandidate fromGuide = guideCandidate(surface, guide.share, guideWi, guideOrder.closed, guideOrder.exits.pdf);
+        const float total = (fromBsdf ? fromBsdf->weight : 0.0F) + fromGuide.weight;
+        if (!(total > 0.0F)) {
+            return;
+        }
+        // With no BSDF candidate the total is the guide's own weight, which a draw in [0, 1) always falls under.
+        const bool pickGuide = streams_.guide.next1D() * total < fromGuide.weight;
+        GuideCandidate chosen = fromBsdf && !pickGuide ? *fromBsdf : fromGuide;
+        // Eq. 14: f over the chosen target times the mean resampling weight, over the group's odds share.
+        const float scale = 0.5F * total / (chosen.target * guide.share);
+        // MIS weighs eq. 9's candidate density for RIS's own (sec. 3.3.1): half the closed forms' draws are the guide's.
+        const float pdf = chosen.exitsPdf - (0.5F * chosen.closedPdf) + (0.5F * guide.share * chosen.guidePdf);
+        const float resampledPdf = 1.0F / scale;
+        if (pickGuide) {
+            chosen.type = guidedLobe(surface, guideWi, {&guideOrder, 1});
+            chosen.lobePdf = resampledPdf;
+        }
+        draw.resampledPdf = resampledPdf;
+        draw.sample = BsdfSample{chosen.wiLocal, chosen.value * scale, chosen.transmission * scale, chosen.type, pdf, false, false,
+                                 chosen.lobePdf, false, chosen.closedPdf};
+        draw.unguided = draw.sample;
+        draw.unguided->throughputWeight = chosen.value / chosen.closedPdf;
+        draw.unguided->transmitWeight = chosen.transmission / chosen.closedPdf;
+    }
+
+    // One-sample MIS of closed-form and guide draws per walk order (balance heuristic); against NEE, each order's exit density mixed.
+    void drawGuided(const SurfaceVertex& surface, const SurfaceGuide& guide, SurfaceDraw& draw) {
+        const ProfileScope guideScope(tag_, Zone::PathGuiding);
+        const glm::vec3 wiLocal = fromPgl(guide_->surface.Sample(toPgl(streams_.guide.next2D()))) * surface.frame;
+        draw.mix = surfaceMix(guide, surface.frame * wiLocal);
+        draw.guidedBegin = graph_.orders.size();
+        guidedOrders(surface.closure, wiLocal, draw.revisit, streams_.walk, graph_.orders);
+        draw.guidedEnd = graph_.orders.size();
+        const std::span<const WalkOrder> orders{graph_.orders.data() + draw.guidedBegin, draw.guidedEnd - draw.guidedBegin};
+        const BsdfEval estimate = weighGuidedOrders(orders, draw.mix, 0.0F);
+        const LobeType type = guidedLobe(surface, wiLocal, orders);
+        const float density = draw.mix.density(graph_.orders[draw.guidedBegin].exits.pdf);
+        draw.sample = BsdfSample{wiLocal, estimate.total(), estimate.transmission, type, density, false, false, density};
+        const BsdfEval alone = weighGuidedOrders(orders, ContinuationMix{}, 0.0F);
+        draw.unguided = draw.sample;
+        draw.unguided->throughputWeight = alone.total();
+        draw.unguided->transmitWeight = alone.transmission;
+    }
+
+    // A closed-form draw: f/pdf times its density over the group's mixture with the guide; a walk or delta over the BSDF's odds.
+    void weighAgainstGuide(const SurfaceVertex& surface, const SurfaceGuide& guide, SurfaceDraw& draw, BsdfSample& sample) const {
+        draw.unguided = sample;
+        float scale = 1.0F / (1.0F - guide.odds);
+        if (!sample.delta) {
+            const ContinuationMix toward = surfaceMix(guide, surface.frame * sample.wiLocal);
+            if (sample.closedPdf > 0.0F) {
+                scale = sample.closedPdf / toward.density(sample.closedPdf);
+            }
+            sample.pdf = toward.density(sample.pdf);
+        }
+        sample.throughputWeight *= scale;
+        sample.transmitWeight *= scale;
+    }
+
+    // The drawn direction in the world, and what it does at this boundary; a failed draw keeps the defaults, reflecting nowhere.
+    void classifyDraw(const Segment& segment, const SurfaceVertex& surface, SurfaceDraw& draw) const {
+        if (draw.sample.has_value()) {
+            draw.wi = draw.sample->passThrough ? ray_.dir : surface.frame * draw.sample->wiLocal;
+            // NEE's side rule: Schussler's microsurface keeps lobes on omega_g's sides, this the flat face's (his Fig. 18 residual).
+            draw.crosses = (glm::dot(draw.wi, surface.at.geoNormal) > 0.0F) != surface.woAbove;
+            draw.continues = !draw.sample->passThrough;
+            if (draw.continues) {
+                draw.pdf = draw.sample->pdf;
+                draw.delta = draw.sample->delta;
+            }
+        }
+        draw.bend = draw.crosses ? bendRatio(surface.closure) : 1.0F;
+        draw.entersWalk = draw.crosses && surface.interior.has_value() && scatters(*surface.interior);
+        draw.walkReflects = !draw.crosses && segment.inWalk && mediumStack_.back().instance == surface.at.triangle.instanceIndex;
+    }
+
+    // Bounce 0 sets the bucket from scratch, a later transmission overrides it to Refraction unless it is Subsurface.
+    void assignBucket(const SurfaceVertex& surface, const SurfaceDraw& draw) {
+        if (!draw.sample.has_value()) {
+            return;
+        }
+        const LobeType type = draw.sample->type;
+        if (bounce_ == 0) {
+            pathBucket_ = draw.entersWalk                  ? PathBucket::Subsurface
+                          : type == LobeType::Transmission ? PathBucket::Refraction
+                          : type == LobeType::Diffuse      ? PathBucket::Diffuse
+                                                           : PathBucket::SpecularReflection;
+            primaryWalk_ = draw.entersWalk ? surface.at.triangle.instanceIndex : -1;
+        } else if (type == LobeType::Transmission && pathBucket_ != PathBucket::Subsurface) {
+            pathBucket_ = PathBucket::Refraction;
+        }
+    }
+
+    // A passed-through or failed draw continues no density, so the vertex is NEE's parent only; a drawn one is the next hit's too.
+    void addSurfaceVertex(const SurfaceVertex& surface, const SurfaceGuide& guide, SurfaceDraw& draw) {
+        draw.vertex = addVertex(surface.at.shading.position, draw.pdf, draw.delta);
+        PathVertex& vertex = vertexAt(draw.vertex);
+        if (draw.resampledPdf.has_value()) {
+            vertex.drawPdf = *draw.resampledPdf;
+        }
+        if (training_ && draw.sample.has_value()) {
+            vertex.wo = surface.wo;
+            vertex.normal = surface.frame[2];
+            vertex.roughness = draw.sample->type == LobeType::Diffuse ? 1.0F : surface.inputs.specularRoughness;
+            vertex.eta = 1.0F / draw.bend;
+        }
+        if (guide.guided) {
+            vertex.guidedBegin = draw.guidedBegin;
+            vertex.guidedEnd = draw.guidedEnd;
+            vertex.mix = draw.mix;
+            vertex.crosses = draw.crosses;
+        }
+    }
+
+    // NEE: sample a light, evaluate the BSDF toward it, append it unweighted if unoccluded. Fired whatever lobe the draw took.
+    void addSurfaceNee(const Segment& segment, const SurfaceVertex& surface, const SurfaceGuide& guide, const SurfaceDraw& draw) {
+        const std::optional<LightSample> lightSample =
+            profiled(tag_, Zone::LightSampling, [&] { return pass_.lights.sample(surface.at.shading.position, streams_.path, lambda_); });
+        if (!lightSample.has_value()) {
+            return;
+        }
+        const float geoCos = glm::dot(lightSample->direction, surface.at.geoNormal);
+        // A light across the surface reaches wo only through a refracting interface: only then is the far side worth a shadow ray.
+        const bool farSide = (geoCos > 0.0F) != surface.woAbove;
+        if (farSide && !transmits(surface.closure)) {
+            return;
+        }
+        const glm::vec3 wiLocalLight = lightSample->direction * surface.frame;
+        // One evaluation for the value and per-lobe split, each lobe cosine-weighted about its own normal, its orders kept for MIS.
+        const std::size_t nodes = graph_.lights.size();
+        const std::size_t ordersBegin = graph_.orders.size();
+        const BsdfEval value = profiled(tag_, Zone::BsdfEvaluation, [&] {
+            return evaluateForLight(surface.closure, wiLocalLight, draw.revisit, streams_.walk, graph_.orders);
+        });
+        const SampledSpectrum bsdfValue = farSide ? value.transmission : value.diffuse + value.specular;
+        if (maxChannel(bsdfValue) > 0.0F) {
+            const Ray shadowRay = shadowRayTo(surface.at, *lightSample, geoCos > 0.0F);
+            ++rays_.shadow;
+            const SampledSpectrum visibility = transmittanceAlong(shadowRay, pass_.scene, lambda_, heroLane_,
+                                                                  shadowMedium(segment, surface, farSide), rays_.shadow, tag_);
+            if (bounce_ == 0) {
+                recordShadow(bsdfValue * throughput_ * lightSample->radiance / lightSample->pdf, visibility);
+            }
+            if (!isBlack(visibility)) {
+                // Deeper bounces keep the sticky bucket; only the primary walk's boundary takes direct light past bounce 0.
+                const Route route = bounce_ > 0 ? Route::Bucket : farSide ? Route::DirectRefraction : Route::DirectLobes;
+                graph_.lights.push_back({LightTechnique::SurfaceNee, draw.vertex, visibility * throughput_ * lightSample->radiance / lightSample->pdf,
+                                         lightSample->pdf, 0.0F, farSide, ordersBegin, graph_.orders.size(), route, pathBucket_, primaryWalk_ >= 0,
+                                         surfaceMix(guide, lightSample->direction)});
+            }
+        }
+        // Orders no node took: dropped, so the buffer holds only what the evaluation reads.
+        if (graph_.lights.size() == nodes) {
+            graph_.orders.resize(ordersBegin);
+        }
+    }
+
+    // pbrt's SpawnRayTo: re-formed from the offset origin to the sampled point, which a back-off along wi cannot reach.
+    static Ray shadowRayTo(const SurfaceHit& at, const LightSample& light, bool above) {
+        const glm::vec3 origin = spawnOrigin(at.triangle, at.hit.u, at.hit.v, at.geoNormal, above);
+        // The environment's point is at infinity.
+        if (!(light.distance < std::numeric_limits<float>::max())) {
+            return {origin, light.direction, 0.0F, light.distance * (1.0F - kShadowDistanceEpsilon)};
+        }
+        const glm::vec3 toLight = (at.shading.position - origin) + (light.direction * light.distance);
+        const float distance = glm::length(toLight);
+        return {origin, toLight / distance, 0.0F, distance * (1.0F - kShadowDistanceEpsilon)};
+    }
+
+    // Across a bulk boundary the shadow ray is in the interior it enters or the one enclosing it; else in this side's.
+    [[nodiscard]] ShadowMedium shadowMedium(const Segment& segment, const SurfaceVertex& surface, bool farSide) const {
+        if (!farSide || !surface.bulk) {
+            return mediumHere(segment.medium);
+        }
+        if (surface.interior) {
+            return {&*surface.interior, indexAt(bulkIndexOf(surface.inputs), heroNm_)};
+        }
+        return {surface.ambient != nullptr ? &surface.ambient->medium : nullptr, surface.ambientIor};
+    }
+
+    // The continuation's MIS density toward w, guided or not: both sides of manifold NEE's MIS read this one function of the start.
+    [[nodiscard]] float continuationDensity(const SurfaceVertex& surface, const SurfaceGuide& guide, const glm::vec3& w) const {
+        const WalkOrder order = firstOrder(surface.closure, w * surface.frame);
+        return surfaceMix(guide, w).density(order.exits.pdf, order.closed.pdf);
+    }
+
+    // Manifold NEE: light through a chain of casters, this vertex's every lobe evaluated toward it.
+    void addSurfaceManifoldNee(const SurfaceVertex& surface, const SurfaceGuide& guide, const SurfaceDraw& draw, const ManifoldFiring& firing) {
+        if (!firing.start || !walkFires(firing.odds)) {
+            return;
+        }
+        const ProfileScope manifoldScope(tag_, Zone::ManifoldNee);
+        const std::optional<ManifoldLight> chain =
+            sampleManifoldLight(manifold_, *firing.start, mediumStack_, pass_.settings.maxBounces - bounce_, throughput_, heroLane_,
+                                streams_.manifold, scratch_, rays_);
+        if (!chain) {
+            return;
+        }
+        const bool farSide = (glm::dot(chain->direction, surface.at.geoNormal) > 0.0F) != surface.woAbove;
+        if (farSide && !transmits(surface.closure)) {
+            return;
+        }
+        const std::size_t ordersBegin = graph_.orders.size();
+        const BsdfEval value = profiled(tag_, Zone::BsdfEvaluation, [&] {
+            return evaluateBsdfSplit(surface.closure, chain->direction * surface.frame, draw.revisit, streams_.manifold);
+        });
+        graph_.orders.push_back({value, {}, SampledSpectrum(1.0F)});
+        const Route route = bounce_ > 0                   ? Route::Bucket
+                            : farSide || chain->refracts ? Route::DirectRefraction
+                                                         : Route::IndirectLobes;
+        graph_.lights.push_back({LightTechnique::Manifold, draw.vertex, throughput_ * chain->radiance / firing.odds, firing.odds * chain->density,
+                                 0.0F, farSide, ordersBegin, ordersBegin + 1, route, chainBucket(chain->refracts), false, {}, false,
+                                 continuationDensity(surface, guide, chain->direction) * chain->odds});
+    }
+
+    // Weighs the throughput by the draw, crosses its boundary, plays roulette and spawns the next ray.
+    bool continueFromSurface(const SurfaceVertex& surface, const SurfaceGuide& guide, const SurfaceDraw& draw, const BsdfSample& sample,
+                             const ManifoldFiring& firing) {
         // A window's undeviated transmission is a null vertex: MIS keeps the last scattering vertex, whose density this ray still carries.
-        if (continues) {
-            misParent = vertex;
-            // A drawn lobe anchors a chain where manifold NEE may run; a caster's delta extends it; any other delta ends it.
-            if (!sample->delta) {
-                anchorChain(walks ? std::optional(surfaceStart) : std::nullopt, wiWorld, walks ? continuationDensity(wiWorld) : 0.0F, firing);
-            } else if (casters.isCaster[instance] != 0) {
-                const bool refract = sample->type == LobeType::Transmission;
-                chainPdf *= deltaOdds(closure.facet, refract);
-                manifoldScratch.chain.push_back({hit->triangleIndex, hit->u, hit->v, refract});
-            } else {
-                anchorChain(std::nullopt, wiWorld, 0.0F, 0.0F);
-            }
+        if (draw.continues) {
+            misParent_ = draw.vertex;
+            extendChain(surface, guide, draw, sample, firing);
         }
-
-        const SampledSpectrum weight = crosses ? sample->transmitWeight : sample->throughputWeight - sample->transmitWeight;
+        const SampledSpectrum weight = draw.crosses ? sample.transmitWeight : sample.throughputWeight - sample.transmitWeight;
         // E[f cos / pdf] is the albedo; a lobe denser than 1/pixel solid angle stays open as a delta, as does a walk until its exit.
-        if (featurePending) {
-            if (sample->delta || sample->lobePdf * pixelSolidAngle >= 1.0F || entersWalk || walkReflects) {
-                featureWeight *= weight;
+        if (featurePending_) {
+            if (sample.delta || sample.lobePdf * primary_.pixelSolidAngle >= 1.0F || draw.entersWalk || draw.walkReflects) {
+                featureWeight_ *= weight;
             } else {
-                recordFeatures(featureWeight * weight, frame[2]);
+                recordFeatures(featureWeight_ * weight, surface.frame[2]);
             }
         }
         if (isBlack(weight)) {
-            break;
+            return false;
         }
-        // A bulk ray enters or leaves its interior exactly when it crosses the surface; a thin wall has no interior to enter.
-        if (crosses && bulk) {
-            if (inside) {
-                std::erase_if(mediumStack, [&](const MediumEntry& entry) { return entry.instance == triangle.instanceIndex; });
-                if (primaryWalk == triangle.instanceIndex) {
-                    primaryWalk = -1;
-                    leftPrimaryWalk = true;
-                }
-            } else {
-                mediumStack.push_back({triangle.instanceIndex, *interior, bulkIndexOf(inputs)});
-            }
-            // The (etaI/etaT)^2 the crossing's lobe weighed by, undone for roulette: a change of units, not light lost.
-            etaScale /= bend * bend;
+        if (draw.crosses && surface.bulk) {
+            crossBoundary(surface, draw.bend);
         }
-
-        throughput *= weight;
-        if (unguided.has_value()) {
-            rouletteCorrection *= laneRatio(crosses ? unguided->transmitWeight : unguided->throughputWeight - unguided->transmitWeight, weight);
+        throughput_ *= weight;
+        if (draw.unguided.has_value()) {
+            const BsdfSample& unguided = *draw.unguided;
+            rouletteCorrection_ *= laneRatio(draw.crosses ? unguided.transmitWeight : unguided.throughputWeight - unguided.transmitWeight, weight);
         }
-
-        if (!survivesRoulette(walkReflects)) {
-            break;
+        if (!survivesRoulette(draw.walkReflects)) {
+            return false;
         }
         // A boundary reflection inside a walk is part of that walk's one bounce.
-        if (walkReflects) {
-            --bounce;
+        if (draw.walkReflects) {
+            --bounce_;
         }
-
-        if (sample->passThrough) {
-            graph.vertices[static_cast<std::size_t>(vertex)].wi = glm::normalize(ray.dir);
-            graph.vertices[static_cast<std::size_t>(vertex)].throughput = throughput;
-            continuePast(hit->t);
-            continue;
+        PathVertex& vertex = vertexAt(draw.vertex);
+        vertex.throughput = throughput_;
+        if (sample.passThrough) {
+            vertex.wi = glm::normalize(ray_.dir);
+            continuePast(surface.at.hit.t);
+            return true;
         }
+        vertex.wi = draw.wi;
+        leaveSurface(surface, draw, sample);
+        return true;
+    }
 
+    // A drawn lobe anchors a chain where manifold NEE may run; a caster's delta extends it; any other delta ends it.
+    void extendChain(const SurfaceVertex& surface, const SurfaceGuide& guide, const SurfaceDraw& draw, const BsdfSample& sample,
+                     const ManifoldFiring& firing) {
+        if (!sample.delta) {
+            anchorChain(firing.start, draw.wi, firing.start ? continuationDensity(surface, guide, draw.wi) : 0.0F, firing.odds);
+        } else if (pass_.casters.isCaster[surface.at.instance] != 0) {
+            const bool refract = sample.type == LobeType::Transmission;
+            chainPdf_ *= deltaOdds(surface.closure.facet, refract);
+            scratch_.chain.push_back({surface.at.hit.triangleIndex, surface.at.hit.u, surface.at.hit.v, refract});
+        } else {
+            anchorChain(std::nullopt, draw.wi, 0.0F, 0.0F);
+        }
+    }
+
+    // A bulk ray enters or leaves its interior exactly when it crosses the surface; a thin wall has no interior to enter.
+    void crossBoundary(const SurfaceVertex& surface, float bend) {
+        const int instance = surface.at.triangle.instanceIndex;
+        if (surface.interior) {
+            mediumStack_.push_back({instance, *surface.interior, bulkIndexOf(surface.inputs)});
+        } else {
+            std::erase_if(mediumStack_, [&](const MediumEntry& entry) { return entry.instance == instance; });
+            if (primaryWalk_ == instance) {
+                primaryWalk_ = -1;
+                leftPrimaryWalk_ = true;
+            }
+        }
+        // The (etaI/etaT)^2 the crossing's lobe weighed by, undone for roulette: a change of units, not light lost.
+        etaScale_ /= bend * bend;
+    }
+
+    void leaveSurface(const SurfaceVertex& surface, const SurfaceDraw& draw, const BsdfSample& sample) {
+        const SurfaceHit& at = surface.at;
         // The cone through the shading normal facing the ray, curvature signed on the ray's side: convex spreads it, concave focuses it.
-        const glm::vec3 incident = glm::normalize(ray.dir);
-        const glm::vec3 facing = glm::dot(incident, frame[2]) < 0.0F ? frame[2] : -frame[2];
-        const float curvature = glm::dot(incident, shading.normal) < 0.0F ? meanCurvature(triangle) : -meanCurvature(triangle);
-        coneSpread = scatteredSpread(coneSpread, hitWidth, incident, wiWorld, facing, curvature, bend,
-                                     sample->delta ? 0.0F : invSamples / sample->pdf);
-        coneWidth = hitWidth;
-
+        const glm::vec3 incident = glm::normalize(ray_.dir);
+        const glm::vec3& normal = surface.frame[2];
+        const glm::vec3 facing = glm::dot(incident, normal) < 0.0F ? normal : -normal;
+        const float curvature = glm::dot(incident, at.shading.normal) < 0.0F ? meanCurvature(at.triangle) : -meanCurvature(at.triangle);
+        coneSpread_ = scatteredSpread(coneSpread_, at.width, incident, draw.wi, facing, curvature, draw.bend,
+                                      sample.delta ? 0.0F : pass_.invSamples / sample.pdf);
+        coneWidth_ = at.width;
         // On wi's side for every lobe: an unmirrored terminator lift desynced the medium stack on 0.93% of cornell's glass entries.
-        const glm::vec3 origin = spawnOrigin(triangle, hit->u, hit->v, geoNormal, glm::dot(wiWorld, geoNormal) > 0.0F);
-        graph.vertices[static_cast<std::size_t>(vertex)].wi = wiWorld;
-        graph.vertices[static_cast<std::size_t>(vertex)].throughput = throughput;
-        ray = Ray{origin, wiWorld, 0.0F, std::numeric_limits<float>::max()};
-        segmentStart = 0.0F;
+        spawn(spawnOrigin(at.triangle, at.hit.u, at.hit.v, at.geoNormal, glm::dot(draw.wi, at.geoNormal) > 0.0F), draw.wi);
     }
 
-    result.terminationBounce = bounce;
-    {
-        const ProfileScope graphScope(tag, Zone::PathGraph);
-        evaluatePathGraph(graph, lambda, training ? guide : nullptr, result, tag);
-    }
-    return result;
-}
+    const PassContext& pass_;
+    const PrimarySample& primary_;
+    SampleStreams& streams_;
+    const SampledWavelengths& lambda_;
+    std::vector<MediumEntry>& mediumStack_;
+    PathGraph& graph_;
+    ManifoldScratch& scratch_;
+    ChunkGuide* guide_;
+    pathtracer::debug::RayCounts& rays_;
+    ProfileTag* tag_;
+    ManifoldContext manifold_;
+    bool training_;
+    TraceResult result_;
+    Ray ray_;
+    int bounce_ = 0;
+    // Radiance per lane at the path's wavelengths; every lane is projected onto scene RGB through the sensor as it is recorded.
+    SampledSpectrum throughput_{1.0F};
+    // Herholz et al. 2025 eq. 18: BSDF sampling's weight over the drawn one at each guided vertex, so roulette reads its albedo product.
+    SampledSpectrum rouletteCorrection_{1.0F};
+    // (n_here / n_camera)^2: the inverse of the radiance compression the throughput carries across bulk boundaries (Veach 1997 5.2).
+    float etaScale_ = 1.0F;
+    // The ray cone (Amanatides 1984): width at ray_.origin, spread^2 one sample's solid angle; a pinhole's starts at width 0.
+    float coneWidth_ = 0.0F;
+    float coneSpread_;
+    // Where the ray's current segment began: a ray continued past an absent surface or through a window keeps its origin.
+    float segmentStart_ = 0.0F;
+    std::optional<PathBucket> pathBucket_;  // unset until bounce 0 successfully samples a lobe
+    // The lane this path committed to at a dispersive interface, and its wavelength; unset, every lane follows the path.
+    std::optional<int> heroLane_;
+    std::optional<float> heroNm_;
+    // The instance whose walk bounce 0 entered, -1 once left: NEE at that walk's boundary is direct subsurface light.
+    int primaryWalk_ = -1;
+    // The ray leaving that walk, until its next vertex: its emitter or sky hit is direct subsurface light too.
+    bool leftPrimaryWalk_ = false;
+    // The vertex whose drawn continuation the current ray is: a hit's MIS weighs against NEE from its shading position.
+    int misParent_ = 0;
+    // The chain since the vertex manifold NEE last could run at: its start, depth limit, continuation, density and firing odds there.
+    std::optional<ManifoldStart> chainStart_;
+    int chainLimit_ = 0;
+    glm::vec3 chainDirection_{0.0F};
+    float chainPdf_ = 0.0F;
+    float chainFiring_ = 0.0F;
+    // Denoiser features (OIDN): followed through deltas and sub-pixel lobes to the first rough vertex, apart from the throughput.
+    SampledSpectrum featureWeight_{1.0F};
+    float featureSurvival_ = 1.0F;  // 1 / Russian roulette's continuation odds while the chain is open, so both features stay unbiased
+    bool featurePending_;
+};
 
 }  // namespace
 
@@ -1345,6 +1681,214 @@ PathTraceResult makePathTraceResult(int width, int height, int replicates) {
     return result;
 }
 
+namespace {
+
+// How a pass places its samples: on the film through the filter, or on the sphere through a compound-eye facet's lobe.
+struct PrimarySampling {
+    const Camera& camera;
+    pathtracer::gfx::PixelLattice lattice;
+    glm::vec2 frame;          // the film in column pitches: its ratio is the aspect once rows sit closer than columns
+    Camera::ViewBasis basis;  // constant for the pass, so built once rather than per ray
+    float estimateSamples;    // samples in a pixel's estimate; unbounded N as Sampler's
+    glm::mat2 ndcPerStratum;
+    glm::mat2 ndcPerPixel;  // a pixel's solid angle is what a mirror lobe must undercut to stay open in the feature chain
+    float kappa;            // the facet lobe's concentration, 0 for a film
+    float lobeSolidAngle;
+};
+
+PrimarySampling primarySampling(const Camera& camera, int width, int height, float estimateSamples) {
+    const pathtracer::gfx::PixelLattice lattice = camera.pixelLattice();
+    const glm::vec2 frame = pathtracer::gfx::frameExtent(lattice, width, height);
+    // Sample spacing pixelSide/sqrt(N) (pbrt-v4's differential scale), so prefilter blur vanishes as N grows.
+    const float strataPerAxis = std::sqrt(estimateSamples) / pathtracer::gfx::pixelSide(lattice);
+    // A compound-eye facet's angular sensitivity replaces the film filter: each sample is drawn from its lobe about the pixel's axis.
+    const float acceptance = camera.acceptanceAngleDegrees();
+    const float kappa = acceptance > 0.0F ? acceptanceConcentration(acceptance) : 0.0F;
+    return {.camera = camera,
+            .lattice = lattice,
+            .frame = frame,
+            .basis = camera.viewBasis(frame.x / frame.y),
+            .estimateSamples = estimateSamples,
+            // d(ndc) across that spacing: two NDC units span the film, and +Y flips because row 0 is the top.
+            .ndcPerStratum = glm::mat2(2.0F / (frame.x * strataPerAxis), 0.0F, 0.0F, -2.0F / (frame.y * strataPerAxis)),
+            .ndcPerPixel = pathtracer::gfx::ndcPerPixel(lattice, frame),
+            .kappa = kappa,
+            .lobeSolidAngle = kappa > 0.0F ? acceptanceSolidAngle(kappa) : 0.0F};
+}
+
+// Nullopt is a sample outside a fisheye's image circle, where no ray exists. axis is the pixel's facet axis, read only by a facet.
+std::optional<PrimarySample> drawPrimary(const PrimarySampling& sampling, glm::vec2 centre, const std::optional<Camera::RayDifferential>& axis,
+                                         glm::vec2 placement, bool wantsSolidAngle) {
+    if (sampling.kappa > 0.0F) {
+        if (!axis) {
+            return std::nullopt;
+        }
+        const AcceptanceSample facet = sampleAcceptance(axis->ray.dir, sampling.kappa, placement);
+        Ray ray = axis->ray;
+        ray.dir = facet.dir;
+        // Each sample's share of the lobe, 1 / (N pdf) sr (Suykens & Willems 2001), at most the whole sphere.
+        return PrimarySample{ray, spreadAcross(facet.dir, lobeSpread(0.0F, 1.0F / (sampling.estimateSamples * facet.pdf))),
+                             wantsSolidAngle ? sampling.lobeSolidAngle : 0.0F};
+    }
+    // Reaches past the frame: rectilinear extrapolates, fisheye is rayless past its circle, lat-long wraps seam, pole.
+    const glm::vec2 ndc = pathtracer::gfx::filmToNdc(centre + sampleFilmOffset(sampling.lattice, placement), sampling.frame);
+    const std::optional<Camera::RayDifferential> primary = sampling.camera.primaryRayDifferential(sampling.basis, ndc.x, ndc.y);
+    if (!primary) {
+        return std::nullopt;
+    }
+    return PrimarySample{primary->ray, primary->dirPerNdc * sampling.ndcPerStratum,
+                         wantsSolidAngle ? pixelSolidAngle(primary->dirPerNdc, sampling.ndcPerPixel) : 0.0F};
+}
+
+// Replicated RQMC: pass p draws from replicate p mod K at its position p div K, so each replicate is a prefix of its own sequence.
+struct Replicate {
+    std::uint32_t seed;
+    int base;
+    int count;
+};
+
+Replicate replicateOf(std::uint32_t scrambleSeed, int sampleBase, int sampleCount, const PathTraceSettings& settings) {
+    const int pass = sampleBase / settings.samplesPerPass;
+    return {replicateSeed(scrambleSeed, pass % settings.replicates), (pass / settings.replicates) * settings.samplesPerPass,
+            sampleCount > 0 ? (sampleCount + settings.replicates - 1) / settings.replicates : sampleCount};
+}
+
+// The sample's every stream past its placement, each under its own scramble: dimensions taken from path would shift every later one.
+SampleStreams streamsOf(const Sampler& path, const LightSet& lights) {
+    Sampler ao = path.stream(kAoSeedOffset);
+    Sampler fresnel = path.stream(kFresnelSeedOffset);
+    // The hero's CDF position in the scene's wavelength density, stratified over the pixel's samples like any first dimension.
+    Sampler wavelength = path.stream(kWavelengthSeedOffset);
+    return {.path = path,
+            .volume = path.stream(kVolumeSeedOffset),
+            .walk = path.stream(kWalkSeedOffset),
+            .guide = path.stream(kGuideSeedOffset),
+            .manifold = path.stream(kManifoldSeedOffset),
+            .ao = ao.next2D(),
+            .fresnel = fresnel.next2D(),
+            .lambda = sampleWavelengths(wavelength.next1D(), lights.wavelengthPdf())};
+}
+
+// A pass's work: what its chunks read beside what its paths do.
+struct PassWork {
+    const PassContext& paths;
+    const PrimarySampling& sampling;
+    Replicate replicate;
+    int width;
+    std::size_t interiors;
+    const std::atomic<std::uint64_t>& generation;
+    std::uint64_t requestedGeneration;
+
+    // A newer request makes this pass stale: the caller discards it whole.
+    [[nodiscard]] bool superseded() const { return generation.load(std::memory_order_relaxed) != requestedGeneration; }
+};
+
+// Writes one texel's lane means over the pass's samples.
+template <bool kProfiling>
+void renderTexel(const PassWork& work, int x, int y, ChunkScratch& chunk, ProfileTag* tag, PathTraceResult& out) {
+    const PassContext& pass = work.paths;
+    const PrimarySampling& sampling = work.sampling;
+    const Replicate& replicate = work.replicate;
+    const glm::vec2 centre = pathtracer::gfx::pixelCentre(sampling.lattice, x, y);
+    // The facet's optical axis, once per pixel; nullopt past a fisheye's image circle, where the facet sees nothing.
+    const glm::vec2 centreNdc = pathtracer::gfx::filmToNdc(centre, sampling.frame);
+    const std::optional<Camera::RayDifferential> axis =
+        sampling.kappa > 0.0F ? sampling.camera.primaryRayDifferential(sampling.basis, centreNdc.x, centreNdc.y) : std::nullopt;
+    TraceResult sum;
+    for (int s = 0; s < pass.settings.samplesPerPass; ++s) {
+        std::optional<ProfileScope> setupScope(std::in_place, tag, Zone::SampleSetup);
+        // base + s is this sample's position in its replicate's sequence: it must advance across passes to stratify.
+        Sampler sampler(x, y, replicate.base + s, replicate.count, replicate.seed);
+        // Dimension set 0 places the sample.
+        const glm::vec2 placement = sampler.next2D();
+        const std::optional<PrimarySample> primary = drawPrimary(sampling, centre, axis, placement, pass.settings.denoiseFeatures);
+        if (!primary) {
+            continue;  // no ray exists, so every lane reads zero for it
+        }
+        SampleStreams streams = streamsOf(sampler, pass.lights);
+        setupScope.reset();
+        const TraceResult traced = PathTrace<kProfiling>(pass, *primary, streams, chunk, tag).trace();
+        std::apply([&](const auto&... lane) { ((sum.*lane.first += traced.*lane.first), ...); }, kTraceLanes);
+    }
+    // Unit weights make the estimate the plain mean.
+    const auto samples = static_cast<float>(pass.settings.samplesPerPass);
+    std::apply([&](const auto&... lane) { (writeMean(out.*lane.second, x, y, sum.*lane.first, samples), ...); }, kTraceLanes);
+}
+
+// Each instance is in a path's medium stack at most once, so the instances that may bound an interior are its exact capacity.
+std::size_t interiorCapacity(const std::vector<MeshInstance>& instances) {
+    return static_cast<std::size_t>(std::count_if(instances.begin(), instances.end(), [](const MeshInstance& instance) {
+        const Material& material = instance.material;
+        return !material.geometryThinWalled &&
+               (!isConstant(material.transmissionWeight, 0.0F) || !isConstant(material.subsurfaceWeight, 0.0F));
+    }));
+}
+
+// Marks the worker's profiler tag for as long as it runs a chunk.
+class ChunkProfile {
+public:
+    explicit ChunkProfile(ProfileTag* tag) : tag_(tag) { pathtracer::debug::enterChunk(tag_); }
+    ~ChunkProfile() { pathtracer::debug::leaveChunk(tag_); }
+    ChunkProfile(const ChunkProfile&) = delete;
+    ChunkProfile& operator=(const ChunkProfile&) = delete;
+    ChunkProfile(ChunkProfile&&) = delete;
+    ChunkProfile& operator=(ChunkProfile&&) = delete;
+
+private:
+    ProfileTag* tag_;
+};
+
+// One worker owns one chunk: filter importance sampling keeps each sample in its own pixel's estimate, so chunks share no work.
+template <bool kProfiling>
+void renderChunk(const PassWork& work, std::span<const std::uint32_t> texels, ChunkScratch& chunk, ProfileTag* tag,
+                 pathtracer::debug::PassStats& stats, PathTraceResult& out) {
+    const PathTraceSettings& settings = work.paths.settings;
+    const ChunkProfile chunkProfile(tag);
+    // Pixel Cost alone reads the clock, once per texel boundary after the chunk's setup: one texel's end is the next one's start.
+    auto texelStart = settings.pixelCost ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    for (const std::uint32_t texel : texels) {
+        // Checked per texel, so a stale pass stops within one path however large the chunk.
+        if (work.superseded()) {
+            stats.addCancelledChunk(chunk.rays);  // its rays were paid for, so a cancelled pass must not read as a short one
+            return;
+        }
+        const int x = static_cast<int>(texel % static_cast<std::uint32_t>(work.width));
+        const int y = static_cast<int>(texel / static_cast<std::uint32_t>(work.width));
+        renderTexel<kProfiling>(work, x, y, chunk, tag, out);
+        // Microseconds per sample, as every lane is a per-sample mean; untouched when off, as no fold or AOV then reads the lane.
+        if (settings.pixelCost) {
+            const auto texelEnd = std::chrono::steady_clock::now();
+            writeTexel(out.pixelCost, x, y,
+                       std::chrono::duration<float, std::micro>(texelEnd - texelStart).count() / static_cast<float>(settings.samplesPerPass));
+            texelStart = texelEnd;
+        }
+    }
+    stats.addChunk(chunk.rays);
+}
+
+// Runs the chunks, trains the guide on a completed pass and reports the dispatch; profiler is null unless this pass is sampled.
+template <typename RenderChunk>
+void dispatchPass(const PassWork& work, int chunks, const RenderChunk& runChunk, GuideField* trained, pathtracer::debug::Profiler* profiler,
+                  ThreadPool& threadPool, pathtracer::debug::PassStats& stats) {
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    const auto start = std::chrono::steady_clock::now();
+    if (profiler != nullptr) {
+        threadPool.parallelFor(chunks, [&](int chunk) { runChunk.template operator()<true>(chunk); });
+    } else {
+        threadPool.parallelFor(chunks, [&](int chunk) { runChunk.template operator()<false>(chunk); });
+    }
+    const auto end = std::chrono::steady_clock::now();
+    stats.setCoreUse(threadPool.lastCoreUse());
+    std::shared_ptr<const pathtracer::debug::ProfileTally> tally = profiler != nullptr ? profiler->endDispatch() : nullptr;
+    // A stale pass is discarded whole, and its accumulation's guide with it, so only a completed pass trains.
+    if (trained != nullptr && !work.superseded()) {
+        trainGuide(*trained);
+    }
+    stats.setDispatch(Milliseconds(end - start).count(), Milliseconds(std::chrono::steady_clock::now() - end).count(), std::move(tally));
+}
+
+}  // namespace
+
 void renderPathTraced(const Camera& camera, const EmbreeAccel& accel,
                        const std::vector<ShadingTriangle>& shadingTriangles,
                        const std::vector<MeshInstance>& instances,
@@ -1354,32 +1898,10 @@ void renderPathTraced(const Camera& camera, const EmbreeAccel& accel,
                        const std::atomic<std::uint64_t>& generation,
                        std::uint64_t requestedGeneration, ThreadPool& threadPool,
                        pathtracer::debug::PassStats& stats, PathTraceResult& out) {
-    const pathtracer::gfx::PixelLattice lattice = camera.pixelLattice();
-    // The film in column pitches: its ratio, not width / height, is the aspect once rows sit closer than columns.
-    const glm::vec2 frame = pathtracer::gfx::frameExtent(lattice, width, height);
-    const float aspect = frame.x / frame.y;
-    // Constant for the whole pass, so built once: the aspect-taking primaryRay rebuilds it on every one of millions of rays.
-    const Camera::ViewBasis basis = camera.viewBasis(aspect);
-    out.wrapsHorizontally = wrapsHorizontally(basis.lens.projection);
-    out.pixelLattice = lattice;
-    const float pixelSide = pathtracer::gfx::pixelSide(lattice);
-    // Samples in a pixel's estimate; unbounded N as Sampler's.
-    const auto estimateSamples = static_cast<float>(std::max(sampleCount, sampleBase + settings.samplesPerPass));
-    // Sample spacing pixelSide/sqrt(N) (pbrt-v4's differential scale), so prefilter blur vanishes as N grows.
-    const float strataPerAxis = std::sqrt(estimateSamples) / pixelSide;
-    // d(ndc) across that spacing: two NDC units span the film, and +Y flips because row 0 is the top.
-    const glm::mat2 ndcPerStratum(2.0F / (frame.x * strataPerAxis), 0.0F, 0.0F, -2.0F / (frame.y * strataPerAxis));
-    // A pixel's solid angle is what a mirror lobe must undercut to stay open in the feature chain.
-    const glm::mat2 ndcPerPixel = pathtracer::gfx::ndcPerPixel(lattice, frame);
-    // A compound-eye facet's angular sensitivity replaces the film filter: each sample is drawn from its lobe about the pixel's axis.
-    const float acceptance = camera.acceptanceAngleDegrees();
-    const float kappa = acceptance > 0.0F ? acceptanceConcentration(acceptance) : 0.0F;
-    const float lobeSolidAngle = kappa > 0.0F ? acceptanceSolidAngle(kappa) : 0.0F;
-    // Replicated RQMC: pass p draws from replicate p mod K at its position p div K, so each replicate is a prefix of its own sequence.
-    const int pass = sampleBase / settings.samplesPerPass;
-    const std::uint32_t seed = replicateSeed(scrambleSeed, pass % settings.replicates);
-    const int replicateBase = (pass / settings.replicates) * settings.samplesPerPass;
-    const int replicateCount = sampleCount > 0 ? (sampleCount + settings.replicates - 1) / settings.replicates : sampleCount;
+    const PrimarySampling sampling =
+        primarySampling(camera, width, height, static_cast<float>(std::max(sampleCount, sampleBase + settings.samplesPerPass)));
+    out.wrapsHorizontally = wrapsHorizontally(sampling.basis.lens.projection);
+    out.pixelLattice = sampling.lattice;
     // Chunks of the list, not of the frame: as texels converge the work left stays split over the pool, wherever it lies.
     const std::vector<int> chunkBounds = pathTraceChunkBounds(static_cast<int>(texels.size()), threadPool.threadCount());
     const std::vector<std::uint8_t> mayPassThrough = passThroughInstances(instances);
@@ -1388,14 +1910,9 @@ void renderPathTraced(const Camera& camera, const EmbreeAccel& accel,
     const PassThroughScene scene{accel, shadingTriangles, instances, mayPassThrough,
                                  std::any_of(mayPassThrough.begin(), mayPassThrough.end(), [](std::uint8_t may) { return may != 0; }),
                                  volumes};
-    // Each instance is in a path's medium stack at most once, so the instances that may bound an interior are its exact capacity.
-    const auto interiors = static_cast<std::size_t>(std::count_if(instances.begin(), instances.end(), [](const MeshInstance& instance) {
-        const Material& material = instance.material;
-        return !material.geometryThinWalled &&
-               (!isConstant(material.transmissionWeight, 0.0F) || !isConstant(material.subsurfaceWeight, 0.0F));
-    }));
-
-    const auto samples = static_cast<float>(settings.samplesPerPass);
+    const PassContext pass{scene, instanceLightIndex, lights, casters, settings, showSky, 1.0F / sampling.estimateSamples};
+    const PassWork work{pass,  sampling, replicateOf(scrambleSeed, sampleBase, sampleCount, settings), width, interiorCapacity(instances),
+                        generation, requestedGeneration};
     const bool guiding = settings.guideProbability > 0.0F;
     // The field learns from the budget's first half and the rest draw from it frozen (Muller et al. 2017's schedule); unbounded, always.
     const bool training = guiding && (sampleCount <= 0 || 2 * sampleBase < sampleCount);
@@ -1404,127 +1921,23 @@ void renderPathTraced(const Camera& camera, const EmbreeAccel& accel,
     if (guiding) {
         guideField.chunks.resize(chunkBounds.size() - 1);
     }
-    // One worker owns one chunk: filter importance sampling keeps each sample in its own pixel's estimate, so chunks share no work.
     pathtracer::debug::Profiler* const profiler = stats.profiler();
     const bool profiling = profiler != nullptr && profiler->beginDispatch();
-    // kProfiling false compiles every zone in the chunk and its paths out, so a closed monitor costs the pass nothing.
-    const auto renderChunk = [&]<bool kProfiling>(int chunkIndex) {
-        const auto chunkBegin = static_cast<std::size_t>(chunkBounds[static_cast<std::size_t>(chunkIndex)]);
-        const auto chunkEnd = static_cast<std::size_t>(chunkBounds[static_cast<std::size_t>(chunkIndex) + 1]);
-        ProfileTag* const tag = kProfiling ? profiler->tag(ThreadPool::currentWorker()) : nullptr;
-        pathtracer::debug::enterChunk(tag);
-        struct LeaveChunk {
-            ProfileTag* tag;
-            ~LeaveChunk() { pathtracer::debug::leaveChunk(tag); }
-        } const leave{tag};
-
+    const auto runChunk = [&]<bool kProfiling>(int chunkIndex) {
+        const auto index = static_cast<std::size_t>(chunkIndex);
         // Stack-local, not thread_local: zeroed by construction, so the reset boundary is the chunk boundary with no bookkeeping.
-        pathtracer::debug::RayCounts chunkRays;
-        // Reserved once per chunk: a path's pushes never exceed it, so no path allocates.
-        std::vector<MediumEntry> mediumStack;
-        mediumStack.reserve(interiors);
-        // Reused by every path in the chunk: its buffers keep their capacity, so a path allocates only past the chunk's deepest.
-        PathGraph graph;
-        ManifoldScratch manifoldScratch;
-        std::optional<ChunkGuide> chunkGuide;
+        ChunkScratch chunk;
+        chunk.mediumStack.reserve(work.interiors);
         if (guiding) {
-            chunkGuide.emplace(guideField.field, settings.guideProbability, training, guideField.chunks[static_cast<std::size_t>(chunkIndex)]);
+            chunk.guide.emplace(guideField.field, settings.guideProbability, training, guideField.chunks[index]);
         }
-
-        // Pixel Cost alone reads the clock, once per texel boundary after the chunk's setup: one texel's end is the next one's start.
-        auto texelStart = settings.pixelCost ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        for (std::size_t i = chunkBegin; i < chunkEnd; ++i) {
-            // Checked per texel, so a stale pass stops within one path however large the chunk; the caller discards the whole pass.
-            if (generation.load(std::memory_order_relaxed) != requestedGeneration) {
-                stats.addCancelledChunk(chunkRays);  // its rays were paid for, so a cancelled pass must not read as a short one
-                return;
-            }
-            const int x = static_cast<int>(texels[i] % static_cast<std::uint32_t>(width));
-            const int y = static_cast<int>(texels[i] / static_cast<std::uint32_t>(width));
-            const glm::vec2 centre = pathtracer::gfx::pixelCentre(lattice, x, y);
-            // The facet's optical axis, once per pixel; nullopt past a fisheye's image circle, where the facet sees nothing.
-            const glm::vec2 centreNdc = pathtracer::gfx::filmToNdc(centre, frame);
-            const std::optional<Camera::RayDifferential> axis =
-                kappa > 0.0F ? camera.primaryRayDifferential(basis, centreNdc.x, centreNdc.y) : std::nullopt;
-            TraceResult sum;
-            for (int s = 0; s < settings.samplesPerPass; ++s) {
-                // replicateBase + s is this sample's position in its replicate's sequence: it must advance across passes to stratify.
-                const int sampleIndex = replicateBase + s;
-                std::optional<ProfileScope> setupScope(std::in_place, tag, Zone::SampleSetup);
-                Sampler sampler(x, y, sampleIndex, replicateCount, seed);
-                // Dimension set 0 places the sample: on film through the filter, or on the sphere through the facet's lobe.
-                const glm::vec2 placement = sampler.next2D();
-                std::optional<Camera::RayDifferential> primary;
-                glm::mat2x3 dirFootprint(0.0F);
-                if (kappa > 0.0F) {
-                    if (axis) {
-                        const AcceptanceSample facet = sampleAcceptance(axis->ray.dir, kappa, placement);
-                        primary = axis;
-                        primary->ray.dir = facet.dir;
-                        // Each sample's share of the lobe, 1 / (N pdf) sr (Suykens & Willems 2001), at most the whole sphere.
-                        dirFootprint = spreadAcross(facet.dir, lobeSpread(0.0F, 1.0F / (estimateSamples * facet.pdf)));
-                    }
-                } else {
-                    // Reaches past the frame: rectilinear extrapolates, fisheye is rayless past its circle, lat-long wraps seam, pole.
-                    const glm::vec2 ndc = pathtracer::gfx::filmToNdc(centre + sampleFilmOffset(lattice, placement), frame);
-                    primary = camera.primaryRayDifferential(basis, ndc.x, ndc.y);
-                    dirFootprint = primary ? primary->dirPerNdc * ndcPerStratum : glm::mat2x3(0.0F);
-                }
-                // AO and Fresnel draw from their own stream: taking dimensions from `sampler` would shift every later dimension.
-                Sampler aoSampler = sampler.stream(kAoSeedOffset);
-                const glm::vec2 aoSample = aoSampler.next2D();
-                Sampler fresnelSampler = sampler.stream(kFresnelSeedOffset);
-                const glm::vec2 fresnelSample = fresnelSampler.next2D();
-                Sampler volumeSampler = sampler.stream(kVolumeSeedOffset);
-                Sampler walkSampler = sampler.stream(kWalkSeedOffset);
-                Sampler guideSampler = sampler.stream(kGuideSeedOffset);
-                Sampler manifoldSampler = sampler.stream(kManifoldSeedOffset);
-                // The hero's CDF position in the scene's wavelength density, stratified over the pixel's samples like any first dimension.
-                Sampler wavelengthSampler = sampler.stream(kWavelengthSeedOffset);
-                const SampledWavelengths lambda = sampleWavelengths(wavelengthSampler.next1D(), lights.wavelengthPdf());
-                // The pixel's footprint on the unit sphere, read only by the feature chain where a ray exists; a facet's is its lobe's.
-                const auto footprintSolidAngle = [&] {
-                    return kappa > 0.0F ? lobeSolidAngle : pixelSolidAngle(primary->dirPerNdc, ndcPerPixel);
-                };
-                setupScope.reset();
-                // Nullopt is a fisheye sample outside the image circle: no ray exists, so every lane reads zero for it.
-                const TraceResult traced =
-                    primary ? tracePath<kProfiling>(primary->ray, dirFootprint, 1.0F / estimateSamples,
-                                                    settings.denoiseFeatures ? footprintSolidAngle() : 0.0F, scene, instanceLightIndex, lights,
-                                                    showSky, settings, lambda, sampler, volumeSampler, walkSampler, guideSampler, aoSample,
-                                                    fresnelSample, mediumStack, graph, chunkGuide ? &*chunkGuide : nullptr, casters,
-                                                    manifoldSampler, manifoldScratch, tag, chunkRays)
-                            : TraceResult{};
-                std::apply([&](const auto&... lane) { ((sum.*lane.first += traced.*lane.first), ...); }, kTraceLanes);
-            }
-            // Unit weights make the estimate the plain mean.
-            std::apply([&](const auto&... lane) { (writeMean(out.*lane.second, x, y, sum.*lane.first, samples), ...); }, kTraceLanes);
-            // Microseconds per sample, as every lane is a per-sample mean; untouched when off, as no fold or AOV then reads the lane.
-            if (settings.pixelCost) {
-                const auto texelEnd = std::chrono::steady_clock::now();
-                writeTexel(out.pixelCost, x, y, std::chrono::duration<float, std::micro>(texelEnd - texelStart).count() / samples);
-                texelStart = texelEnd;
-            }
-        }
-
-        stats.addChunk(chunkRays);
+        const auto begin = static_cast<std::size_t>(chunkBounds[index]);
+        const auto end = static_cast<std::size_t>(chunkBounds[index + 1]);
+        renderChunk<kProfiling>(work, texels.subspan(begin, end - begin), chunk, kProfiling ? profiler->tag(ThreadPool::currentWorker()) : nullptr,
+                                stats, out);
     };
-
-    const auto dispatchStart = std::chrono::steady_clock::now();
-    if (profiling) {
-        threadPool.parallelFor(static_cast<int>(chunkBounds.size()) - 1, [&](int chunk) { renderChunk.template operator()<true>(chunk); });
-    } else {
-        threadPool.parallelFor(static_cast<int>(chunkBounds.size()) - 1, [&](int chunk) { renderChunk.template operator()<false>(chunk); });
-    }
-    const auto dispatchEnd = std::chrono::steady_clock::now();
-    stats.setCoreUse(threadPool.lastCoreUse());
-    std::shared_ptr<const pathtracer::debug::ProfileTally> tally = profiling ? profiler->endDispatch() : nullptr;
-    // A stale pass is discarded whole, and its accumulation's guide with it, so only a completed pass trains.
-    if (training && generation.load(std::memory_order_relaxed) == requestedGeneration) {
-        trainGuide(guideField);
-    }
-    stats.setDispatch(std::chrono::duration<double, std::milli>(dispatchEnd - dispatchStart).count(),
-                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - dispatchEnd).count(), std::move(tally));
+    dispatchPass(work, static_cast<int>(chunkBounds.size()) - 1, runChunk, training ? &guideField : nullptr, profiling ? profiler : nullptr,
+                 threadPool, stats);
 }
 
 }  // namespace pathtracer::scene
