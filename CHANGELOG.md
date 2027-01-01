@@ -3,6 +3,13 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Pixel Cost is removed
+
+- feat!: the **Pixel Cost** AOV is removed, with its lane, clock reads, display and the restart that selecting it caused. Sample Count
+  shows where adaptive sampling spent its samples, and the performance monitor where the time went.
+- chore: `PT_ABI_VERSION` is 18, since every AOV after Sample Count moves down one id.
+- note: Beauty is bit-identical to before in every shipped scene, and so is every other AOV on cornell.
+
 ## Camera pose and clips belong to the scene
 
 - feat!: a scene's `camera` block is required and gains `nearClip`, beside `position`, `rotation` and `farClip`. The shipped scenes

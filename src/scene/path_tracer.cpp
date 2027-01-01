@@ -1694,7 +1694,6 @@ PathTraceResult makePathTraceResult(int width, int height, int replicates) {
     for (const pathtracer::debug::PathTracedLane lane : pathtracer::debug::kShadowLanes) {
         result.*lane = pathtracer::gfx::makeImage(width, height, pathtracer::gfx::kScalarChannels);
     }
-    result.pixelCost = pathtracer::gfx::makeImage(width, height, pathtracer::gfx::kScalarChannels);
     result.replicateColour.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * replicateStride(replicates), 0.0F);
     result.replicates = replicates;
     result.texelSamples.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 0);
@@ -1862,10 +1861,7 @@ private:
 template <bool kProfiling>
 void renderChunk(const PassWork& work, std::span<const std::uint32_t> texels, ChunkScratch& chunk, ProfileTag* tag,
                  pathtracer::debug::PassStats& stats, PathTraceResult& out) {
-    const PathTraceSettings& settings = work.paths.settings;
     const ChunkProfile chunkProfile(tag);
-    // Pixel Cost alone reads the clock, once per texel boundary after the chunk's setup: one texel's end is the next one's start.
-    auto texelStart = settings.pixelCost ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     for (const std::uint32_t texel : texels) {
         // Checked per texel, so a stale pass stops within one path however large the chunk.
         if (work.superseded()) {
@@ -1875,13 +1871,6 @@ void renderChunk(const PassWork& work, std::span<const std::uint32_t> texels, Ch
         const int x = static_cast<int>(texel % static_cast<std::uint32_t>(work.width));
         const int y = static_cast<int>(texel / static_cast<std::uint32_t>(work.width));
         renderTexel<kProfiling>(work, x, y, chunk, tag, out);
-        // Microseconds per sample, as every lane is a per-sample mean; untouched when off, as no fold or AOV then reads the lane.
-        if (settings.pixelCost) {
-            const auto texelEnd = std::chrono::steady_clock::now();
-            writeTexel(out.pixelCost, x, y,
-                       std::chrono::duration<float, std::micro>(texelEnd - texelStart).count() / static_cast<float>(settings.samplesPerPass));
-            texelStart = texelEnd;
-        }
     }
     stats.addChunk(chunk.rays);
 }

@@ -221,6 +221,18 @@ PT_CHECK(snr_display_is_absent_below_two_passes, Fast, Exact) {
                   "SNR did not pre-map at two passes, the fewest a variance is defined for");
 }
 
+// Every count displays as the colormap's colour at its share of the ceiling.
+void expectTurbo(tools::check::Context& ctx, const pathtracer::debug::AovDisplay& display, const std::vector<float>& counts, float ceiling,
+                 const std::string& name) {
+    for (std::size_t i = 0; i < counts.size(); ++i) {
+        const glm::vec3 expected = pathtracer::debug::turbo(counts[i] / ceiling);
+        const glm::vec3 got{displayLane(display, i * 3), displayLane(display, (i * 3) + 1), displayLane(display, (i * 3) + 2)};
+        PT_EXPECT(ctx, got == expected,
+                  name + " " + std::to_string(counts[i]) + " displayed (" + std::to_string(got.r) + ", " + std::to_string(got.g) + ", " +
+                      std::to_string(got.b) + "), not the colormap's colour");
+    }
+}
+
 // Bounce Count's domain is maxBounces + 1 terminations, a real bound, so the shared path must reproduce the colormap exactly.
 PT_CHECK(bounce_count_display_matches_the_turbo_colormap, Fast, Exact) {
     constexpr int kMaxBounces = 8;
@@ -228,13 +240,7 @@ PT_CHECK(bounce_count_display_matches_the_turbo_colormap, Fast, Exact) {
     ctx.plan(static_cast<int>(counts.size()));
     const pathtracer::debug::AovDisplay display =
         pathtracer::debug::aovDisplay(AovId::BounceCount, frame(1, counts), {0, kMaxBounces});
-    for (std::size_t i = 0; i < counts.size(); ++i) {
-        const glm::vec3 expected = pathtracer::debug::turbo(counts[i] / (static_cast<float>(kMaxBounces) + 1.0F));
-        const glm::vec3 got{displayLane(display, i * 3), displayLane(display, (i * 3) + 1), displayLane(display, (i * 3) + 2)};
-        PT_EXPECT(ctx, got == expected,
-                      "bounce depth " + std::to_string(counts[i]) + " displayed (" + std::to_string(got.r) + ", " +
-                          std::to_string(got.g) + ", " + std::to_string(got.b) + "), not the colormap's colour");
-    }
+    expectTurbo(ctx, display, counts, static_cast<float>(kMaxBounces) + 1.0F, "bounce depth");
 }
 
 // Sample Count's domain is the published pass count, so a texel traced every pass is the colormap's top and a stopped one sits below.
@@ -243,32 +249,10 @@ PT_CHECK(sample_count_display_matches_the_turbo_colormap, Fast, Exact) {
     const std::vector<float> counts{8.0F, 16.0F, 32.0F, 64.0F};
     ctx.plan(static_cast<int>(counts.size()) + 1);
     const pathtracer::debug::AovDisplay display = pathtracer::debug::aovDisplay(AovId::SampleCount, frame(1, counts), {kSamples, 0});
-    for (std::size_t i = 0; i < counts.size(); ++i) {
-        const glm::vec3 expected = pathtracer::debug::turbo(counts[i] / static_cast<float>(kSamples));
-        const glm::vec3 got{displayLane(display, i * 3), displayLane(display, (i * 3) + 1), displayLane(display, (i * 3) + 2)};
-        PT_EXPECT(ctx, got == expected,
-                      "sample count " + std::to_string(counts[i]) + " displayed (" + std::to_string(got.r) + ", " +
-                          std::to_string(got.g) + ", " + std::to_string(got.b) + "), not the colormap's colour");
-    }
+    expectTurbo(ctx, display, counts, static_cast<float>(kSamples), "sample count");
     // Before the first pass there is no count to scale by, so the display passes the zeros through.
     PT_EXPECT(ctx, pathtracer::debug::aovDisplay(AovId::SampleCount, frame(1, {0.0F}), {0, 0}).mapped.texels.empty(),
               "Sample Count pre-mapped with no pass to scale by");
-}
-
-// Pixel Cost spans decades, so it maps log time over the frame's own traced range: its cheapest texel at turbo(0), dearest at turbo(1).
-PT_CHECK(pixel_cost_display_maps_log_time_over_its_range, Fast, Exact) {
-    const std::vector<float> costs{0.0F, 2.0F, 20.0F, 200.0F};
-    ctx.plan(4);
-    const pathtracer::debug::AovDisplay display = pathtracer::debug::aovDisplay(AovId::PixelCost, frame(1, costs), {});
-    const auto colour = [&](std::size_t i) {
-        return glm::vec3{displayLane(display, i * 3), displayLane(display, (i * 3) + 1), displayLane(display, (i * 3) + 2)};
-    };
-    PT_EXPECT(ctx, colour(0) == glm::vec3(0.0F), "an untraced texel, which cost nothing, must stay black, not the scale's floor");
-    PT_EXPECT(ctx, colour(1) == pathtracer::debug::turbo(0.0F), "the cheapest traced texel must sit at the colormap's start");
-    PT_EXPECT(ctx, colour(3) == pathtracer::debug::turbo(1.0F), "the dearest texel must sit at the colormap's end");
-    // Log time: 20 us is the geometric midpoint of 2 and 200, so it sits halfway along the map.
-    PT_EXPECT(ctx, glm::all(glm::lessThan(glm::abs(colour(2) - pathtracer::debug::turbo(0.5F)), glm::vec3(1e-5F))),
-              "a cost at the geometric midpoint must sit halfway along the colormap");
 }
 
 // Raw metres quantize to white and farClip is a ray bound rather than a depth span, so Depth's gain comes from the depth present.
@@ -326,12 +310,12 @@ PT_CHECK(the_exposure_reaches_only_radiance_lanes, Fast, Exact) {
 }
 
 // A nonlinear pre-map costs a full frame copy, so it must apply only where the affine map genuinely cannot express the display.
-PT_CHECK(display_premap_applies_to_exactly_four_aovs, Fast, Exact) {
+PT_CHECK(display_premap_applies_to_exactly_three_aovs, Fast, Exact) {
     ctx.plan(kAovCount);
     for (int i = 0; i < kAovCount; ++i) {
         const auto aov = static_cast<AovId>(i);
         const bool premapped =
-            aov == AovId::SNR || aov == AovId::BounceCount || aov == AovId::SampleCount || aov == AovId::PixelCost;
+            aov == AovId::SNR || aov == AovId::BounceCount || aov == AovId::SampleCount;
         PT_EXPECT(ctx, pathtracer::debug::aovDisplay(aov, aovFrame(aov), {1024, 8, kAovFrameMax}).mapped.texels.empty() != premapped,
                       std::string(pathtracer::debug::kAovNames[i]) +
                           (premapped ? " lost its pre-map" : " gained a pre-map it does not need"));
@@ -690,14 +674,6 @@ PT_CHECK(aov_filter_dispatch_is_total, Fast, Exact) {
         counts[texel] = 1 + static_cast<int>(texel % kWidth);
     }
     input.texelSamples = counts.data();
-    // Pixel Cost's per-sample time ramping down y, so its total differs from Sample Count's ramp across x.
-    HdrImage cost = pathtracer::gfx::makeImage(kWidth, kHeight, pathtracer::gfx::kScalarChannels);
-    for (int y = 0; y < kHeight; ++y) {
-        for (int x = 0; x < kWidth; ++x) {
-            writeTexel(cost, x, y, 1.0F + static_cast<float>(y));
-        }
-    }
-    input.pixelCost = &cost;
 
     std::vector<HdrImage> outputs;
     outputs.reserve(filters.size());

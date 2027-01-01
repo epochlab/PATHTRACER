@@ -114,7 +114,6 @@ struct PathTraceInputState {
 struct PathTraceTriggerState {
     PathTraceInputState input;
     float renderScale = 0.0F;  // sentinel, never a real value: profile_config.h bounds it to (0,1]
-    bool pixelCost = false;  // the accumulation times its texels for Pixel Cost
 
     bool operator==(const PathTraceTriggerState&) const = default;
 };
@@ -682,7 +681,7 @@ const pathtracer::gfx::HdrImage* ensureFilterImage(
         aov,
         pathtracer::debug::FilterInput{snapshot->beauty, snapshot->replicateColour.data(), snapshot->replicates, snapshot->samples,
                                        snapshot->texelSamples.data(), &snapshot->denoiseAlbedo, &snapshot->denoiseNormal,
-                                       app.denoiser.get(), &snapshot->shadowLost, &snapshot->shadowUnoccluded, &snapshot->pixelCost},
+                                       app.denoiser.get(), &snapshot->shadowLost, &snapshot->shadowUnoccluded},
         *app.gbufferThreadPool);
     cache.aov = aov;
     cache.generation = snapshot->generation;
@@ -850,13 +849,10 @@ void presentFrame(AppResources& app,
 }
 
 // Non-blocking: hands a fresh request to PathTraceDriver, which restarts accumulation at this pose and size on its own thread.
-std::uint64_t requestPathTrace(AppResources& app, const pathtracer::scene::Camera& camera, int traceWidth,
-                               int traceHeight, bool pixelCost) {
-    pathtracer::scene::PathTraceSettings settings = app.scene.baseSettings;
-    settings.pixelCost = pixelCost;
+std::uint64_t requestPathTrace(AppResources& app, const pathtracer::scene::Camera& camera, int traceWidth, int traceHeight) {
     return app.pathTraceDriver->requestTrace(pathtracer::scene::PathTraceDriver::Request{
         camera, traceWidth, traceHeight, glm::vec3(0.0F, static_cast<float>(app.envRotationDegrees), 0.0F),
-        app.showSky, app.envLightEnabled, std::exp2(app.envExposureStops), settings,
+        app.showSky, app.envLightEnabled, std::exp2(app.envExposureStops), app.scene.baseSettings,
         app.samplesPerPixel});
 }
 
@@ -888,13 +884,10 @@ void requestPathTraceIfTriggerChanged(AppResources& app, const pathtracer::scene
     app.pathTraceDriver->setSuspended(!needsLightTransport);
     app.pathTraceDriver->setPublishesFinalOnly(offline);
 
-    // Selecting Pixel Cost restarts with its clock reads; leaving it keeps them until the next restart, which a view change makes anyway.
-    const bool pixelCost = app.aov == static_cast<int>(pathtracer::debug::AovId::PixelCost) ||
-                           (app.lastPathTraceTrigger.pixelCost && input == app.lastPathTraceTrigger.input);
-    const PathTraceTriggerState pathTrace{input, renderScale, pixelCost};
+    const PathTraceTriggerState pathTrace{input, renderScale};
     // Reset in the monitor retraces the unchanged view at its current scale, so the frame it profiles starts from its first pass.
     if (std::exchange(app.restartRequested, false) || pathTrace != app.lastPathTraceTrigger) {
-        const std::uint64_t generation = requestPathTrace(app, camera, traceWidth, traceHeight, pixelCost);
+        const std::uint64_t generation = requestPathTrace(app, camera, traceWidth, traceHeight);
         // A settle promotion re-traces the same pose, so readiness still runs from the input change that moved it.
         app.traceGeneration = generation;
         app.readyMs.reset();

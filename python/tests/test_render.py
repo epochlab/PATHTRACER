@@ -65,7 +65,7 @@ def renderer() -> Iterator[Renderer]:
 
 
 def test_aov_table_is_populated() -> None:
-    assert len(AOVS) == 34
+    assert len(AOVS) == 33
     names = (
         "beauty",
         "depth",
