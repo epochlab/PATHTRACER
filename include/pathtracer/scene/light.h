@@ -7,11 +7,15 @@
 #include <glm/glm.hpp>
 
 #include "pathtracer/scene/environment_map.h"
+#include "pathtracer/scene/light_tree.h"
 #include "pathtracer/scene/ray_types.h"
+#include "pathtracer/scene/shading_scene.h"
 #include "pathtracer/scene/spectrum.h"
 #include "pathtracer/scene/sampler.h"
 
 namespace pathtracer::scene {
+
+struct MeshInstance;
 
 // Rectangular emitter, perpendicular edges from origin, emitting along normalize(cross(edge0, edge1)). Back face dark unless twoSided.
 struct QuadLight {
@@ -63,14 +67,12 @@ struct SphereLight {
     EmissionSpectrum radiance;
 };
 
-// A triangle soup emitting along each face's cross(v1 - v0, v2 - v0), back faces dark unless twoSided; NEE samples it by area.
+// A triangle soup emitting along each face's cross(v1 - v0, v2 - v0), back faces dark unless twoSided; NEE picks a face by the light tree.
 struct MeshLight {
     MeshLight(std::vector<Triangle> triangles, EmissionSpectrum radiance, bool twoSided);
 
     std::vector<Triangle> triangles;
-    std::vector<glm::vec3> normals;  // unit cross(v1 - v0, v2 - v0) per face, fixed at construction
-    std::vector<float> areaCdf;  // triangles.size() + 1 knots from 0 to 1: the area-proportional, so power-proportional, pick
-    float area;                  // sum over triangles; > 0 is the caller's to ensure
+    float area;  // sum over triangles; > 0 is the caller's to ensure
     EmissionSpectrum radiance;
     bool twoSided;
 };
@@ -102,6 +104,32 @@ struct SphericalEllipse {
 // nullopt iff the disk subtends no solid angle at referencePoint: a zero radius, or referencePoint in the disk's plane.
 [[nodiscard]] std::optional<SphericalEllipse> buildSphericalEllipse(const DiskLight& disk, const glm::vec3& referencePoint);
 
+// What one leaf of the light tree stands for: a quad, disk or sphere light whole, or one triangle of a mesh light or glowing surface.
+struct Emitter {
+    int light;     // the area light it is, or is a face of; -1 for a surface that glows by its material
+    int triangle;  // index into the scene's ShadingTriangles; -1 for a light that is one leaf
+};
+
+// Every emitter NEE can draw and the tree that picks among them, built once materials and textures are bound.
+struct EmitterSet {
+    std::vector<Emitter> emitters;
+    std::vector<int> ofLight;     // per area light its emitter, -1 for a mesh light, whose faces ofTriangle names
+    std::vector<int> ofTriangle;  // per ShadingTriangle its emitter, -1 where it emits nothing
+    LightTree tree;
+};
+
+// instanceLightIndex as appendLightGeometry fills it. A face of no area or no mean emission is left to BSDF sampling.
+[[nodiscard]] EmitterSet buildEmitterSet(const std::vector<AreaLight>& lights, const std::vector<ShadingTriangle>& triangles,
+                                         const std::vector<MeshInstance>& instances, const std::vector<int>& instanceLightIndex);
+
+// The scene a LightSet draws from, by reference: each must outlive it.
+struct EmittingScene {
+    const std::vector<AreaLight>& lights;
+    const std::vector<ShadingTriangle>& triangles;
+    const std::vector<MeshInstance>& instances;
+    const EmitterSet& emitters;
+};
+
 struct LightSample {
     glm::vec3 direction;  // unit, from the shading point toward the light
     SampledSpectrum radiance;  // Le arriving from that direction at the path's lanes (0 if the light doesn't emit that way)
@@ -111,43 +139,46 @@ struct LightSample {
 
 // A point drawn on a light by area, or the environment's direction: what a manifold walk aims its specular chain at.
 struct LightPoint {
-    int lightIndex;       // the area light's index, or -1 for the environment
-    glm::vec3 point;      // on the light's surface; unused for the environment
-    glm::vec3 normal;     // the surface's geometric normal at point
-    glm::vec3 direction;  // the environment's: unit, toward it
-    float pdf;            // per m^2 of light area, or per steradian for the environment, INCLUDING the light-selection probability
+    int emitter = -1;  // index into EmitterSet::emitters, or -1 for the environment
+    glm::vec3 point{0.0F};  // on the light's surface; unused for the environment
+    glm::vec3 normal{0.0F};  // the surface's geometric normal at point
+    glm::vec2 uv{0.0F};  // a triangle's barycentrics there, as Hit's u and v
+    glm::vec3 direction{0.0F};  // the environment's: unit, toward it
+    float pdf = 0.0F;  // per m^2 of light area, or per steradian for the environment, INCLUDING the light-selection probability
 };
 
-// The lights NEE can sample in one pass: the environment (or none, per the HUD toggle) plus zero or more area lights, picked uniformly.
+// The lights NEE can sample in one pass: the environment (or none, per the HUD toggle), and the emitters, picked by their tree.
 class LightSet {
 public:
-    // environment == nullptr excludes it entirely. envRotationDegrees turns the map to world by rotationXyz. lights must outlive this.
-    LightSet(const EnvironmentMap* environment, const glm::vec3& envRotationDegrees, float envExposure,
-             const std::vector<AreaLight>& lights);
+    // environment == nullptr excludes it entirely. envRotationDegrees turns the map to world by rotationXyz.
+    LightSet(const EnvironmentMap* environment, const glm::vec3& envRotationDegrees, float envExposure, const EmittingScene& scene);
 
-    [[nodiscard]] int count() const;
+    [[nodiscard]] const EmitterSet& emitters() const { return scene_.emitters; }
 
     // The hero-wavelength density: the sensor's mixed with the area lights' spectral flux, so line spectra are drawn where they emit.
     [[nodiscard]] const WavelengthPdf& wavelengthPdf() const { return wavelengthPdf_; }
 
-    // nullopt iff count() == 0, or the area light selected subtends no solid angle at p or meets the sample edge-on.
-    [[nodiscard]] std::optional<LightSample> sample(const glm::vec3& p, Sampler& sampler, const SampledWavelengths& lambda) const;
+    // nullopt where nothing can light the receiver, or the emitter picked subtends no solid angle there or meets the sample edge-on.
+    [[nodiscard]] std::optional<LightSample> sample(const LightReceiver& receiver, Sampler& sampler, const SampledWavelengths& lambda) const;
 
-    // A light picked uniformly, then a point uniform by area over all its surface, or the sky by its luminance; nullopt iff empty.
+    // An emitter picked by energy, then a point uniform by area over all its surface, or the sky by its luminance; nullopt iff empty.
     [[nodiscard]] std::optional<LightPoint> sampleSurface(Sampler& sampler) const;
 
-    // sampleSurface's density per m^2 on area light lightIndex, selection included; the sky's is pdfEnvironment.
-    [[nodiscard]] float pdfSurface(int lightIndex) const;
+    // sampleSurface's density per m^2 on `emitter`, selection included; the sky's is pdfEnvironment.
+    [[nodiscard]] float pdfSurface(int emitter) const;
 
     // MIS pdf of a BSDF-sampled ray having reached the environment in `dir` -- 0 if the environment is excluded from the set.
     [[nodiscard]] float pdfEnvironment(const glm::vec3& dir) const;
 
-    // MIS pdf of a BSDF-sampled ray from p that hit area light `lightIndex` at `point`, whose geometric normal there is `normal`.
-    [[nodiscard]] float pdfArea(int lightIndex, const glm::vec3& p, const glm::vec3& point, const glm::vec3& normal) const;
+    // MIS pdf of a BSDF-sampled ray from the receiver that hit `emitter` at `point`, whose geometric normal there is `normal`.
+    [[nodiscard]] float pdfEmitter(int emitter, const LightReceiver& receiver, const glm::vec3& point, const glm::vec3& normal) const;
 
     // Le back along `direction`, a ray from the viewer toward the light, off a surface of geometric normal `normal`: 0 on a dark back face.
     [[nodiscard]] SampledSpectrum radianceToward(int lightIndex, const glm::vec3& direction, const glm::vec3& normal,
                                                  const SampledWavelengths& lambda) const;
+
+    // The same toward a point sampleSurface drew on an emitter; a glowing surface's through its layers and its opacity there.
+    [[nodiscard]] SampledSpectrum radianceFrom(const LightPoint& light, const glm::vec3& direction, const SampledWavelengths& lambda) const;
 
     // Radiance from the environment toward `direction`, 0 if excluded. The one Le in the renderer: NEE and the miss path share it.
     [[nodiscard]] SampledSpectrum environmentRadiance(const glm::vec3& direction, const SampledWavelengths& lambda) const;
@@ -160,9 +191,8 @@ private:
     const EnvironmentMap* environment_;
     glm::mat3 envRotation_;  // map to world, built once per LightSet, i.e. once per pass, rather than per environment query
     float envExposure_;
-    const std::vector<AreaLight>& lights_;
-    // Any mesh light draws a triangle dimension whichever light is picked, so the budget per vertex is the scene's, never the pick's.
-    bool drawsTriangle_;
+    EmittingScene scene_;
+    float environmentShare_;  // the odds a pick takes the environment: even with the emitters' tree, 1 or 0 where either is absent
     WavelengthPdf wavelengthPdf_;
 };
 

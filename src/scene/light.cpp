@@ -11,6 +11,8 @@
 #include <boost/math/special_functions/ellint_3.hpp>
 #include <glm/gtc/constants.hpp>
 
+#include "pathtracer/scene/gbuffer_shading.h"
+#include "pathtracer/scene/gltf_loader.h"
 #include "pathtracer/scene/rotation.h"
 #include "shading_math.h"
 
@@ -104,7 +106,7 @@ std::optional<SphereCone> sphereCone(const SphereLight& sphere, const glm::vec3&
 struct AreaSample {
     glm::vec3 point;
     glm::vec3 normal;
-    float inversePdf;  // 1 / solid-angle pdf at the shading point: a constant-pdf sampler's solid angle, or a mesh face's cos A / d^2
+    float inversePdf;  // 1 / solid-angle pdf at the shading point: a constant-pdf sampler's solid angle, or a triangle's cos A / d^2
 };
 
 std::optional<AreaSample> sampleLight(const QuadLight& quad, const glm::vec3& p, glm::vec2 u) {
@@ -142,21 +144,18 @@ std::optional<AreaSample> sampleLight(const SphereLight& sphere, const glm::vec3
     return AreaSample{sphere.centre + (sphere.radius * normal), normal, glm::two_pi<float>() * cone->oneMinusCosThetaMax};
 }
 
-// A mesh face's cos A / d^2 at the point toPoint away, cos = |toPoint . n| / d: NEE and the emitter hit share this one expression.
-float meshInversePdf(const glm::vec3& toPoint, const glm::vec3& normal, float area) {
+// A triangle's cos A / d^2 at the point toPoint away, cos = |toPoint . n| / d: NEE and the emitter hit share this one expression.
+float triangleInversePdf(const glm::vec3& toPoint, const glm::vec3& normal, float area) {
     const float distance2 = glm::dot(toPoint, toPoint);
     return std::abs(glm::dot(toPoint, normal)) * area / (distance2 * std::sqrt(distance2));
 }
 
-// A point uniform over the mesh by area and its face: Heitz 2019's low-distortion triangle map (PBR 4e SampleUniformTriangle).
-struct MeshPoint {
-    glm::vec3 point;
-    std::size_t face;
-};
+float triangleArea(const ShadingTriangle& tri) {
+    return 0.5F * glm::length(glm::cross(tri.v1.position - tri.v0.position, tri.v2.position - tri.v0.position));
+}
 
-MeshPoint meshPoint(const MeshLight& mesh, float uTriangle, glm::vec2 u) {
-    const auto face = static_cast<std::size_t>(invertCdf(mesh.areaCdf.data(), static_cast<int>(mesh.triangles.size()), uTriangle).index);
-    const Triangle& tri = mesh.triangles[face];
+// Heitz 2019's low-distortion map from the square to a triangle, uniform by area (PBR 4e SampleUniformTriangle), as Hit's u and v.
+glm::vec2 uniformTriangle(glm::vec2 u) {
     glm::vec2 b;
     if (u.x < u.y) {
         b.x = 0.5F * u.x;
@@ -165,19 +164,11 @@ MeshPoint meshPoint(const MeshLight& mesh, float uTriangle, glm::vec2 u) {
         b.y = 0.5F * u.y;
         b.x = u.x - b.y;
     }
-    return {(b.x * tri.v0) + (b.y * tri.v1) + ((1.0F - b.x - b.y) * tri.v2), face};
+    return b;
 }
 
-// Area sampling on an area-picked face: pdf_A = 1/area.
-std::optional<AreaSample> sampleLight(const MeshLight& mesh, const glm::vec3& p, float uTriangle, glm::vec2 u) {
-    const auto [point, face] = meshPoint(mesh, uTriangle, u);
-    const glm::vec3& normal = mesh.normals[face];
-    const float inversePdf = meshInversePdf(point - p, normal, mesh.area);
-    // Edge-on, the face subtends no solid angle: its density there is infinite and its contribution zero.
-    if (!(inversePdf > 0.0F)) {
-        return std::nullopt;
-    }
-    return AreaSample{point, normal, inversePdf};
+glm::vec3 pointOn(const ShadingTriangle& tri, glm::vec2 uv) {
+    return ((1.0F - uv.x - uv.y) * tri.v0.position) + (uv.x * tri.v1.position) + (uv.y * tri.v2.position);
 }
 
 // The radial map's quadrant area Omega_r(phi) (Guillen et al. 2017 eq. 19), phi in [0, pi/2] from the major axis, in double.
@@ -363,19 +354,11 @@ glm::vec3 SphericalEllipse::sample(glm::vec2 u) const {
 }
 
 MeshLight::MeshLight(std::vector<Triangle> triangles, EmissionSpectrum radiance, bool twoSided)
-    : triangles(std::move(triangles)), areaCdf(this->triangles.size() + 1, 0.0F), area(0.0F), radiance(radiance), twoSided(twoSided) {
-    normals.reserve(this->triangles.size());
+    : triangles(std::move(triangles)), area(0.0F), radiance(radiance), twoSided(twoSided) {
     // Summed in double so the running total does not swamp a small face's area in a large mesh.
-    std::vector<double> running(this->triangles.size() + 1, 0.0);
-    for (std::size_t i = 0; i < this->triangles.size(); ++i) {
-        const Triangle& tri = this->triangles[i];
-        const glm::vec3 cross = glm::cross(tri.v1 - tri.v0, tri.v2 - tri.v0);
-        normals.push_back(glm::normalize(cross));
-        running[i + 1] = running[i] + (0.5 * glm::length(glm::dvec3(cross)));
-    }
-    const double total = running.back();
-    for (std::size_t i = 1; i < running.size(); ++i) {
-        areaCdf[i] = static_cast<float>(running[i] / total);
+    double total = 0.0;
+    for (const Triangle& tri : this->triangles) {
+        total += 0.5 * glm::length(glm::dvec3(glm::cross(tri.v1 - tri.v0, tri.v2 - tri.v0)));
     }
     area = static_cast<float>(total);
 }
@@ -417,48 +400,113 @@ cie::Spectrum spectralFlux(const std::vector<AreaLight>& lights) {
     return flux;
 }
 
-// A point uniform by area over the whole light, with its geometric normal and area: what a specular chain may reach, seen or not from p.
+// A point uniform by area over the whole light, with its geometric normal: what a specular chain may reach, seen or not from p.
 struct SurfacePoint {
     glm::vec3 point;
     glm::vec3 normal;
-    float area;
 };
 
-SurfacePoint surfacePoint(const QuadLight& quad, float /*uTriangle*/, glm::vec2 u) {
-    return {quad.origin + (u.x * quad.edge0) + (u.y * quad.edge1), quad.normal, areaOf(quad)};
-}
+SurfacePoint surfacePoint(const QuadLight& quad, glm::vec2 u) { return {quad.origin + (u.x * quad.edge0) + (u.y * quad.edge1), quad.normal}; }
 
 // r = R sqrt(u) is uniform in area on the disk.
-SurfacePoint surfacePoint(const DiskLight& disk, float /*uTriangle*/, glm::vec2 u) {
+SurfacePoint surfacePoint(const DiskLight& disk, glm::vec2 u) {
     const float r = disk.radius * std::sqrt(u.x);
     const float phi = glm::two_pi<float>() * u.y;
-    return {disk.centre + (r * ((std::cos(phi) * disk.frame[0]) + (std::sin(phi) * disk.frame[1]))), disk.frame[2], areaOf(disk)};
+    return {disk.centre + (r * ((std::cos(phi) * disk.frame[0]) + (std::sin(phi) * disk.frame[1]))), disk.frame[2]};
 }
 
-SurfacePoint surfacePoint(const SphereLight& sphere, float /*uTriangle*/, glm::vec2 u) {
+SurfacePoint surfacePoint(const SphereLight& sphere, glm::vec2 u) {
     const glm::vec3 normal = uniformSphere(u);
-    return {sphere.centre + (sphere.radius * normal), normal, areaOf(sphere)};
+    return {sphere.centre + (sphere.radius * normal), normal};
 }
 
-SurfacePoint surfacePoint(const MeshLight& mesh, float uTriangle, glm::vec2 u) {
-    const auto [point, face] = meshPoint(mesh, uTriangle, u);
-    return {point, mesh.normals[face], areaOf(mesh)};
+// Moves light to a point uniform by area on the triangle.
+void drawOnTriangle(LightPoint& light, const ShadingTriangle& tri, glm::vec2 u) {
+    light.uv = uniformTriangle(u);
+    light.point = pointOn(tri, light.uv);
+    light.normal = geometricNormalOf(tri);
+}
+
+// A light that is one leaf, as the tree bounds it. Its peak intensity is luminance times the area it shows: a sphere's is its disc.
+EmitterBounds boundsOf(const QuadLight& quad) {
+    const glm::vec3 corner = quad.origin + quad.edge0 + quad.edge1;
+    const glm::vec3 a = quad.origin + quad.edge0;
+    const glm::vec3 b = quad.origin + quad.edge1;
+    return {{glm::min(glm::min(quad.origin, corner), glm::min(a, b)), glm::max(glm::max(quad.origin, corner), glm::max(a, b))},
+            quad.normal, 0.0F, quad.twoSided, quad.radiance.luminance() * areaOf(quad)};
+}
+
+EmitterBounds boundsOf(const DiskLight& disk) {
+    // A disc of normal n reaches R sqrt(1 - n_i^2) along axis i.
+    const glm::vec3& n = disk.frame[2];
+    const glm::vec3 reach = disk.radius * glm::sqrt(glm::max(glm::vec3(1.0F) - (n * n), glm::vec3(0.0F)));
+    return {{disk.centre - reach, disk.centre + reach}, n, 0.0F, disk.twoSided, disk.radiance.luminance() * areaOf(disk)};
+}
+
+EmitterBounds boundsOf(const SphereLight& sphere) {
+    return {{sphere.centre - sphere.radius, sphere.centre + sphere.radius}, sphere.frame[2], glm::pi<float>(), false,
+            sphere.radiance.luminance() * glm::pi<float>() * sphere.radius * sphere.radius};
+}
+
+EmitterBounds boundsOf(const ShadingTriangle& tri, bool twoSided, float luminance) {
+    return {{glm::min(tri.v0.position, glm::min(tri.v1.position, tri.v2.position)),
+             glm::max(tri.v0.position, glm::max(tri.v1.position, tri.v2.position))},
+            geometricNormalOf(tri), 0.0F, twoSided, luminance * triangleArea(tri)};
 }
 
 }  // namespace
 
-LightSet::LightSet(const EnvironmentMap* environment, const glm::vec3& envRotationDegrees, float envExposure,
-                    const std::vector<AreaLight>& lights)
+EmitterSet buildEmitterSet(const std::vector<AreaLight>& lights, const std::vector<ShadingTriangle>& triangles,
+                           const std::vector<MeshInstance>& instances, const std::vector<int>& instanceLightIndex) {
+    EmitterSet set;
+    std::vector<EmitterBounds> bounds;
+    const auto add = [&](const Emitter& emitter, const EmitterBounds& bound) {
+        // Also false for the NaN of a face too thin to have a normal.
+        if (!(bound.energy > 0.0F)) {
+            return -1;
+        }
+        set.emitters.push_back(emitter);
+        bounds.push_back(bound);
+        return static_cast<int>(bounds.size()) - 1;
+    };
+    set.ofLight.reserve(lights.size());
+    for (std::size_t i = 0; i < lights.size(); ++i) {
+        set.ofLight.push_back(std::visit(
+            [&](const auto& light) {
+                if constexpr (std::is_same_v<std::decay_t<decltype(light)>, MeshLight>) {
+                    return -1;
+                } else {
+                    return add({static_cast<int>(i), -1}, boundsOf(light));
+                }
+            },
+            lights[i]));
+    }
+    set.ofTriangle.reserve(triangles.size());
+    for (std::size_t t = 0; t < triangles.size(); ++t) {
+        const ShadingTriangle& tri = triangles[t];
+        const auto instance = static_cast<std::size_t>(tri.instanceIndex);
+        const int light = instanceLightIndex[instance];
+        const int index = static_cast<int>(t);
+        if (light < 0) {
+            const Material& material = instances[instance].material;
+            set.ofTriangle.push_back(add({-1, index}, boundsOf(tri, material.geometryThinWalled, meanEmittedLuminance(material, tri))));
+        } else if (const auto* mesh = std::get_if<MeshLight>(&lights[static_cast<std::size_t>(light)])) {
+            set.ofTriangle.push_back(add({light, index}, boundsOf(tri, mesh->twoSided, mesh->radiance.luminance())));
+        } else {
+            set.ofTriangle.push_back(set.ofLight[static_cast<std::size_t>(light)]);
+        }
+    }
+    set.tree = LightTree(bounds);
+    return set;
+}
+
+LightSet::LightSet(const EnvironmentMap* environment, const glm::vec3& envRotationDegrees, float envExposure, const EmittingScene& scene)
     : environment_(environment),
       envRotation_(rotationXyz(envRotationDegrees)),
       envExposure_(envExposure),
-      lights_(lights),
-      drawsTriangle_(std::ranges::any_of(lights, [](const AreaLight& light) { return std::holds_alternative<MeshLight>(light); })),
-      wavelengthPdf_(emitterWavelengthPdf(spectralFlux(lights))) {}
-
-int LightSet::count() const {
-    return (environment_ != nullptr ? 1 : 0) + static_cast<int>(lights_.size());
-}
+      scene_(scene),
+      environmentShare_(environment == nullptr ? 0.0F : scene.emitters.emitters.empty() ? 1.0F : 0.5F),
+      wavelengthPdf_(emitterWavelengthPdf(spectralFlux(scene.lights))) {}
 
 // The map's scene RGB in cd/m^2 is an emitter's colour, upsampled against D65 so a neutral texel radiates the scene white.
 SampledSpectrum LightSet::environmentRadiance(const glm::vec3& direction, const SampledWavelengths& lambda) const {
@@ -477,111 +525,148 @@ SampledSpectrum LightSet::environmentRadiance(const glm::vec3& direction, const 
 }
 
 float LightSet::pdfEnvironment(const glm::vec3& dir) const {
-    if (environment_ == nullptr) {
-        return 0.0F;
-    }
-    return environment_->pdf(dir, envRotation_) / static_cast<float>(count());
+    return environment_ != nullptr ? environment_->pdf(dir, envRotation_) * environmentShare_ : 0.0F;
 }
 
 SampledSpectrum LightSet::radianceToward(int lightIndex, const glm::vec3& direction, const glm::vec3& normal,
                                          const SampledWavelengths& lambda) const {
     return std::visit([&](const auto& light) { return emittedToward(light, direction, normal, lambda); },
-                      lights_[static_cast<std::size_t>(lightIndex)]);
+                      scene_.lights[static_cast<std::size_t>(lightIndex)]);
 }
 
-float LightSet::pdfArea(int lightIndex, const glm::vec3& p, const glm::vec3& point, const glm::vec3& normal) const {
-    // The hit is presumed, so each shape's density at p is its sampler's: constant over the solid angle, or area-converted for a mesh.
-    const float inversePdf = std::visit(
-        [&](const auto& light) {
-            using Light = std::decay_t<decltype(light)>;
-            if constexpr (std::is_same_v<Light, QuadLight>) {
-                const std::optional<SphericalRectangle> rect = buildSphericalRectangle(light, p);
-                return rect.has_value() ? rect->solidAngle : 0.0F;
-            } else if constexpr (std::is_same_v<Light, DiskLight>) {
-                const std::optional<SphericalEllipse> ellipse = buildSphericalEllipse(light, p);
-                return ellipse.has_value() ? ellipse->solidAngle : 0.0F;
-            } else if constexpr (std::is_same_v<Light, SphereLight>) {
-                const std::optional<SphereCone> cone = sphereCone(light, p);
-                return cone.has_value() ? glm::two_pi<float>() * cone->oneMinusCosThetaMax : 0.0F;
-            } else {
-                return meshInversePdf(point - p, normal, light.area);
-            }
-        },
-        lights_[static_cast<std::size_t>(lightIndex)]);
-    return inversePdf > 0.0F ? 1.0F / (inversePdf * static_cast<float>(count())) : 0.0F;
+SampledSpectrum LightSet::radianceFrom(const LightPoint& light, const glm::vec3& direction, const SampledWavelengths& lambda) const {
+    const Emitter& emitter = scene_.emitters.emitters[static_cast<std::size_t>(light.emitter)];
+    if (emitter.light >= 0) {
+        return radianceToward(emitter.light, direction, light.normal, lambda);
+    }
+    // Read at a point, as a bounce that MIS weighs against this reads it: strategies MIS blends must share one integrand.
+    const ShadingTriangle& tri = scene_.triangles[static_cast<std::size_t>(emitter.triangle)];
+    const Material& material = scene_.instances[static_cast<std::size_t>(tri.instanceIndex)].material;
+    ShadingVertex shading = interpolateShading(tri, light.uv.x, light.uv.y);
+    shading.normal = viewAdaptedNormal(shading.normal, light.normal, -direction);
+    return opacityAt(material, shading.uv, {}) * emittedRadiance(material, tri, shading, -direction, {}, lambda);
 }
 
-std::optional<LightSample> LightSet::sample(const glm::vec3& p, Sampler& sampler, const SampledWavelengths& lambda) const {
-    const int n = count();
-    if (n == 0) {
+float LightSet::pdfEmitter(int emitter, const LightReceiver& receiver, const glm::vec3& point, const glm::vec3& normal) const {
+    const float selectionPdf = (1.0F - environmentShare_) * scene_.emitters.tree.probability(emitter, receiver);
+    if (!(selectionPdf > 0.0F)) {
+        return 0.0F;
+    }
+    const Emitter& hit = scene_.emitters.emitters[static_cast<std::size_t>(emitter)];
+    const glm::vec3& p = receiver.position;
+    // The hit is presumed, so each shape's density at p is its sampler's: constant over the solid angle, or area-converted for a triangle.
+    const auto inversePdf = [&] {
+        if (hit.triangle >= 0) {
+            return triangleInversePdf(point - p, normal, triangleArea(scene_.triangles[static_cast<std::size_t>(hit.triangle)]));
+        }
+        const AreaLight& light = scene_.lights[static_cast<std::size_t>(hit.light)];
+        if (const auto* quad = std::get_if<QuadLight>(&light)) {
+            const std::optional<SphericalRectangle> rect = buildSphericalRectangle(*quad, p);
+            return rect.has_value() ? rect->solidAngle : 0.0F;
+        }
+        if (const auto* disk = std::get_if<DiskLight>(&light)) {
+            const std::optional<SphericalEllipse> ellipse = buildSphericalEllipse(*disk, p);
+            return ellipse.has_value() ? ellipse->solidAngle : 0.0F;
+        }
+        const std::optional<SphereCone> cone = sphereCone(std::get<SphereLight>(light), p);
+        return cone.has_value() ? glm::two_pi<float>() * cone->oneMinusCosThetaMax : 0.0F;
+    }();
+    return inversePdf > 0.0F ? selectionPdf / inversePdf : 0.0F;
+}
+
+std::optional<LightSample> LightSet::sample(const LightReceiver& receiver, Sampler& sampler, const SampledWavelengths& lambda) const {
+    const LightTree& tree = scene_.emitters.tree;
+    const int choices = (environment_ != nullptr ? 1 : 0) + tree.size();
+    if (choices == 0) {
         return std::nullopt;
     }
-    const bool envPresent = environment_ != nullptr;
-    int index = 0;
-    if (n > 1) {
-        const float u = sampler.next1D();
-        index = std::min(n - 1, static_cast<int>(u * static_cast<float>(n)));
-    }
-    const float selectionPdf = 1.0F / static_cast<float>(n);
-    // Drawn before the pick is resolved: a dimension only some lights consumed would shift every later one by the pick.
-    const float uTriangle = drawsTriangle_ ? sampler.next1D() : 0.0F;
-
-    if (envPresent && index == 0) {
-        const EnvironmentMap::EnvSample envSample =
-            environment_->importanceSampleDirection(sampler.next2D(), envRotation_);
-        // The miss path's lookup, not the nearest texel: MIS weights sum to 1 across strategies, so both must evaluate one Le.
-        return LightSample{envSample.direction, environmentRadiance(envSample.direction, lambda),
-                            envSample.pdf * selectionPdf, std::numeric_limits<float>::max()};
-    }
-
-    // Drawn before the degeneracy check: returning early without consuming this 2D would shift every later dimension on that path.
+    // Both drawn before the pick is resolved: a dimension only some picks consumed would shift every later one on the path.
+    const float uPick = choices > 1 ? sampler.next1D() : 0.0F;
     const glm::vec2 u = sampler.next2D();
-    // One dispatch for the point, its pdf and its Le: NEE runs once per vertex, so a second indirect call would show in a pass.
-    return std::visit(
-        [&](const auto& light) -> std::optional<LightSample> {
-            std::optional<AreaSample> area;
-            if constexpr (std::is_same_v<std::decay_t<decltype(light)>, MeshLight>) {
-                area = sampleLight(light, p, uTriangle, u);
-            } else {
-                area = sampleLight(light, p, u);
-            }
-            if (!area.has_value()) {
-                return std::nullopt;
-            }
-            const glm::vec3 toLight = area->point - p;
-            const float distance = glm::length(toLight);
-            if (!(distance > 0.0F)) {
-                return std::nullopt;
-            }
-            const glm::vec3 direction = toLight / distance;
-            return LightSample{direction, emittedToward(light, direction, area->normal, lambda), selectionPdf / area->inversePdf, distance};
-        },
-        lights_[static_cast<std::size_t>(index - (envPresent ? 1 : 0))]);
+    if (uPick < environmentShare_) {
+        const EnvironmentMap::EnvSample envSample = environment_->importanceSampleDirection(u, envRotation_);
+        // The miss path's lookup, not the nearest texel: MIS weights sum to 1 across strategies, so both must evaluate one Le.
+        return LightSample{envSample.direction, environmentRadiance(envSample.direction, lambda), envSample.pdf * environmentShare_,
+                           std::numeric_limits<float>::max()};
+    }
+    const std::optional<LightTree::Pick> pick = tree.pick(receiver, (uPick - environmentShare_) / (1.0F - environmentShare_));
+    if (!pick) {
+        return std::nullopt;
+    }
+    const glm::vec3& p = receiver.position;
+    const Emitter& emitter = scene_.emitters.emitters[static_cast<std::size_t>(pick->emitter)];
+    LightPoint light{.emitter = pick->emitter};
+    float inversePdf = 0.0F;
+    if (emitter.triangle >= 0) {
+        const ShadingTriangle& tri = scene_.triangles[static_cast<std::size_t>(emitter.triangle)];
+        drawOnTriangle(light, tri, u);
+        inversePdf = triangleInversePdf(light.point - p, light.normal, triangleArea(tri));
+    } else {
+        const std::optional<AreaSample> area = std::visit(
+            [&](const auto& shape) -> std::optional<AreaSample> {
+                // A mesh light is its faces' leaves, never one of its own.
+                if constexpr (std::is_same_v<std::decay_t<decltype(shape)>, MeshLight>) {
+                    return std::nullopt;
+                } else {
+                    return sampleLight(shape, p, u);
+                }
+            },
+            scene_.lights[static_cast<std::size_t>(emitter.light)]);
+        if (!area) {
+            return std::nullopt;
+        }
+        light.point = area->point;
+        light.normal = area->normal;
+        inversePdf = area->inversePdf;
+    }
+    const glm::vec3 toLight = light.point - p;
+    const float distance = glm::length(toLight);
+    // Edge-on, a triangle subtends no solid angle: its density there is infinite and its contribution zero.
+    if (!(inversePdf > 0.0F) || !(distance > 0.0F)) {
+        return std::nullopt;
+    }
+    const glm::vec3 direction = toLight / distance;
+    return LightSample{direction, radianceFrom(light, direction, lambda), ((1.0F - environmentShare_) * pick->probability) / inversePdf, distance};
 }
 
 std::optional<LightPoint> LightSet::sampleSurface(Sampler& sampler) const {
-    const int n = count();
-    if (n == 0) {
+    const LightTree& tree = scene_.emitters.tree;
+    if (environment_ == nullptr && tree.size() == 0) {
         return std::nullopt;
     }
-    const int index = std::min(n - 1, static_cast<int>(sampler.next1D() * static_cast<float>(n)));
-    const float selectionPdf = 1.0F / static_cast<float>(n);
-    const float uTriangle = sampler.next1D();
+    const float uPick = sampler.next1D();
     const glm::vec2 u = sampler.next2D();
-    const bool envPresent = environment_ != nullptr;
-    if (envPresent && index == 0) {
+    if (uPick < environmentShare_) {
         const EnvironmentMap::EnvSample envSample = environment_->importanceSampleDirection(u, envRotation_);
-        return LightPoint{-1, glm::vec3(0.0F), glm::vec3(0.0F), envSample.direction, envSample.pdf * selectionPdf};
+        return LightPoint{.direction = envSample.direction, .pdf = envSample.pdf * environmentShare_};
     }
-    const int lightIndex = index - (envPresent ? 1 : 0);
-    const SurfacePoint surface =
-        std::visit([&](const auto& light) { return surfacePoint(light, uTriangle, u); }, lights_[static_cast<std::size_t>(lightIndex)]);
-    return LightPoint{lightIndex, surface.point, surface.normal, glm::vec3(0.0F), selectionPdf / surface.area};
+    const int index = tree.pickByEnergy((uPick - environmentShare_) / (1.0F - environmentShare_));
+    const Emitter& emitter = scene_.emitters.emitters[static_cast<std::size_t>(index)];
+    LightPoint light{.emitter = index, .pdf = pdfSurface(index)};
+    if (emitter.triangle >= 0) {
+        drawOnTriangle(light, scene_.triangles[static_cast<std::size_t>(emitter.triangle)], u);
+        return light;
+    }
+    const SurfacePoint surface = std::visit(
+        [&](const auto& shape) -> SurfacePoint {
+            if constexpr (std::is_same_v<std::decay_t<decltype(shape)>, MeshLight>) {
+                return {};
+            } else {
+                return surfacePoint(shape, u);
+            }
+        },
+        scene_.lights[static_cast<std::size_t>(emitter.light)]);
+    light.point = surface.point;
+    light.normal = surface.normal;
+    return light;
 }
 
-float LightSet::pdfSurface(int lightIndex) const {
-    const float area = std::visit([](const auto& light) { return areaOf(light); }, lights_[static_cast<std::size_t>(lightIndex)]);
-    return 1.0F / (static_cast<float>(count()) * area);
+float LightSet::pdfSurface(int emitter) const {
+    const Emitter& drawn = scene_.emitters.emitters[static_cast<std::size_t>(emitter)];
+    const float area = drawn.triangle >= 0
+                           ? triangleArea(scene_.triangles[static_cast<std::size_t>(drawn.triangle)])
+                           : std::visit([](const auto& light) { return areaOf(light); }, scene_.lights[static_cast<std::size_t>(drawn.light)]);
+    return (1.0F - environmentShare_) * scene_.emitters.tree.energyProbability(emitter) / area;
 }
 
 }  // namespace pathtracer::scene

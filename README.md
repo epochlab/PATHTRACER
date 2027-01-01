@@ -14,7 +14,7 @@ C++20, built with CMake. Currently developed against macOS only. Needs Xcode, [H
 
 | Option | Effect |
 | --- | --- |
-| `--minimal` | Skips the model `utah.json` and `cloud.json` |
+| `--minimal` | Skips the models that `utah.json`, `utah_lights.json` and `cloud.json` render |
 | `--test` | Runs the test suite after the build |
 
 ## Run
@@ -30,6 +30,7 @@ Scenes are in [`assets/scenes/`](assets/scenes):
 | `cornell.json` | Cornell box with a chrome and a glass sphere (default) |
 | `macbeth.json` | Colour chart |
 | `utah.json` | Utah Teapot, 2026 version, in clay |
+| `utah_lights.json` | The same teapot under 60 small lights and one glowing mesh, kept out of view by `"visible": false` |
 | `cloud.json` | Walt Disney Animation Studios cloud, quarter resolution |
 
 ### Remote viewing
@@ -81,8 +82,7 @@ frame["depth"]
 
 | Area | Item | Detail | Complexity | ETA | Status |
 | --- | --- | --- | --- | --- | --- |
-| Performance | Many-light sampling | Lights are picked at random. A light tree (Conty Estevez and Kulla 2018) picks by power, distance and facing, glowing surfaces too. | high | 6 h | ready |
-| Performance | Resampled light sampling | One light is drawn per shadow ray. Draws several from the light tree and keeps one by its unshadowed light (Talbot 2005; Bitterli et al. 2020), unbiased. Waits for many-light sampling. | medium | 2 h | blocked |
+| Performance | Resampled light sampling | One light is drawn per shadow ray. Draws several from the light tree and keeps one by its unshadowed light (Talbot 2005; Bitterli et al. 2020), unbiased. | medium | 2 h | ready |
 | Geometry | Scene graph and instancing | Every copy of an object is stored in full. Stores each mesh once and places copies by transform in a hierarchy (Embree). | high | 5 h | ready |
 | Performance | Minification filtering | Distant textures sparkle and show moiré. Mipmaps picked by ray footprint, EWA filtered after shading by one stochastic texel (Pharr et al. 2024), LEAN normal maps, filtered checker. | high | 3 h | ready |
 | Performance | Majorant grid | Regular tracking steps through every voxel, 76% of time on the cloud. Delta and ratio tracking over a coarse grid of density bounds (Novák et al. 2014; Kutz et al. 2017) skip empty space, unbiased. | medium | 3 h | ready |

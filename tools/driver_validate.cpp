@@ -104,6 +104,7 @@ PathTraceSettings makeSettings() {
 struct DriverFixture {
     TestScene scene;
     std::optional<EmbreeAccel> accel;
+    pathtracer::scene::EmitterSet emitters;
     EnvironmentMap environment = tools::fixtures::makeUniformEnvironment();
     pathtracer::scene::VolumeSet volumes;  // none: these checks are of the driver, not of media
     std::optional<PathTraceDriver> driver;
@@ -112,6 +113,10 @@ struct DriverFixture {
     explicit DriverFixture(int threads) : pool(static_cast<unsigned int>(threads)) {}
 
     [[nodiscard]] bool valid() const { return accel.has_value() && driver.has_value(); }
+    // What the driver draws from, for an oracle that renders the same passes.
+    [[nodiscard]] pathtracer::scene::LightSet lights() const {
+        return {&environment, glm::vec3(0.0F), 1.0F, {scene.lights, scene.shadingTriangles, scene.instances, emitters}};
+    }
 };
 
 std::unique_ptr<DriverFixture> makeFixture(int threads) {
@@ -137,9 +142,11 @@ std::unique_ptr<DriverFixture> makeFixture(int threads) {
     if (!fixture->accel.has_value()) {
         return fixture;
     }
+    fixture->emitters =
+        pathtracer::scene::buildEmitterSet(scene.lights, scene.shadingTriangles, scene.instances, scene.instanceLightIndex);
     fixture->driver.emplace(*fixture->accel, fixture->scene.shadingTriangles, fixture->scene.instances,
                              fixture->scene.instanceLightIndex, fixture->environment,
-                             fixture->scene.lights, fixture->volumes);
+                             fixture->scene.lights, fixture->emitters, fixture->volumes);
     return fixture;
 }
 
@@ -210,7 +217,7 @@ struct OracleMean {
 OracleMean oracleBatchMean(DriverFixture& fixture, const Camera& camera, int passes, std::uint32_t scrambleSeed) {
     constexpr double kUnitRoundoff = std::numeric_limits<float>::epsilon() / 2.0;
     constexpr double kGamma4 = (4.0 * kUnitRoundoff) / (1.0 - (4.0 * kUnitRoundoff));
-    const pathtracer::scene::LightSet lights(&fixture.environment, glm::vec3(0.0F), 1.0F, fixture.scene.lights);
+    const pathtracer::scene::LightSet lights = fixture.lights();
     const PathTraceSettings settings = makeSettings();
     PathTraceResult pass = pathtracer::scene::makePathTraceResult(kImageSize, kImageSize, settings.replicates);
     std::array<std::vector<double>, kLanes.size()> sum;
@@ -816,7 +823,7 @@ PT_CHECK(render_of_a_texel_subset_is_the_full_render_restricted, Slow, Exact) {
         return;
     }
     const Camera camera = makeCamera();
-    const pathtracer::scene::LightSet lights(&fixture->environment, glm::vec3(0.0F), 1.0F, fixture->scene.lights);
+    const pathtracer::scene::LightSet lights = fixture->lights();
     const std::atomic<std::uint64_t> generation{1};
     pathtracer::debug::PassStats stats;
     const auto renderOf = [&](std::span<const std::uint32_t> texels) {
@@ -866,7 +873,7 @@ PT_CHECK(stale_pass_traces_nothing, Slow, Exact) {
         return;
     }
     const Camera camera = makeCamera();
-    const pathtracer::scene::LightSet lights(&fixture->environment, glm::vec3(0.0F), 1.0F, fixture->scene.lights);
+    const pathtracer::scene::LightSet lights = fixture->lights();
     const std::atomic<std::uint64_t> generation{2};
     pathtracer::debug::PassStats stats;
     PathTraceResult out = pathtracer::scene::makePathTraceResult(kImageSize, kImageSize, makeSettings().replicates);
@@ -902,7 +909,7 @@ PT_CHECK(render_is_invariant_to_thread_count, Slow, Exact) {
         return;
     }
     const Camera camera = makeCamera();
-    const pathtracer::scene::LightSet lights(&fixture->environment, glm::vec3(0.0F), 1.0F, fixture->scene.lights);
+    const pathtracer::scene::LightSet lights = fixture->lights();
     const std::atomic<std::uint64_t> generation{1};
     pathtracer::debug::PassStats stats;
 
@@ -972,7 +979,7 @@ PT_CHECK(replicate_means_match_batch_means, Slow, Exact) {
     const auto pixels = static_cast<std::size_t>(kImageSize) * kImageSize;
 
     // The same passes the driver ran, synchronously: per channel and replicate slot the exact sum and the float recurrence's error bound.
-    const pathtracer::scene::LightSet lights(&fixture->environment, glm::vec3(0.0F), 1.0F, fixture->scene.lights);
+    const pathtracer::scene::LightSet lights = fixture->lights();
     PathTraceResult pass = pathtracer::scene::makePathTraceResult(kImageSize, kImageSize, replicates);
     const auto scrambleSeed = static_cast<std::uint32_t>(generation);
     const std::atomic<std::uint64_t> oracleGeneration{scrambleSeed};
@@ -1154,7 +1161,7 @@ std::shared_ptr<const PathTraceResult> waitForSettled(const PathTraceDriver& dri
 
 // HeadlessRenderer's adaptive loop on the shared kernels: trace the list, fold its runs in place, retire converged texels at checkpoints.
 PathTraceResult sequentialAdaptiveFold(DriverFixture& fixture, const PathTraceDriver::Request& request, std::uint32_t scrambleSeed) {
-    const pathtracer::scene::LightSet lights(&fixture.environment, glm::vec3(0.0F), 1.0F, fixture.scene.lights);
+    const pathtracer::scene::LightSet lights = fixture.lights();
     const PathTraceSettings& settings = request.settings;
     PathTraceResult pass = pathtracer::scene::makePathTraceResult(kImageSize, kImageSize, settings.replicates);
     PathTraceResult mean = pathtracer::scene::makePathTraceResult(kImageSize, kImageSize, settings.replicates);

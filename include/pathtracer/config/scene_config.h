@@ -92,6 +92,7 @@ struct LightConfig {
     // The locus a kelvin override resolves on; a colour, CIE lamp or CSV source keeps the blackbody default.
     pathtracer::scene::cie::Illuminant illuminant = pathtracer::scene::cie::Illuminant::Blackbody;
     pathtracer::scene::cie::Spectrum filter = pathtracer::scene::cie::kUnitSpectrum;  // transmittance; a kelvin override keeps it
+    bool visible = true;  // false hides its surface from the camera alone: it still lights, reflects and casts shadows
 };
 
 // A volume material file, MaterialX anisotropic_vdf's inputs: coefficients per unit of the grid's own space at density 1.

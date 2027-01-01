@@ -86,7 +86,7 @@ private:
 // Automake's skip status, declared to ctest as SKIP_RETURN_CODE, so a skipped check can never read as a pass.
 inline constexpr int kSkipExitCode = 77;
 
-// Family-wise error rate per binary: across B binaries the suite rate is 1-(1-alpha)^B, about 1.8e-3 at B=18, one red per 560 runs.
+// Family-wise error rate per binary: across B binaries the suite rate is 1-(1-alpha)^B, about 1.9e-3 at B=19, one red per 530 runs.
 inline constexpr double kFamilyAlpha = 1e-4;
 
 int run(int argc, char** argv, const char* suiteName);

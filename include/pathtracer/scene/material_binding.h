@@ -41,6 +41,7 @@ struct SceneGeometry {
     LoadedModel model;  // the glTF's instances, then one per light, appended last
     std::vector<AreaLight> lights;
     std::vector<int> instanceLightIndex;  // parallel to model.instances, -1 where the instance emits nothing
+    EmitterSet emitters;                  // empty until bindEmitters
     std::vector<AabbBounds> instanceBounds;
     EmbreeAccel accel;
     double accelBuildMs;  // the Embree build alone, for the viewer's spec block
@@ -54,6 +55,9 @@ struct SceneGeometry {
 [[nodiscard]] inline std::span<MeshInstance> surfaceInstances(SceneGeometry& geometry) {
     return std::span(geometry.model.instances).first(geometry.model.instances.size() - geometry.lights.size());
 }
+
+// Builds the emitters once scene materials and textures are bound: a surface glows by its material.
+void bindEmitters(SceneGeometry& geometry);
 
 // The profile's integrator limits at one sample per pass, so passes count samples for the cap, replicates and checkpoints alike.
 [[nodiscard]] PathTraceSettings baseSettingsOf(const pathtracer::config::ProfileConfig& profile);

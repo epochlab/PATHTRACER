@@ -61,6 +61,7 @@
 #include "pathtracer/scene/path_tracer.h"
 #include "pathtracer/scene/rgb.h"
 #include "pathtracer/scene/gbuffer.h"
+#include "pathtracer/scene/gbuffer_shading.h"
 #include "pathtracer/scene/thread_pool.h"
 
 namespace {
@@ -202,6 +203,7 @@ struct AppScene {
     // Parallel to model.instances: -1 for ordinary geometry, else the index into lights this instance's surface emits as.
     std::vector<int> instanceLightIndex;
     std::vector<pathtracer::scene::AreaLight> lights;
+    pathtracer::scene::EmitterSet emitters;  // the lights and glowing surfaces NEE picks among
     pathtracer::scene::EnvironmentMap environmentMap;
     pathtracer::scene::EmbreeAccel accel;  // path tracer scene intersection
     pathtracer::scene::VolumeSet volumes;  // VDB media in world space, traced alongside accel's surfaces
@@ -390,6 +392,7 @@ std::optional<AppScene> loadAppScene(const pathtracer::config::SceneConfig& scen
         std::cerr << "main: material load failed, aborting startup\n";
         return std::nullopt;
     }
+    pathtracer::scene::bindEmitters(*geometry);
     std::optional<pathtracer::scene::VolumeSet> volumes = pathtracer::scene::VolumeSet::load(sceneConfig.volumes, ASSET_ROOT_DIR, error);
     // Everything but the Embree build, which the spec block reports on its own.
     const double loadMs =
@@ -412,7 +415,7 @@ std::optional<AppScene> loadAppScene(const pathtracer::config::SceneConfig& scen
     }
     const auto totalTriangles = static_cast<int>(geometry->model.shadingTriangles.size());
     return AppScene{std::move(geometry->model), std::move(geometry->instanceLightIndex),
-                    std::move(geometry->lights), std::move(environmentMap),
+                    std::move(geometry->lights), std::move(geometry->emitters), std::move(environmentMap),
                     std::move(geometry->accel), std::move(*volumes),
                     pathtracer::scene::baseSettingsOf(profileConfig),
                     std::move(geometry->instanceBounds), totalTriangles, loadMs, geometry->accelBuildMs};
@@ -650,7 +653,8 @@ void resolveOrbitPick(pathtracer::platform::Window& window, AppResources& app,
     // primaryRay at ndc (0,0) reduces to the camera's forward axis, both terms vanishing, so it needs no aspect and no projection.
     const pathtracer::scene::Ray ray{camera.position(), camera.forward(), camera.nearClip(),
                                   camera.farClip()};
-    const std::optional<pathtracer::scene::Hit> hit = app.scene.accel.intersect(ray);
+    const std::optional<pathtracer::scene::Hit> hit =
+        pathtracer::scene::intersectFromCamera(app.scene.accel, app.scene.model.shadingTriangles, app.scene.model.instances, ray);
     const glm::vec3 pivot =
         hit ? ray.origin + (hit->t * ray.dir) : camera.position() + (3.0F * camera.forward());
 
@@ -1588,7 +1592,7 @@ int runApp(const Options& options, const pathtracer::config::SceneConfig& sceneC
     // Constructed here, not in the initializer list: this local is where the scene objects reach their final address.
     app->pathTraceDriver = std::make_unique<pathtracer::scene::PathTraceDriver>(
         app->scene.accel, app->scene.model.shadingTriangles, app->scene.model.instances, app->scene.instanceLightIndex,
-        app->scene.environmentMap, app->scene.lights, app->scene.volumes);
+        app->scene.environmentMap, app->scene.lights, app->scene.emitters, app->scene.volumes);
 
     // Built hidden while the viewer's context is current; the View menu below is what shows it.
     app->monitor = std::make_unique<pathtracer::debug::PerfMonitorWindow>(

@@ -265,6 +265,7 @@ std::unique_ptr<HeadlessRenderer> HeadlessRenderer::open(const std::string& asse
         error = "failed to bind scene materials";
         return nullptr;
     }
+    pathtracer::scene::bindEmitters(*geometry);
     // World-space media, independent of the pose a request may change, so loaded once here rather than with the geometry.
     std::optional<pathtracer::scene::VolumeSet> volumes = pathtracer::scene::VolumeSet::load(scene.volumes, assetRoot, error);
     if (!volumes) {
@@ -328,6 +329,7 @@ bool HeadlessRenderer::applyPose(const Request& request, std::string& error) {
         geometry->model.instances[i].material = std::move(geometry_.model.instances[i].material);
         geometry->model.instances[i].caster = geometry_.model.instances[i].caster;
     }
+    pathtracer::scene::bindEmitters(*geometry);
     geometry_ = std::move(*geometry);
     builtRootRotationDegrees_ = rootRotation;
     builtLightRotationsDegrees_ = std::move(lightRotations);
@@ -388,7 +390,7 @@ bool HeadlessRenderer::render(const Request& request, std::string& error) {
     if (!spectra || !applyPose(request, error)) {
         return false;
     }
-    // Radiance is all a light's spectrum reaches and selection is uniform, so a new spectrum rewrites it here and never the BVH.
+    // A new spectrum keeps the light's luminance, which is all the light tree reads, so it rewrites radiance here and rebuilds nothing.
     for (std::size_t i = 0; i < spectra->size(); ++i) {
         (*spectra)[i] *= pathtracer::scene::emittedLuminance(scene_.lights[i], geometry_.lights[i]);
         std::visit([&](auto& light) { light.radiance = (*spectra)[i]; }, geometry_.lights[i]);
@@ -426,10 +428,11 @@ void HeadlessRenderer::accumulatePathTraced(const Request& request) {
     // A synchronous caller uses no cooperative cancellation, so generation stays where requestedGeneration asks and never goes stale.
     const std::atomic<std::uint64_t> generation{1};
     pathtracer::debug::PassStats stats;
-    // Built per request, as the driver builds one per pass: LightSet holds a pointer and a reference, so it costs one matrix.
+    // Built per request, as the driver builds one per pass: LightSet holds references, so it costs one matrix and one spectrum.
     const bool envLightEnabled = request.envLightEnabled.value_or(scene_.environment.lightEnabled);
     const pathtracer::scene::LightSet lights(envLightEnabled ? &environmentMap_ : nullptr, request.envRotationDegrees,
-                                             /*envExposure=*/1.0F, geometry_.lights);
+                                             /*envExposure=*/1.0F,
+                                             {geometry_.lights, geometry_.model.shadingTriangles, geometry_.model.instances, geometry_.emitters});
     // Loop-invariant like `lights` above it: the background is a property of the request, not of the pass index.
     const bool showSky = request.showSky.value_or(pathtracer::scene::kDefaultShowSky);
     stats_.passMilliseconds.reserve(static_cast<std::size_t>(request.samples));

@@ -70,6 +70,25 @@ OpenPbrInputs<Constant> makeParams(float roughness, float metalness) {
     return inputs;
 }
 
+// Lights with no other surface, their geometry as a scene holds it, and the set that draws from them.
+struct LightsAlone {
+    explicit LightsAlone(std::vector<AreaLight> areaLights, const EnvironmentMap* environment = nullptr)
+        : lights(std::move(areaLights)),
+          model(geometryOf(lights, instanceLightIndex)),
+          drawn(environment, lights, model.shadingTriangles, model.instances, instanceLightIndex) {}
+
+    static pathtracer::scene::LoadedModel geometryOf(const std::vector<AreaLight>& lights, std::vector<int>& instanceLightIndex) {
+        pathtracer::scene::LoadedModel model;
+        pathtracer::scene::appendLightGeometry(model, lights, instanceLightIndex);
+        return model;
+    }
+
+    std::vector<AreaLight> lights;
+    std::vector<int> instanceLightIndex;
+    pathtracer::scene::LoadedModel model;
+    tools::fixtures::SceneLights drawn;
+};
+
 // Dim background with one bright patch: a uniform map gives linear CDFs, where a mis-scaled Jacobian or an off-by-one bin would pass.
 EnvironmentMap makeStructuredEnvironment() {
     constexpr int kWidth = 64;
@@ -339,8 +358,8 @@ PT_CHECK(omnidirectional_camera_reads_the_environment_texel_for_texel, Fast, Exa
 // MIS weights sum to 1, so both strategies must evaluate ONE Le. Structured, not uniform: on a uniform map every lookup agrees.
 PT_CHECK(environment_nee_and_miss_share_one_radiance, Fast, Exact) {
     const EnvironmentMap env = makeStructuredEnvironment();
-    const std::vector<AreaLight> noLights;
-    const LightSet lights(&env, /*envRotationDegrees=*/glm::vec3(0.0F), /*envExposure=*/1.0F, noLights);
+    const LightsAlone alone({}, &env);
+    const LightSet& lights = alone.drawn.set;
 
     constexpr int kSamples = 4096;
     int drawn = 0;
@@ -348,7 +367,7 @@ PT_CHECK(environment_nee_and_miss_share_one_radiance, Fast, Exact) {
     float worstRelative = 0.0F;
     for (int i = 0; i < kSamples; ++i) {
         Sampler sampler(i % 64, i / 64, i, kSamples, 0x9E3779B9U);
-        const std::optional<LightSample> sample = lights.sample(glm::vec3(0.0F), sampler, pinnedWavelengths());
+        const std::optional<LightSample> sample = lights.sample({glm::vec3(0.0F)}, sampler, pinnedWavelengths());
         if (!sample.has_value()) {
             continue;
         }
@@ -429,6 +448,7 @@ glm::vec3 sampleUniformSphere(std::mt19937& rng) {
 struct LightHit {
     glm::vec3 point;
     glm::vec3 normal;  // geometric: the emitting side's for a quad, disk or mesh face, outward for a sphere
+    int face = 0;      // a mesh's; another light is one emitter, whatever was hit
 };
 
 // Re-derives ray/rectangle from world geometry (edge0 perpendicular to edge1), so a buildSphericalRectangle frame bug cannot repeat.
@@ -483,7 +503,8 @@ std::optional<LightHit> hitSphere(const SphereLight& sphere, const glm::vec3& p,
 std::optional<LightHit> hitMesh(const MeshLight& mesh, const glm::vec3& p, const glm::vec3& dir) {
     std::optional<LightHit> closest;
     float closestT = std::numeric_limits<float>::infinity();
-    for (const Triangle& tri : mesh.triangles) {
+    for (std::size_t face = 0; face < mesh.triangles.size(); ++face) {
+        const Triangle& tri = mesh.triangles[face];
         const glm::vec3 e1 = tri.v1 - tri.v0;
         const glm::vec3 e2 = tri.v2 - tri.v0;
         const glm::vec3 pvec = glm::cross(dir, e2);
@@ -498,7 +519,7 @@ std::optional<LightHit> hitMesh(const MeshLight& mesh, const glm::vec3& p, const
         const float t = glm::dot(e2, qvec) / det;
         if (u >= 0.0F && v >= 0.0F && u + v <= 1.0F && t > 0.0F && t < closestT) {
             closestT = t;
-            closest = LightHit{p + (t * dir), glm::normalize(glm::cross(e1, e2))};
+            closest = LightHit{p + (t * dir), glm::normalize(glm::cross(e1, e2)), static_cast<int>(face)};
         }
     }
     return closest;
@@ -721,8 +742,8 @@ PT_CHECK(disk_light_sampling_is_uniform_in_solid_angle, Slow, Statistical) {
 PT_CHECK(sphere_light_sampling_is_uniform_in_solid_angle, Slow, Statistical) {
     const SphereLight sphere{glm::vec3(0.3F, -0.2F, 2.0F), glm::mat3(1.0F), 0.6F, flatEmission(3.0F)};
     const std::array<DiskPose, 3> poses = {{{"distant", {0.0F, 0.0F, -6.0F}}, {"near", {0.0F, 0.0F, 0.0F}}, {"grazing", {1.0F, -0.2F, 2.0F}}}};
-    const std::vector<AreaLight> lights{sphere};
-    const LightSet set(nullptr, glm::vec3(0.0F), 1.0F, lights);
+    const LightsAlone alone({sphere});
+    const LightSet& set = alone.drawn.set;
     ctx.plan(static_cast<int>(poses.size()) * 2);
     for (const DiskPose& pose : poses) {
         const glm::dvec3 axis = glm::normalize(glm::dvec3(sphere.centre - pose.p));
@@ -740,12 +761,12 @@ PT_CHECK(sphere_light_sampling_is_uniform_in_solid_angle, Slow, Statistical) {
         const double oracle = boost::math::quadrature::gauss_kronrod<double, 61>::integrate(ring, 0.0, thetaMax, 20, 1e-12) / capArea;
         // The pdf is 1/Omega exactly: the cap's solid angle, here in double from the oracle's own angle.
         Sampler pdfSampler(0, 0, 0, 1, 1U);
-        const std::optional<LightSample> one = set.sample(pose.p, pdfSampler, pinnedWavelengths());
+        const std::optional<LightSample> one = set.sample({pose.p}, pdfSampler, pinnedWavelengths());
         const double relative = one ? std::abs((1.0 / static_cast<double>(one->pdf)) - capArea) / capArea : 1.0;
         // Eight float roundings separate it from the exact cap: d^2 (3), r^2, the ratio, the root, the sum and the 2 pi product.
         PT_EXPECT(ctx, relative <= 8.0 * std::numeric_limits<float>::epsilon(),
                   std::string(pose.label) + ": pdf is not 1 / the cap's solid angle, relative error " + std::to_string(relative));
-        expectUniform(ctx, pose.label, oracle, [&](Sampler& sampler) { return set.sample(pose.p, sampler, pinnedWavelengths())->direction; });
+        expectUniform(ctx, pose.label, oracle, [&](Sampler& sampler) { return set.sample({pose.p}, sampler, pinnedWavelengths())->direction; });
     }
 }
 
@@ -781,14 +802,14 @@ PT_CHECK(area_light_sample_and_hit_pdfs_agree, Fast, Exact) {
     constexpr int kDraws = 2048;
     ctx.plan(static_cast<int>(cases.size() * points.size()));
     for (const auto& [label, light] : cases) {
-        const std::vector<AreaLight> lights{light};
-        const LightSet set(nullptr, glm::vec3(0.0F), 1.0F, lights);
+        const LightsAlone alone({light});
+        const LightSet& set = alone.drawn.set;
         for (const glm::vec3& p : points) {
             int disagreements = 0;
             const auto seed = static_cast<std::uint32_t>(ctx.subSeed(label));
             for (int i = 0; i < kDraws; ++i) {
                 Sampler sampler(0, 0, i, kDraws, seed);
-                const std::optional<LightSample> drawn = set.sample(p, sampler, pinnedWavelengths());
+                const std::optional<LightSample> drawn = set.sample({p}, sampler, pinnedWavelengths());
                 if (!drawn) {
                     continue;
                 }
@@ -802,12 +823,107 @@ PT_CHECK(area_light_sample_and_hit_pdfs_agree, Fast, Exact) {
                     continue;
                 }
                 const float slack = mesh ? roundings / cosLight : 0.0F;
-                const float recomputed = hit ? set.pdfArea(0, p, hit->point, hit->normal) : 0.0F;
+                const float recomputed = hit ? set.pdfEmitter(hit->face, {p}, hit->point, hit->normal) : 0.0F;
                 disagreements += hit && std::abs(recomputed - drawn->pdf) <= slack * drawn->pdf ? 0 : 1;
             }
             PT_EXPECT(ctx, disagreements == 0, std::string(label) + ": " + std::to_string(disagreements) + " draws whose hit pdf differs");
         }
     }
+}
+
+// Lights of every shape about the origin, near and far, some facing away or below its horizon: what the tree picks among.
+std::vector<AreaLight> mixedLights() {
+    std::vector<AreaLight> lights;
+    for (const auto& [label, light] : areaLightCases()) {
+        lights.push_back(light);
+    }
+    lights.emplace_back(SphereLight{glm::vec3(-3.0F, 1.0F, 0.2F), glm::mat3(1.0F), 0.5F, flatEmission(40.0F)});
+    lights.emplace_back(SphereLight{glm::vec3(1.0F, 2.0F, -2.0F), glm::mat3(1.0F), 0.3F, flatEmission(8.0F)});
+    lights.emplace_back(QuadLight{glm::vec3(2.0F, -1.0F, 1.0F), glm::vec3(0.0F, 2.0F, 0.0F), glm::vec3(0.0F, 0.0F, 1.0F), flatEmission(5.0F), false});
+    lights.emplace_back(QuadLight{glm::vec3(-2.0F, -1.0F, -1.0F), glm::vec3(0.0F, 2.0F, 0.0F), glm::vec3(0.0F, 0.0F, 2.0F), flatEmission(2.0F), true});
+    return lights;
+}
+
+// NEE alone, no bounce to make up a light the tree refuses: together the lights bring what each brings drawn alone.
+PT_CHECK(many_lights_bring_the_sum_of_each, Slow, Statistical) {
+    constexpr int kSamples = 1024;
+    const glm::vec3 up(0.0F, 0.0F, 1.0F);
+    struct Row {
+        const char* name;
+        pathtracer::scene::LightReceiver receiver;
+    };
+    const std::array<Row, 3> rows = {{{"opaque", {glm::vec3(0.0F), up, false}},
+                                      {"transmitting", {glm::vec3(0.0F), up, true}},
+                                      {"volume", {glm::vec3(0.0F), glm::vec3(0.0F), false}}}};
+    const std::vector<AreaLight> lights = mixedLights();
+    const LightsAlone together(lights);
+    std::vector<std::unique_ptr<LightsAlone>> apart;
+    for (const AreaLight& light : lights) {
+        apart.push_back(std::make_unique<LightsAlone>(std::vector{light}));
+    }
+    ctx.plan(static_cast<int>(rows.size()));
+    for (const Row& row : rows) {
+        const glm::vec3& normal = row.receiver.normal;
+        const auto received = [&](const LightSet& set, std::uint32_t seed) {
+            double sum = 0.0;
+            for (int i = 0; i < kSamples; ++i) {
+                Sampler sampler(0, 0, i, kSamples, seed);
+                if (const std::optional<LightSample> sample = set.sample(row.receiver, sampler, pinnedWavelengths())) {
+                    const float cosine = glm::dot(normal, sample->direction);
+                    const float weight = normal == glm::vec3(0.0F) ? 1.0F : row.receiver.transmits ? std::abs(cosine) : std::max(cosine, 0.0F);
+                    sum += static_cast<double>(weight * sample->radiance[0] / sample->pdf);
+                }
+            }
+            return sum / kSamples;
+        };
+        const std::uint64_t seed = ctx.subSeed(row.name);
+        tools::stats::Welford joint;
+        tools::stats::Welford separate;
+        for (std::size_t r = 0; r < tools::stats::kReplicates; ++r) {
+            joint.add(received(together.drawn.set, static_cast<std::uint32_t>(seed + r)));
+            double sum = 0.0;
+            for (std::size_t i = 0; i < apart.size(); ++i) {
+                sum += received(apart[i]->drawn.set, static_cast<std::uint32_t>(seed + r + ((i + 1) * tools::stats::kReplicates)));
+            }
+            separate.add(sum);
+        }
+        const tools::stats::Band band = tools::stats::differenceBand(joint, separate, ctx.alpha());
+        char detail[192];
+        std::snprintf(detail, sizeof(detail), "%s: together %.5f, one by one %.5f, band +/-%.1e", row.name, joint.mean(), separate.mean(), band.halfWidth());
+        std::cout << "  " << detail << '\n';
+        PT_EXPECT(ctx, band.contains(joint.mean() - separate.mean()), detail);
+    }
+}
+
+// A face that emits nothing, by its colour, its opacity or its want of area, is no emitter, and a glowing one is its instance's.
+PT_CHECK(emitters_are_the_faces_that_glow, Fast, Exact) {
+    const std::vector<Triangle> shape = makeTetrahedronLight().triangles;
+    std::vector<pathtracer::scene::ShadingTriangle> triangles;
+    std::vector<pathtracer::scene::MeshInstance> instances;
+    const auto addInstance = [&](const Triangle& tri, const auto& edit) {
+        const int instance = static_cast<int>(instances.size());
+        const auto vertex = [](const glm::vec3& position) {
+            return pathtracer::scene::ShadingVertex{position, glm::vec3(0.0F), glm::vec2(0.0F), glm::vec4(0.0F)};
+        };
+        triangles.push_back({vertex(tri.v0), vertex(tri.v1), vertex(tri.v2), instance});
+        pathtracer::scene::Material material;
+        material.emissionLuminance = 2.0F;
+        edit(material);
+        instances.push_back({material, glm::mat4(1.0F), ""});
+    };
+    using pathtracer::scene::Material;
+    addInstance(shape[0], [](Material& material) { material.emissionLuminance = 0.0F; });
+    addInstance(shape[1], [](Material&) {});
+    addInstance(shape[2], [](Material& material) { material.geometryOpacity = 0.0F; });
+    addInstance(shape[2], [](Material& material) { material.emissionColor = Rgb(0.0F); });
+    addInstance(Triangle{shape[3].v0, shape[3].v0, shape[3].v1}, [](Material&) {});
+    addInstance(shape[3], [](Material& material) { material.geometryThinWalled = true; });
+    const pathtracer::scene::EmitterSet set =
+        pathtracer::scene::buildEmitterSet({}, triangles, instances, std::vector<int>(instances.size(), -1));
+    ctx.plan(3);
+    PT_EXPECT(ctx, (set.ofTriangle == std::vector{-1, 0, -1, -1, -1, 1}), "the dark, absent or empty faces are not the ones left out");
+    PT_EXPECT(ctx, set.emitters.size() == 2 && set.emitters[1].light == -1 && set.emitters[1].triangle == 5, "an emitter does not name its face");
+    PT_EXPECT(ctx, set.tree.size() == 2, "the tree does not hold the emitters");
 }
 
 // referenceLo's method over the directions the light subtends: Lo = integral of the cosine-weighted evaluateBsdf * Le.
@@ -829,15 +945,15 @@ float referenceLoArea(const OpenPbrInputs<Constant>& params, const glm::vec3& wo
 // Mirrors misCombinedLo with LightSet({light}) and hitLight for "always reaches it": a BSDF ray can miss a finite light.
 float misCombinedLoArea(const OpenPbrInputs<Constant>& params, const glm::vec3& wo, const AreaLight& light, const glm::vec3& p,
                         int sampleCount, std::uint32_t seed) {
-    const std::vector<AreaLight> lights{light};
-    const LightSet set(nullptr, glm::vec3(0.0F), 1.0F, lights);
+    const LightsAlone alone({light});
+    const LightSet& set = alone.drawn.set;
     const pathtracer::scene::BsdfClosure closure = tools::fixtures::closureOf(params, wo);
     SampledSpectrum accum(0.0F);
     for (int i = 0; i < sampleCount; ++i) {
         Sampler sampler(0, 0, i, sampleCount, seed);
 
         // NEE.
-        const std::optional<LightSample> lightSample = set.sample(p, sampler, pinnedWavelengths());
+        const std::optional<LightSample> lightSample = set.sample({p}, sampler, pinnedWavelengths());
         if (lightSample.has_value() && lightSample->direction.z > 0.0F) {
             const SampledSpectrum bsdfValue = pathtracer::scene::evaluateBsdfSplit(closure, lightSample->direction, sampler).total();
             const float bsdfPdf = pathtracer::scene::pdfBsdf(closure, lightSample->direction);
@@ -853,7 +969,7 @@ float misCombinedLoArea(const OpenPbrInputs<Constant>& params, const glm::vec3& 
         if (sample.has_value() && sample->type != LobeType::Transmission) {
             if (const std::optional<LightHit> hit = hitLight(light, p, sample->wiLocal)) {
                 const float bsdfPdf = pathtracer::scene::pdfBsdf(closure, sample->wiLocal);
-                const float lightPdf = set.pdfArea(0, p, hit->point, hit->normal);
+                const float lightPdf = set.pdfEmitter(hit->face, {p}, hit->point, hit->normal);
                 const float bsdfPdf2 = bsdfPdf * bsdfPdf;
                 const float misWeight = bsdfPdf2 / (bsdfPdf2 + (lightPdf * lightPdf));
                 accum += sample->throughputWeight * set.radianceToward(0, sample->wiLocal, hit->normal, pinnedWavelengths()) * misWeight;

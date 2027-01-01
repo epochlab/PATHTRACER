@@ -468,6 +468,7 @@ PathTraceDriver::PathTraceDriver(const EmbreeAccel& accel,
                                   const std::vector<int>& instanceLightIndex,
                                   const EnvironmentMap& environmentMap,
                                   const std::vector<AreaLight>& lights,
+                                  const EmitterSet& emitters,
                                   const VolumeSet& volumes)
     : accel_(accel),
       shadingTriangles_(shadingTriangles),
@@ -475,6 +476,7 @@ PathTraceDriver::PathTraceDriver(const EmbreeAccel& accel,
       instanceLightIndex_(instanceLightIndex),
       environmentMap_(environmentMap),
       lights_(lights),
+      emitters_(emitters),
       volumes_(volumes),
       thread_([this](const std::stop_token& stopToken) { driverLoop(stopToken); }) {}
 
@@ -584,7 +586,7 @@ double PathTraceDriver::tracePass(const Request& request, int sampleBase, std::u
     passStats_.reset();
     // Built fresh each pass from this request's env state, holding references not copies, so the HUD toggle needs no invalidation path.
     const LightSet lights(request.envLightEnabled ? &environmentMap_ : nullptr, request.envRotationDegrees, request.envExposure,
-                          lights_);
+                          {lights_, shadingTriangles_, instances_, emitters_});
     const auto traceStart = std::chrono::steady_clock::now();
     renderPathTraced(request.camera, accel_, shadingTriangles_, instances_,
                      instanceLightIndex_, lights, volumes_, guide_, request.width, request.height, activeTexels_,

@@ -7,6 +7,7 @@
 #include <glm/glm.hpp>
 
 #include "pathtracer/scene/bsdf.h"
+#include "pathtracer/scene/light_tree.h"
 #include "pathtracer/scene/spectrum.h"
 
 namespace pathtracer::scene {
@@ -16,7 +17,7 @@ enum class PathBucket { Diffuse, SpecularReflection, Refraction, Volume, Subsurf
 
 // A scattering vertex: where the path turned, and the density its continuation was drawn with; a delta draw has none to weigh.
 struct PathVertex {
-    glm::vec3 position;
+    LightReceiver receiver;  // its position, and what NEE's pick there read: a light hit's density repeats the pick
     float pdf;      // the MIS density a light hit from here weighs against: RIS's representative one (Herholz et al. 2025 eq. 9)
     float drawPdf;  // the density the continuation's estimate divided by: RIS's effective one, else pdf; the guide trains on it
     bool delta;
@@ -37,8 +38,7 @@ struct PathVertex {
 
 // The techniques that reach a light from a vertex (Fascione et al. 2018 sec. 3.3): each appends one node and weighs nothing itself.
 enum class LightTechnique {
-    BsdfHit,     // the continuation met a light or the sky: weighed against the light's density from its parent
-    Emission,    // surface emission, absent from LightSet: no other technique draws it, so its weight is 1
+    BsdfHit,     // the continuation met a light, a glowing surface or the sky: weighed against its density from its parent
     SurfaceNee,  // a light sample at a surface, its walk orders each weighed against their exit densities
     VolumeNee,   // a light sample at a volume scattering, weighed against the phase function
     Manifold,    // light through a chain of casters (Hanika et al. 2015), weighed against the continuation's draw of the same chain

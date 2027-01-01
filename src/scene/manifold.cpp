@@ -149,7 +149,7 @@ void cross(std::vector<MediumEntry>& stack, const MediumEntry& entry) {
 
 // The straight segment from the start toward the light, unnormalised: the line seed and the seed test both aim along it.
 glm::vec3 towardLight(const ManifoldStart& start, const LightPoint& light) {
-    return light.lightIndex >= 0 ? light.point - start.position : light.direction;
+    return light.emitter >= 0 ? light.point - start.position : light.direction;
 }
 
 // Where a ray from the start along d spawns: off its surface on d's side, or at the volume point.
@@ -242,7 +242,7 @@ struct Walker {
 
 // The unit direction the chain must leave toward the light, as a jet: an area point's moves with the last vertex, the sky's is fixed.
 Jet targetOf(const Endpoint& end, const LightPoint& light) {
-    return light.lightIndex >= 0 ? normalize(constant(light.point) - end.position) : constant(light.direction);
+    return light.emitter >= 0 ? normalize(constant(light.point) - end.position) : constant(light.direction);
 }
 
 // The gap between the leaving direction and the target, 0 only on a solution and 2 when they oppose, with its exact Jacobian.
@@ -351,7 +351,7 @@ bool sameSolution(const Walker& walker, const Solution& a, const std::vector<Ver
 
 // The generalised geometric term dw/dA (Jakob and Marschner 2012): the start's solid angle per unit light area, or per sky steradian.
 float generalisedGeometry(const Endpoint& end, const LightPoint& light) {
-    if (light.lightIndex < 0) {
+    if (light.emitter < 0) {
         return 1.0F / planarScale(end.direction.d, glm::transpose(toFrameAbout(end.direction.v)));
     }
     const JetF t = dot(constant(light.point) - end.position, light.normal) / dot(end.direction, light.normal);
@@ -416,7 +416,7 @@ ChainLight evaluate(Walker& walker, const std::vector<Vertex>& chain, const Endp
         origin = spawnOrigin(tri, vertex.u, vertex.v, geoNormal, glm::dot(leaving, geoNormal) > 0.0F);
         shading = next;
     }
-    if (light.lightIndex < 0) {
+    if (light.emitter < 0) {
         radiance *= segment(walker, origin, end.direction.v, std::numeric_limits<float>::max()) *
                     context.lights.environmentRadiance(end.direction.v, context.lambda);
         return result;
@@ -424,7 +424,7 @@ ChainLight evaluate(Walker& walker, const std::vector<Vertex>& chain, const Endp
     const glm::vec3 toLight = light.point - origin;
     const float distance = glm::length(toLight);
     const glm::vec3 dir = toLight / distance;
-    radiance *= segment(walker, origin, dir, distance) * context.lights.radianceToward(light.lightIndex, dir, light.normal, context.lambda);
+    radiance *= segment(walker, origin, dir, distance) * context.lights.radianceFrom(light, dir, context.lambda);
     return result;
 }
 
@@ -496,7 +496,7 @@ bool throughCaster(const ManifoldContext& context, const ManifoldStart& start, c
     const glm::vec3 dir = toward / length;
     const glm::vec3 origin = startOrigin(start, dir);
     const glm::vec3 inverse = 1.0F / dir;
-    const float reach = light.lightIndex >= 0 ? glm::length(light.point - origin) * (1.0F - kShadowDistanceEpsilon) : std::numeric_limits<float>::max();
+    const float reach = light.emitter >= 0 ? glm::length(light.point - origin) * (1.0F - kShadowDistanceEpsilon) : std::numeric_limits<float>::max();
     // The boxes are exact bounds, so a segment clear of them all meets no caster and needs no ray.
     if (std::none_of(context.casters.bounds.begin(), context.casters.bounds.end(),
                      [&](const AabbBounds& box) { return crosses(box, origin, inverse, reach); })) {
@@ -566,7 +566,7 @@ float manifoldDensity(const ManifoldContext& context, const ManifoldStart& start
     if (!end) {
         return 0.0F;
     }
-    const float pdf = reached.lightIndex >= 0 ? context.lights.pdfSurface(reached.lightIndex) : context.lights.pdfEnvironment(reached.direction);
+    const float pdf = reached.emitter >= 0 ? context.lights.pdfSurface(reached.emitter) : context.lights.pdfEnvironment(reached.direction);
     // A degenerate map (a fold, or an exit grazing the light) has no finite estimate in the walk, which drops it: its density is 0.
     const float geometry = generalisedGeometry(*end, reached);
     return std::isfinite(geometry) ? pdf / geometry * end->typeOdds : 0.0F;

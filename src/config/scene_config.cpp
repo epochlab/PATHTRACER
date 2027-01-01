@@ -226,7 +226,7 @@ std::optional<std::variant<QuadShape, DiskShape, SphereShape, MeshShape>> lightS
     };
     // Each extent is a measure: zero subtends no solid angle, and a negative size would mirror a quad and flip which face emits.
     if (type == "quad") {
-        if (!onlyKnownKeys(light, {"type", "position", "rotation", "size", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens", "twoSided"}, path,
+        if (!onlyKnownKeys(light, {"type", "position", "rotation", "size", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens", "twoSided", "visible"}, path,
                            "light")) {
             return std::nullopt;
         }
@@ -237,7 +237,7 @@ std::optional<std::variant<QuadShape, DiskShape, SphereShape, MeshShape>> lightS
         return quad;
     }
     if (type == "disk") {
-        if (!onlyKnownKeys(light, {"type", "position", "rotation", "radius", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens", "twoSided"}, path,
+        if (!onlyKnownKeys(light, {"type", "position", "rotation", "radius", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens", "twoSided", "visible"}, path,
                            "light")) {
             return std::nullopt;
         }
@@ -248,7 +248,7 @@ std::optional<std::variant<QuadShape, DiskShape, SphereShape, MeshShape>> lightS
         return disk;
     }
     if (type == "sphere") {
-        if (!onlyKnownKeys(light, {"type", "position", "rotation", "radius", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens"}, path,
+        if (!onlyKnownKeys(light, {"type", "position", "rotation", "radius", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens", "visible"}, path,
                            "light")) {
             return std::nullopt;
         }
@@ -260,7 +260,7 @@ std::optional<std::variant<QuadShape, DiskShape, SphereShape, MeshShape>> lightS
     }
     if (type == "mesh") {
         if (!onlyKnownKeys(light, {"type", "position", "rotation", "gltfPath", "scale", "color", "kelvin", "illuminant", "spectrum", "filter", "nits", "lumens",
-                                   "twoSided"},
+                                   "twoSided", "visible"},
                            path, "light")) {
             return std::nullopt;
         }
@@ -306,6 +306,7 @@ std::optional<std::vector<LightConfig>> parseLights(const nlohmann::json& j, con
             light.value("twoSided", false),
             color->illuminant,
             color->filter,
+            light.value("visible", true),
         });
     }
     return lights;

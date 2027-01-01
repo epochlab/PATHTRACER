@@ -49,7 +49,7 @@ public:
     PathTraceDriver(const EmbreeAccel& accel, const std::vector<ShadingTriangle>& shadingTriangles,
                      const std::vector<MeshInstance>& instances,
                      const std::vector<int>& instanceLightIndex,
-                     const EnvironmentMap& environmentMap, const std::vector<AreaLight>& lights, const VolumeSet& volumes);
+                     const EnvironmentMap& environmentMap, const std::vector<AreaLight>& lights, const EmitterSet& emitters, const VolumeSet& volumes);
     ~PathTraceDriver();
 
     PathTraceDriver(const PathTraceDriver&) = delete;
@@ -99,6 +99,7 @@ private:
     const std::vector<int>& instanceLightIndex_;
     const EnvironmentMap& environmentMap_;
     const std::vector<AreaLight>& lights_;
+    const EmitterSet& emitters_;
     const VolumeSet& volumes_;
 
     std::mutex requestMutex_;

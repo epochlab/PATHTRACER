@@ -315,10 +315,10 @@ pathtracer::scene::PathTraceResult renderGuidedPass(const TestScene& scene, cons
     // No test scene here authors an emitter -- every instance is ordinary geometry.
     const std::vector<int> instanceLightIndex(scene.instances.size(), -1);
     const std::vector<pathtracer::scene::AreaLight> noLights;
-    const pathtracer::scene::LightSet lights(&env, /*envRotationDegrees=*/glm::vec3(0.0F), /*envExposure=*/1.0F, noLights);
+    const tools::fixtures::SceneLights lights(&env, noLights, scene.shadingTriangles, scene.instances, instanceLightIndex);
     pathtracer::debug::PassStats stats;  // required by renderPathTraced; this tool checks radiance, not throughput
     pathtracer::scene::renderPathTraced(camera, accel, scene.shadingTriangles, scene.instances,
-                                     instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide, width, height,
+                                     instanceLightIndex, lights.set, pathtracer::scene::VolumeSet{}, guide, width, height,
                                      pathtracer::scene::allTexels(width, height), showSky,
                                      settings, scrambleSeed, sampleBase,
                                      sampleCount > 0 ? sampleCount : sampleBase + settings.samplesPerPass, generation,
@@ -1766,7 +1766,7 @@ void appendQuadEmitter(TestScene& scene, const pathtracer::scene::QuadLight& lig
     instanceLightIndex.push_back(quadIndex);
 }
 
-// Like renderPass, but for scenes carrying real light-set state: an explicit environment pointer and emitter instances/lights.
+// Like renderPass, for scenes carrying real light-set state: an explicit environment pointer and emitters, drawn by NEE or not.
 pathtracer::scene::PathTraceResult renderPassWithLights(const TestScene& scene,
                                                      const std::vector<int>& instanceLightIndex,
                                                      const std::vector<pathtracer::scene::AreaLight>& quads,
@@ -1775,15 +1775,15 @@ pathtracer::scene::PathTraceResult renderPassWithLights(const TestScene& scene,
                                                      EmbreeAccel& accel, pathtracer::scene::ThreadPool& pool,
                                                      bool showSky, std::uint32_t scrambleSeed = 7U, const Camera& camera = makeCamera(),
                                                      int width = kImageSize, int height = kImageSize,
-                                                     pathtracer::scene::PathGuide* sharedGuide = nullptr) {
+                                                     pathtracer::scene::PathGuide* sharedGuide = nullptr, bool drawn = true) {
     const std::atomic<std::uint64_t> generation{1};
     pathtracer::scene::PathTraceResult result = pathtracer::scene::makePathTraceResult(width, height, settings.replicates);
-    const pathtracer::scene::LightSet lights(env, /*envRotationDegrees=*/glm::vec3(0.0F), /*envExposure=*/1.0F, quads);
+    const tools::fixtures::SceneLights lights(env, quads, scene.shadingTriangles, scene.instances, instanceLightIndex, drawn);
     pathtracer::debug::PassStats stats;  // required by renderPathTraced; this tool checks radiance, not throughput
     // A guide of its own unless one is shared, which then trains on this pass and draws from what earlier ones taught it.
     pathtracer::scene::PathGuide ownGuide;
     pathtracer::scene::renderPathTraced(camera, accel, scene.shadingTriangles, scene.instances,
-                                     instanceLightIndex, lights, pathtracer::scene::VolumeSet{},
+                                     instanceLightIndex, lights.set, pathtracer::scene::VolumeSet{},
                                      sharedGuide != nullptr ? *sharedGuide : ownGuide, width, height,
                                      pathtracer::scene::allTexels(width, height), showSky,
                                      settings, scrambleSeed, /*sampleBase=*/0,
@@ -3900,10 +3900,12 @@ PT_CHECK(omnidirectional_film_filter_reaches_across_the_seam, Fast, Exact) {
         const std::atomic<std::uint64_t> generation{1};
         pathtracer::scene::PathTraceResult result = pathtracer::scene::makePathTraceResult(kWidth, kHeight, settings.replicates);
         const std::vector<pathtracer::scene::AreaLight> noLights;
-        const pathtracer::scene::LightSet lights(&env, /*envRotationDegrees=*/glm::vec3(0.0F), /*envExposure=*/1.0F, noLights);
+        const TestScene nothing;
+        const tools::fixtures::SceneLights lights(&env, noLights, nothing.shadingTriangles, nothing.instances, {});
         pathtracer::debug::PassStats stats;
         pathtracer::scene::PathGuide guide;
-        pathtracer::scene::renderPathTraced(camera, *accel, {}, {}, {}, lights, pathtracer::scene::VolumeSet{}, guide, kWidth, kHeight,
+        pathtracer::scene::renderPathTraced(camera, *accel, nothing.shadingTriangles, nothing.instances, {}, lights.set,
+                                            pathtracer::scene::VolumeSet{}, guide, kWidth, kHeight,
                                             pathtracer::scene::allTexels(kWidth, kHeight), /*showSky=*/true, settings, 7U,
                                             /*sampleBase=*/0, settings.samplesPerPass, generation,
                                             /*requestedGeneration=*/1U, pool, stats, result);
@@ -3954,20 +3956,33 @@ Material smoothDielectric(float ior) {
 struct CausticStage {
     TestScene scene;
     std::vector<int> instanceLightIndex;
-    pathtracer::scene::QuadLight light;
+    std::vector<pathtracer::scene::AreaLight> lights;  // empty where the quad glows by its material instead
 };
 
+// A white surface that emits `luminance` cd/m^2 from its front.
+Material glowing(float luminance) {
+    Material material = makeMaterial(1.0F);
+    material.emissionLuminance = luminance;
+    return material;
+}
+
 // The same geometry and materials either way: marked, every instance casters adds is a caster; unmarked, plain NEE and BSDF sampling.
-CausticStage causticStage(const std::function<void(TestScene&)>& casters, float lightX, float lightZ, bool marked) {
-    CausticStage stage{makeQuadScene(1.0F), {}, pathtracer::scene::QuadLight{glm::vec3(lightX, -0.5F, lightZ), glm::vec3(0.0F, 1.0F, 0.0F),
-                                                                             glm::vec3(1.0F, 0.0F, 0.0F), tools::fixtures::greyEmission(4.0F), false}};
+CausticStage causticStage(const std::function<void(TestScene&)>& casters, float lightX, float lightZ, bool marked, bool glows = false) {
+    const pathtracer::scene::QuadLight light{glm::vec3(lightX, -0.5F, lightZ), glm::vec3(0.0F, 1.0F, 0.0F), glm::vec3(1.0F, 0.0F, 0.0F),
+                                             tools::fixtures::greyEmission(4.0F), false};
+    CausticStage stage{makeQuadScene(1.0F), {}, {}};
     const std::size_t floor = stage.scene.instances.size();
     casters(stage.scene);
     for (std::size_t i = floor; i < stage.scene.instances.size(); ++i) {
         stage.scene.instances[i].caster = marked;
     }
     stage.instanceLightIndex.assign(stage.scene.instances.size(), -1);
-    appendQuadEmitter(stage.scene, stage.light, 0, stage.instanceLightIndex);
+    appendQuadEmitter(stage.scene, light, glows ? -1 : 0, stage.instanceLightIndex);
+    if (glows) {
+        stage.scene.instances.back().material = glowing(4.0F);
+    } else {
+        stage.lights.emplace_back(light);
+    }
     return stage;
 }
 
@@ -4035,8 +4050,9 @@ PT_CHECK(manifold_nee_agreement, Slow, Statistical) {
         const EnvironmentMap* env;
         const PathTraceSettings* settings;
         bool guide;
+        bool glows = false;
     };
-    const std::array<Row, 7> rows = {{
+    const std::array<Row, 8> rows = {{
         {"water sheet seen through", sheet(water), 1.5F, 2.0F, nullptr, &settings, false},
         {"tinted glass sphere", sphere(tinted), -2.0F, 2.5F, nullptr, &settings, false},
         {"dispersive glass sphere", sphere(dispersive), -2.0F, 2.5F, nullptr, &settings, false},
@@ -4044,13 +4060,14 @@ PT_CHECK(manifold_nee_agreement, Slow, Statistical) {
         {"dispersive glass sphere under a sun", sphere(dispersive), -2.0F, 2.5F, &sky, &settings, false},
         {"tinted glass sphere, guided", sphere(tinted), -2.0F, 2.5F, &sky, &guided, true},
         {"tinted glass sphere, roulette from bounce 0", sphere(tinted), -2.0F, 2.5F, nullptr, &roulette, false},
+        {"tinted glass sphere under a glowing surface", sphere(tinted), -2.0F, 2.5F, &sky, &settings, false, true},
     }};
     pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
     ctx.plan((2 * static_cast<int>(rows.size())) + 1);
     for (const Row& row : rows) {
         const std::uint64_t rowSeed = ctx.subSeed(row.name);
-        const CausticStage walked = causticStage(row.caster, row.lightX, row.lightZ, true);
-        const CausticStage plain = causticStage(row.caster, row.lightX, row.lightZ, false);
+        const CausticStage walked = causticStage(row.caster, row.lightX, row.lightZ, true, row.glows);
+        const CausticStage plain = causticStage(row.caster, row.lightX, row.lightZ, false, row.glows);
         std::optional<EmbreeAccel> walkedAccel = EmbreeAccel::build(walked.scene.worldTriangles);
         std::optional<EmbreeAccel> plainAccel = EmbreeAccel::build(plain.scene.worldTriangles);
         PT_EXPECT(ctx, walkedAccel.has_value() && plainAccel.has_value(), "failed to build the Embree caustic stage");
@@ -4062,7 +4079,7 @@ PT_CHECK(manifold_nee_agreement, Slow, Statistical) {
         pathtracer::scene::PathGuide plainGuide;
         const auto meanOf = [&](const CausticStage& stage, EmbreeAccel& accel, pathtracer::scene::PathGuide& guide, std::uint32_t seed) {
             const pathtracer::scene::PathTraceResult result =
-                renderPassWithLights(stage.scene, stage.instanceLightIndex, {stage.light}, row.env, *row.settings, accel, pool, false, seed,
+                renderPassWithLights(stage.scene, stage.instanceLightIndex, stage.lights, row.env, *row.settings, accel, pool, false, seed,
                                      makeCamera(), kImageSize, kImageSize, row.guide ? &guide : nullptr);
             return pathtracer::scene::luminance(Rgb(regionMean(result.beauty, 0, 0, kImageSize, kImageSize)));
         };
@@ -4074,7 +4091,7 @@ PT_CHECK(manifold_nee_agreement, Slow, Statistical) {
             // Non-vacuity: the trained guide must change the walked image, or the row tests unguided MIS twice.
             const auto probe = static_cast<std::uint32_t>(rowSeed - 1 - kWarmupPasses);
             const auto beauty = [&](pathtracer::scene::PathGuide* guide) {
-                return renderPassWithLights(walked.scene, walked.instanceLightIndex, {walked.light}, row.env, *row.settings, *walkedAccel, pool,
+                return renderPassWithLights(walked.scene, walked.instanceLightIndex, walked.lights, row.env, *row.settings, *walkedAccel, pool,
                                             false, probe, makeCamera(), kImageSize, kImageSize, guide)
                     .beauty.texels;
             };
@@ -4098,6 +4115,178 @@ PT_CHECK(manifold_nee_agreement, Slow, Statistical) {
         std::cout << "integrator_validate: " << detail << '\n';
         PT_EXPECT(ctx, band.contains(difference), detail);
     }
+}
+
+// A quad over the floor that is no light: edit gives it the material it glows by.
+template <typename Edit>
+TestScene overFloor(const pathtracer::scene::QuadLight& quad, Edit edit, std::vector<int>& instanceLightIndex) {
+    TestScene scene = makeLambertianFloor();
+    instanceLightIndex.assign(scene.instances.size(), -1);
+    appendQuadEmitter(scene, quad, -1, instanceLightIndex);
+    edit(scene.instances.back().material);
+    return scene;
+}
+
+// Two estimators of one image, as renderPassWithLights' `drawn`: NEE and bounces weighed together, and the bounces alone.
+PT_CHECK(drawn_emitters_match_bounces_alone, Slow, Statistical) {
+    const auto floorUnder = [](const std::vector<pathtracer::scene::AreaLight>& lights, const auto& edit) {
+        return withLights(withSurface(makeLambertianFloor(), edit), lights);
+    };
+    const auto glow = [](const auto& edit, bool facingUp = false) {
+        LitScene lit;
+        // Facing down at the floor from beside the view, near enough for bounces to find it often.
+        const glm::vec3 along(0.0F, 2.0F, 0.0F);
+        const glm::vec3 across(2.0F, 0.0F, 0.0F);
+        const pathtracer::scene::QuadLight quad{glm::vec3(0.3F, -1.0F, 1.0F), facingUp ? across : along, facingUp ? along : across,
+                                                tools::fixtures::greyEmission(1.0F), false};
+        lit.scene = overFloor(quad, [&](Material& material) { material = glowing(3.0F); edit(material); }, lit.instanceLightIndex);
+        return lit;
+    };
+    const glm::vec3 down(0.0F, 0.0F, -1.0F);
+    const std::vector<pathtracer::scene::AreaLight> mixed = {
+        makeDiskLight(glm::vec3(1.0F, 0.0F, 1.0F), down, 0.5F, false), makeDiskLight(glm::vec3(-1.5F, 0.5F, 1.2F), -down, 0.6F, true),
+        pathtracer::scene::SphereLight{glm::vec3(0.0F, 1.5F, 0.8F), glm::mat3(1.0F), 0.5F, tools::fixtures::greyEmission(6.0F)},
+        pathtracer::scene::QuadLight{glm::vec3(-0.8F, -2.0F, 0.9F), glm::vec3(0.0F, 1.0F, 0.0F), glm::vec3(1.0F, 0.0F, 0.0F),
+                                     tools::fixtures::greyEmission(2.0F), false},
+        // One face down at the floor and one up, dark to it.
+        pathtracer::scene::MeshLight({Triangle{glm::vec3(1.0F, 1.0F, 1.5F), glm::vec3(1.0F, 2.0F, 1.5F), glm::vec3(2.0F, 1.0F, 1.5F)},
+                                      Triangle{glm::vec3(1.0F, -2.0F, 1.0F), glm::vec3(2.0F, -2.0F, 1.0F), glm::vec3(1.0F, -1.0F, 1.0F)}},
+                                     tools::fixtures::greyEmission(5.0F), false)};
+    const auto plain = [](Material&) {};
+    const EnvironmentMap sky = makeUniformEnvironment();
+    struct Row {
+        const char* name;
+        LitScene lit;
+        std::vector<pathtracer::scene::AreaLight> lights;
+        const EnvironmentMap* env;
+    };
+    const std::vector<Row> rows = {
+        {"mixed lights", floorUnder(mixed, plain), mixed, nullptr},
+        {"mixed lights and sky over metal", floorUnder(mixed, [](Material& m) { m.baseMetalness = 1.0F; m.specularRoughness = 0.3F; }), mixed, &sky},
+        {"glowing quad", glow(plain), {}, nullptr},
+        {"glowing quad and sky", glow(plain), {}, &sky},
+        {"glow under a tinted coat", glow([](Material& m) { m.coatWeight = 1.0F; m.coatColor = Rgb(0.9F, 0.5F, 0.2F); }), {}, nullptr},
+        {"glowing half-present cutout", glow([](Material& m) { m.geometryOpacity = 0.5F; }), {}, &sky},
+        {"back of a glowing thin wall", glow([](Material& m) { m.geometryThinWalled = true; }, true), {}, nullptr},
+    };
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    const Camera camera = makePointCamera();
+    PathTraceSettings settings = makeSettings(1, 999);
+    settings.samplesPerPass = 64;  // bounces alone are noisy: this holds each band under 3% of the reading
+    ctx.plan(static_cast<int>(rows.size()) * 2);
+    for (const Row& row : rows) {
+        const LitScene& lit = row.lit;
+        std::optional<EmbreeAccel> accel = EmbreeAccel::build(lit.scene.worldTriangles, lit.shapes);
+        const auto read = [&](bool drawn, const char* label) {
+            return replicatedScalar(ctx.subSeed(std::string(row.name) + label), [&](std::uint32_t scramble) {
+                return static_cast<double>(pathtracer::scene::luminance(
+                    Rgb(centreMean(renderPassWithLights(lit.scene, lit.instanceLightIndex, row.lights, row.env, settings, *accel, pool,
+                                                        /*showSky=*/false, scramble, camera, kImageSize, kImageSize, nullptr, drawn)
+                                       .beauty))));
+            });
+        };
+        const tools::stats::Welford drawn = read(true, " drawn");
+        const tools::stats::Welford found = read(false, " found");
+        const tools::stats::Band band = tools::stats::differenceBand(drawn, found, ctx.alpha());
+        char detail[224];
+        std::snprintf(detail, sizeof(detail), "%s: drawn %.5f (SE %.1e), by bounces alone %.5f (SE %.1e), band +/-%.1e", row.name, drawn.mean(),
+                      drawn.standardError(), found.mean(), found.standardError(), band.halfWidth());
+        std::cout << "  " << detail << '\n';
+        PT_EXPECT(ctx, band.contains(drawn.mean() - found.mean()), detail);
+        PT_EXPECT(ctx, drawn.standardError() < found.standardError(), std::string(row.name) + ": drawing the emitters is no better than finding them");
+    }
+}
+
+// Direct light from a quad glowing by a pattern, against the area integral of what the pattern holds at each point.
+PT_CHECK(patterned_glow_matches_its_area_integral, Slow, Statistical) {
+    const pathtracer::scene::QuadLight quad{glm::vec3(0.3F, -1.0F, 1.0F), glm::vec3(0.0F, 2.0F, 0.0F), glm::vec3(2.0F, 0.0F, 0.0F),
+                                            tools::fixtures::greyEmission(1.0F), false};
+    constexpr float kLuminance = 3.0F;
+    const auto texture = tools::fixtures::makeTexture(4, 4, 1, {0.0F, 1.0F, 0.2F, 0.0F, 0.9F, 0.0F, 0.0F, 1.0F,
+                                                               0.1F, 1.0F, 0.7F, 0.0F, 0.0F, 0.0F, 1.0F, 0.4F});
+    const pathtracer::scene::RandomChecker checker{0.25F, 5U, 0.5F, 6.0F};
+    struct Row {
+        const char* name;
+        std::function<void(Material&)> edit;
+        std::function<float(glm::vec2)> luminanceAt;
+    };
+    const auto textured = [&](glm::vec2 uv) { return pathtracer::gfx::sampleTexture(*texture, uv).x; };
+    const std::array<Row, 3> rows = {{
+        {"textured luminance", [&](Material& m) { m.emissionLuminance = texture; }, textured},
+        {"textured cutout", [&](Material& m) { m.emissionLuminance = kLuminance; m.geometryOpacity = texture; },
+         [&](glm::vec2 uv) { return kLuminance * textured(uv); }},
+        {"random checker", [&](Material& m) { m.emissionLuminance = checker; },
+         [&](glm::vec2 uv) { return pathtracer::scene::randomCheckerAt(checker, uv); }},
+    }};
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    PathTraceSettings settings = makeSettings(0, 999);
+    settings.samplesPerPass = 128;
+    ctx.plan(static_cast<int>(rows.size()));
+    for (const Row& row : rows) {
+        // Midpoints on a grid the texels' and cells' edges fall between: its error is second order, far below the band.
+        constexpr int kQuadrature = 512;
+        double reference = 0.0;
+        for (int j = 0; j < kQuadrature; ++j) {
+            for (int i = 0; i < kQuadrature; ++i) {
+                const glm::vec2 uv = (glm::vec2(static_cast<float>(i), static_cast<float>(j)) + 0.5F) / static_cast<float>(kQuadrature);
+                const glm::dvec3 point(quad.origin + (uv.x * quad.edge0) + (uv.y * quad.edge1));
+                const double d2 = glm::dot(point, point);
+                // Both planes are level, so both cosines are height over distance.
+                reference += static_cast<double>(row.luminanceAt(uv)) * point.z * point.z / (d2 * d2);
+            }
+        }
+        reference *= static_cast<double>(glm::length(quad.edge0) * glm::length(quad.edge1)) / (std::numbers::pi * kQuadrature * kQuadrature);
+        std::vector<int> instanceLightIndex;
+        const TestScene scene = overFloor(quad, [&](Material& material) { material = glowing(0.0F); row.edit(material); }, instanceLightIndex);
+        std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
+        const tools::stats::Welford lo = replicatedScalar(ctx.subSeed(row.name), [&](std::uint32_t scramble) {
+            return static_cast<double>(pathtracer::scene::luminance(
+                Rgb(centreMean(renderPassWithLights(scene, instanceLightIndex, {}, nullptr, settings, *accel, pool,
+                                                    /*showSky=*/false, scramble, makePointCamera())
+                                   .beauty))));
+        });
+        char detail[160];
+        std::snprintf(detail, sizeof(detail), "%s: rendered %.5f (SE %.1e), area integral %.5f", row.name, lo.mean(), lo.standardError(), reference);
+        std::cout << "  " << detail << '\n';
+        PT_EXPECT(ctx, matchesReference(lo, reference, ctx.alpha(), 0.0), detail);
+    }
+}
+
+// Whether every texel of an RGB image in the block is exactly `value`: a per-sample constant survives the plain mean bit for bit.
+bool blockEquals(const pathtracer::gfx::HdrImage& image, const glm::vec3& value, int x0, int y0, int x1, int y1) {
+    for (int y = y0; y < y1; ++y) {
+        for (int x = x0; x < x1; ++x) {
+            if (image.rgb((static_cast<std::size_t>(y) * static_cast<std::size_t>(image.width)) + static_cast<std::size_t>(x)) != value) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// An invisible light leaves every other pixel bit for bit as it was, and its own to whatever lies behind it.
+PT_CHECK(invisible_light_still_lights, Slow, Exact) {
+    const std::vector<pathtracer::scene::AreaLight> lights{
+        makeDiskLight(glm::vec3(0.0F, 0.0F, 2.0F), glm::vec3(0.0F, 0.0F, -1.0F), 0.2F, false),
+        pathtracer::scene::SphereLight{glm::vec3(1.0F, 0.0F, 1.5F), glm::mat3(1.0F), 0.3F, tools::fixtures::greyEmission(3.0F)}};
+    LitScene lit = withLights(makeLambertianFloor(), lights);
+    std::optional<EmbreeAccel> accel = EmbreeAccel::build(lit.scene.worldTriangles, lit.shapes);
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    PathTraceSettings settings = makeSettings(1, 999);
+    settings.samplesPerPass = 16;
+    const auto render = [&] {
+        return renderPassWithLights(lit.scene, lit.instanceLightIndex, lights, nullptr, settings, *accel, pool, /*showSky=*/false).beauty;
+    };
+    const pathtracer::gfx::HdrImage seen = render();
+    for (MeshInstance& instance : lit.scene.instances) {
+        instance.visible = instance.name.empty();
+    }
+    const pathtracer::gfx::HdrImage hidden = render();
+    ctx.plan(3);
+    // The disk's dark back fills the centre; the floor behind it is lit by both.
+    PT_EXPECT(ctx, centreMean(seen) == glm::vec3(0.0F), "the disk does not cover the centre, so nothing is hidden");
+    PT_EXPECT(ctx, centreMean(hidden).x > 0.0F, "the camera did not see the floor past the invisible disk");
+    PT_EXPECT(ctx, blockEquals(hidden, seen.rgb(0), 0, 0, 1, 1) && seen.rgb(0).x > 0.0F, "hiding the lights changed the light they give");
 }
 
 // A lossless water sheet over a white Lambertian floor under the unit sky holds L = n^2 inside and so reads exactly 1 through its top.
@@ -4130,18 +4319,6 @@ PT_CHECK(manifold_environment_furnace, Slow, Statistical) {
                   furnace.mean(), band.lo, band.hi);
     std::cout << "integrator_validate: " << detail << '\n';
     PT_EXPECT(ctx, band.contains(1.0), detail);
-}
-
-// Whether every texel of an RGB image in the block is exactly `value`: a per-sample constant survives the plain mean bit for bit.
-bool blockEquals(const pathtracer::gfx::HdrImage& image, const glm::vec3& value, int x0, int y0, int x1, int y1) {
-    for (int y = y0; y < y1; ++y) {
-        for (int x = x0; x < x1; ++x) {
-            if (image.rgb((static_cast<std::size_t>(y) * static_cast<std::size_t>(image.width)) + static_cast<std::size_t>(x)) != value) {
-                return false;
-            }
-        }
-    }
-    return true;
 }
 
 // A Lambertian plane is rough at the first vertex: f cos / pdf = rho(lambda) per lane, so the albedo lane converges to rho's projection.

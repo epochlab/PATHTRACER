@@ -3,6 +3,24 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Many-light sampling
+
+- feat: next event estimation picks its light by a light tree (Conty Estevez and Kulla 2018), by brightness, distance and facing, where
+  every light had equal odds. Leaves are single emitters; each split is the best of every position (Wald and Havran 2006), no bins.
+  The sky keeps half the picks beside other lights. There is nothing to tune, so `profile.json` is unchanged.
+- feat: glowing surfaces are lights to next event estimation, one leaf per face, weighed against bounces by MIS. The Shadow and direct
+  lanes now count them. A surface's glow and cutout are texture-filtered only where no light sample could also have drawn them.
+- feat: a light's `visible`, true by default; false hides its surface from the camera, and it still lights, reflects and casts shadows.
+- feat: `utah_lights.json`, the teapot under 60 quad, disk and sphere lights and one mesh light of 35,634 triangles.
+- change: manifold next event estimation picks its target by energy, a mesh light's faces among them, so its noise pattern differs.
+- note: departs from the paper in that opaque surfaces refuse lights behind them, volume points use no receiver cosine, every emitter
+  is a cosine one so a cone stores its normals' spread alone, and one shadow ray is fired where the paper may split into several.
+- test: `light_tree_validate` holds the tree's odds, bounds and refusals. Lights of every shape, and plain, coated, cutout, thin-walled
+  and patterned glowing surfaces, agree with references in which bounces alone find them, or with an area integral.
+- note: cornell, utah and cloud are bit-identical to before in Beauty. At 64 samples `utah_lights.json` has 12 times less variance at
+  the median pixel for passes 20% slower; `macbeth.json` has 1.9 times more for passes 11% faster, its chart taking half the sky's
+  shadow rays. Means agree within 1 standard error on both.
+
 ## Utah teapot and WDAS cloud scenes
 
 - feat: `utah.json` and `cloud.json` return, and a fresh clone renders them: the build fetches their geometry, each file held to a

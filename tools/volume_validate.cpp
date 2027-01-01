@@ -699,9 +699,10 @@ pathtracer::scene::PathTraceSettings settingsOf(int maxBounces, int samples) {
     return settings;
 }
 
-// One pass lit by the uniform unit environment and nothing else, reading and then training guide where settings guide.
+// One pass lit by the uniform unit environment and what glows, if drawn by NEE too, reading and then training guide where settings guide.
 PathTraceResult render(const Surfaces& surfaces, const VolumeSet& volumes, const Camera& camera, const pathtracer::scene::PathTraceSettings& settings,
-                       bool showSky, const tools::check::Context& ctx, std::uint32_t seed, pathtracer::scene::PathGuide& guide) {
+                       bool showSky, const tools::check::Context& ctx, std::uint32_t seed, pathtracer::scene::PathGuide& guide,
+                       bool drawn = true) {
     const std::optional<EmbreeAccel> accel = EmbreeAccel::build(surfaces.world);
     if (!accel) {
         std::fprintf(stderr, "volume_validate: Embree build failed\n");
@@ -709,12 +710,12 @@ PathTraceResult render(const Surfaces& surfaces, const VolumeSet& volumes, const
     }
     const pathtracer::scene::EnvironmentMap env = tools::fixtures::makeUniformEnvironment();
     const std::vector<pathtracer::scene::AreaLight> noLights;
-    const pathtracer::scene::LightSet lights(&env, glm::vec3(0.0F), 1.0F, noLights);
     const std::vector<int> instanceLightIndex(surfaces.instances.size(), -1);
+    const tools::fixtures::SceneLights lights(&env, noLights, surfaces.shading, surfaces.instances, instanceLightIndex, drawn);
     const std::atomic<std::uint64_t> generation{1};
     pathtracer::debug::PassStats stats;
     PathTraceResult result = pathtracer::scene::makePathTraceResult(kImage, kImage, settings.replicates);
-    pathtracer::scene::renderPathTraced(camera, *accel, surfaces.shading, surfaces.instances, instanceLightIndex, lights, volumes, guide,
+    pathtracer::scene::renderPathTraced(camera, *accel, surfaces.shading, surfaces.instances, instanceLightIndex, lights.set, volumes, guide,
                                         kImage, kImage, pathtracer::scene::allTexels(kImage, kImage), showSky, settings, seed, 0,
                                         settings.samplesPerPass, generation, 1U, sharedPool(ctx.threads()), stats, result);
     return result;
@@ -799,6 +800,41 @@ PT_CHECK(guided_white_furnace, Slow, Statistical) {
         PT_EXPECT(ctx, std::abs(means[c].mean() - 1.0) <= t * means[c].standardError(),
                   "channel " + std::to_string(c) + ": " + std::to_string(means[c].mean()) + " +- " + std::to_string(means[c].standardError()));
     }
+}
+
+// A glowing floor in a scattering medium, NEE drawing it from volume points, against the bounces that find it alone: one image.
+PT_CHECK(glowing_surface_lights_a_medium, Slow, Statistical) {
+    const Scratch scratch(ctx);
+    const VolumeSet set = loadOrDie(
+        {volumeConfig(scratch.writeGrids("box", {makeBox(32, 1.0)}), scratch.writeMaterial("fog", glm::vec3(0.02F), glm::vec3(0.1F), 0.3F))},
+        scratch.root());
+    Surfaces surfaces;
+    pathtracer::scene::Material glowing = tools::fixtures::makeMaterial(1.0F);
+    glowing.emissionLuminance = 5.0F;
+    addFloor(surfaces, 10.0F, 4.0F, glowing);
+    // Beside the floor, looking down past its edge: the glow reaches the view by scattering alone.
+    const Camera camera = downCamera(glm::vec3(5.0F, 0.0F, 15.5F));
+    const auto meanOf = [&](bool drawn, std::uint64_t seed) {
+        pathtracer::scene::PathGuide guide;
+        const PathTraceResult result =
+            render(surfaces, set, camera, settingsOf(8, 64), true, ctx, static_cast<std::uint32_t>(seed), guide, drawn);
+        const std::array<tools::stats::Welford, 3> means = pixelMeans(result.beauty);
+        return pathtracer::scene::luminance(Rgb(glm::vec3(means[0].mean(), means[1].mean(), means[2].mean())));
+    };
+    tools::stats::Welford drawn;
+    tools::stats::Welford found;
+    for (std::uint64_t r = 0; r < tools::stats::kReplicates; ++r) {
+        drawn.add(meanOf(true, ctx.subSeed("drawn") + r));
+        found.add(meanOf(false, ctx.subSeed("found") + r));
+    }
+    ctx.plan(2);
+    const tools::stats::Band band = tools::stats::differenceBand(drawn, found, ctx.alpha());
+    char detail[192];
+    std::snprintf(detail, sizeof(detail), "glow in a medium: drawn %.5f (SE %.1e), by bounces alone %.5f (SE %.1e), band +/-%.1e", drawn.mean(),
+                  drawn.standardError(), found.mean(), found.standardError(), band.halfWidth());
+    std::cout << "  " << detail << '\n';
+    PT_EXPECT(ctx, band.contains(drawn.mean() - found.mean()), detail);
+    PT_EXPECT(ctx, drawn.standardError() < found.standardError(), "drawing the glow is no better than finding it, so NEE never drew it");
 }
 
 // Scene RGB of a per-wavelength quantity under the unit white sky, CIE 015:2018's 1 nm summation of the sensor the renderer samples.
