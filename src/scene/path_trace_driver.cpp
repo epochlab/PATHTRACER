@@ -26,11 +26,9 @@ constexpr std::chrono::milliseconds kBufferRetryInterval{5};
 
 // Incremental running mean computed in the fresh pass buffer, so the published set is only read and publish is a pointer swap.
 void accumulateMean(PathTraceResult& sample, const PathTraceResult& previousMean, int n, std::span<const std::uint32_t> texels,
-                     bool pixelCost, ThreadPool& threadPool) {
+                     ThreadPool& threadPool) {
     const float invN = 1.0F / static_cast<float>(n);
-    // Pixel Cost's lane is last and holds the trace's zeros unless asked for, so a render without it folds nothing more than before.
-    const std::span<const pathtracer::debug::PathTracedLane> all = pathtracer::debug::pathTracedLanes();
-    const std::span<const pathtracer::debug::PathTracedLane> lanes = pixelCost ? all : all.first(all.size() - 1);
+    const std::span<const pathtracer::debug::PathTracedLane> lanes = pathtracer::debug::pathTracedLanes();
     const auto width = static_cast<std::uint32_t>(sample.beauty.width);
     const auto beautyChannels = static_cast<std::size_t>(sample.beauty.channels);
     const int replicates = sample.replicates;
@@ -606,7 +604,7 @@ void PathTraceDriver::finishPass(const std::shared_ptr<PathTraceResult>& pass, s
     // passIndex == 1 leaves the pass as rendered: the running mean of one sample is that sample, and no previous mean exists.
     const auto accumulateStart = std::chrono::steady_clock::now();
     if (passIndex > 1) {
-        accumulateMean(*pass, *currentMean, passIndex, activeTexels_, settings.pixelCost, threadPool_);
+        accumulateMean(*pass, *currentMean, passIndex, activeTexels_, threadPool_);
     } else {
         // Replicate 0's first pass is its mean; the rest start at exactly zero, not at whatever the reused slot held, and are not read yet.
         std::fill(pass->replicateColour.begin(), pass->replicateColour.end(), 0.0F);

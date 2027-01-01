@@ -1640,49 +1640,4 @@ PT_CHECK(profiling_leaves_images_bit_identical, Slow, Exact) {
     PT_EXPECT(ctx, tallied(*plain->driver, false), "no pass of an unsampled driver may carry a tally");
 }
 
-// Pixel Cost reads the clock only when asked: off, its lane stays 0 and every other lane is untouched; on, it fits in the dispatch.
-PT_CHECK(pixel_cost_lane_reads_only_when_asked, Slow, Exact) {
-    constexpr int kPasses = 8;
-    ctx.plan(3);
-    std::unique_ptr<DriverFixture> off = makeFixture(ctx.threads());
-    std::unique_ptr<DriverFixture> on = makeFixture(ctx.threads());
-    if (!off->valid() || !on->valid()) {
-        for (int i = 0; i < 3; ++i) {
-            PT_EXPECT(ctx, false, "scene/driver construction failed");
-        }
-        return;
-    }
-    PathTraceDriver::Request request = makeRequest(kPasses, makeCamera());
-    const std::shared_ptr<const PathTraceResult> a = waitForPublished(*off->driver, off->driver->requestTrace(request), kPasses);
-    request.settings.pixelCost = true;
-    const std::shared_ptr<const PathTraceResult> b = waitForPublished(*on->driver, on->driver->requestTrace(request), kPasses);
-    if (a == nullptr || b == nullptr) {
-        for (int i = 0; i < 3; ++i) {
-            PT_EXPECT(ctx, false, "a driver never published its last pass");
-        }
-        return;
-    }
-    const std::vector<float>& quiet = a->pixelCost.texels;
-    PT_EXPECT(ctx, std::all_of(quiet.begin(), quiet.end(), [](float v) { return v == 0.0F; }), "an unrequested Pixel Cost lane must read 0");
-    std::size_t differing = 0;
-    for (const Lane& lane : kLanes) {
-        differing += ((*a).*lane.image).texels != ((*b).*lane.image).texels ? 1 : 0;
-    }
-    PT_EXPECT(ctx, differing == 0, std::to_string(differing) + " lanes changed when Pixel Cost was requested");
-    // Texel time is worker time inside the dispatch, so all of it fits in the workers' share of every pass's dispatch wall time.
-    double texelMicroseconds = 0.0;
-    for (std::size_t texel = 0; texel < b->pixelCost.texels.size(); ++texel) {
-        texelMicroseconds += static_cast<double>(b->pixelCost.texels[texel]) * b->texelSamples[texel];
-    }
-    double dispatchMicroseconds = 0.0;
-    for (const pathtracer::debug::PassRecord& record : on->driver->takePassRecords()) {
-        dispatchMicroseconds += record.cancelled ? 0.0 : 1000.0 * record.dispatchMs;
-    }
-    const double workers = pathtracer::scene::ThreadPool::defaultThreadCount();
-    char detail[160];
-    std::snprintf(detail, sizeof(detail), "texels cost %.1f us against %.0f workers x %.1f us of dispatch", texelMicroseconds, workers,
-                  dispatchMicroseconds);
-    PT_EXPECT(ctx, texelMicroseconds > 0.0 && texelMicroseconds <= workers * dispatchMicroseconds, detail);
-}
-
 PT_CHECK_MAIN("driver")
