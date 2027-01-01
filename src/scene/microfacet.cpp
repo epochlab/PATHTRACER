@@ -629,9 +629,8 @@ DielectricSlab slabOf(const InterfaceInputs& interface) {
     return slab;
 }
 
-}  // namespace
-
-DielectricSlab makeDielectricSlab(const InterfaceInputs& interface, const glm::vec3& wo) {
+// The slab with its energies at wo, each side's apart.
+DielectricSlab slabAt(const InterfaceInputs& interface, const glm::vec3& wo) {
     DielectricSlab slab = slabOf(interface);
     if (isSmooth(slab.alpha.x)) {
         // A mirror past the geometric critical angle reflects all, even Fresnel-matched: no refracted direction exists to carry 1 - F.
@@ -673,6 +672,15 @@ DielectricSlab makeDielectricSlab(const InterfaceInputs& interface, const glm::v
     // The walk's 2+ order energy leaving each side: the selection masses and E_spec; the walk itself carries the exact directions.
     slab.multiReflect = interfaceMultiReflect(row, cell, interface.anisotropy, eta, wo);
     slab.multiTransmit = escapeAt(kEscapeMultiTransmit, row, wo.z);
+    return slab;
+}
+
+}  // namespace
+
+DielectricSlab makeDielectricSlab(const InterfaceInputs& interface, const glm::vec3& wo) {
+    DielectricSlab slab = slabAt(interface, wo);
+    slab.energy = {channelMean(slab.tint * slab.reflectSingle) + (slab.refractWeight * channelMean(slab.transmitSingle)),
+                   (slab.tintMean * slab.multiReflect) + (slab.refractWeight * slab.multiTransmit)};
     return slab;
 }
 

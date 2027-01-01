@@ -102,6 +102,13 @@ struct ConductorSlab {
     SampledSpectrum filmKappa;
 };
 
+// An interface's single-scattering and 2+ order energies, each by what its exit side carries: its walk technique's mass by order.
+struct WalkEnergy {
+    float single;
+    float multi;
+    [[nodiscard]] float total() const { return single + multi; }
+};
+
 // A GGX dielectric interface at one wo (OpenPBR's specular slab): reflection, refraction, and the Smith walk's 2+ orders.
 struct DielectricSlab {
     glm::vec2 alpha;       // (alpha_t, alpha_b) along the frame's tangent and bitangent
@@ -119,6 +126,7 @@ struct DielectricSlab {
     SampledSpectrum transmitSingle;  // T_ss(mu_o), a selection mass: 1 - F(mu_o) when smooth; undeviated, plus transmitted 2+ orders
     float multiReflect;      // the walk's 2+ order energy at mu_o leaving on wo's side, untinted (Heitz et al. 2016)
     float multiTransmit;     // the same leaving across the interface, before eta^2 and the transmission weights
+    WalkEnergy energy;       // the four above under their tints and weights
     float roughness;         // the escape tables' coordinates: specular roughness and anisotropy, for their per-node errors
     float anisotropy;
     float etaSq;             // (etaI/etaT)^2, the radiance compression refraction carries

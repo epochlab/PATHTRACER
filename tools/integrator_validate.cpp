@@ -4199,17 +4199,14 @@ PT_CHECK(drawn_emitters_match_bounces_alone, Slow, Statistical) {
         const tools::stats::Welford drawn = read(true, " drawn");
         const tools::stats::Welford resampled = read(true, " resampled", 4);
         const tools::stats::Welford found = read(false, " found");
-        const tools::stats::Band band = tools::stats::differenceBand(drawn, found, ctx.alpha());
-        char detail[224];
-        std::snprintf(detail, sizeof(detail), "%s: drawn %.5f (SE %.1e), by bounces alone %.5f (SE %.1e), band +/-%.1e", row.name, drawn.mean(),
-                      drawn.standardError(), found.mean(), found.standardError(), band.halfWidth());
-        std::cout << "  " << detail << '\n';
-        PT_EXPECT(ctx, band.contains(drawn.mean() - found.mean()), detail);
-        const tools::stats::Band resampledBand = tools::stats::differenceBand(resampled, found, ctx.alpha());
-        std::snprintf(detail, sizeof(detail), "%s: one of 4 %.5f (SE %.1e), by bounces alone %.5f, band +/-%.1e", row.name, resampled.mean(),
-                      resampled.standardError(), found.mean(), resampledBand.halfWidth());
-        std::cout << "  " << detail << '\n';
-        PT_EXPECT(ctx, resampledBand.contains(resampled.mean() - found.mean()), detail);
+        for (const auto& [label, reading] : {std::pair{"drawn", &drawn}, std::pair{"one of 4", &resampled}}) {
+            const tools::stats::Band band = tools::stats::differenceBand(*reading, found, ctx.alpha());
+            char detail[224];
+            std::snprintf(detail, sizeof(detail), "%s: %s %.5f (SE %.1e), by bounces alone %.5f (SE %.1e), band +/-%.1e", row.name, label,
+                          reading->mean(), reading->standardError(), found.mean(), found.standardError(), band.halfWidth());
+            std::cout << "  " << detail << '\n';
+            PT_EXPECT(ctx, band.contains(reading->mean() - found.mean()), detail);
+        }
         PT_EXPECT(ctx, drawn.standardError() < found.standardError(), std::string(row.name) + ": drawing the emitters is no better than finding them");
     }
 }

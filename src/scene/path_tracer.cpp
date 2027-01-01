@@ -1528,7 +1528,8 @@ private:
         if (!drawn) {
             return;
         }
-        const auto& [light, weight, mix, farSide] = drawn->candidate;
+        const LightSample& light = drawn->candidate.light;
+        const bool farSide = drawn->candidate.farSide;
         // One evaluation for the value and per-lobe split, each lobe cosine-weighted about its own normal, its orders kept for MIS.
         const std::size_t ordersBegin = graph_.orders.size();
         const BsdfEval value = profiled(tag_, Zone::BsdfEvaluation, [&] {
@@ -1550,7 +1551,8 @@ private:
                 const Route route = bounce_ > 0 ? Route::Bucket : farSide ? Route::DirectRefraction : Route::DirectLobes;
                 graph_.lights.push_back({LightTechnique::SurfaceNee, draw.vertex,
                                          visibility * throughput_ * radiance / light.pdf * drawn->scale, light.pdf, 0.0F, farSide,
-                                         ordersBegin, graph_.orders.size(), route, pathBucket_, primaryWalk_ >= 0, mix});
+                                         ordersBegin, graph_.orders.size(), route, pathBucket_, primaryWalk_ >= 0,
+                                         drawn->candidate.mix});
             }
         }
         // Orders no node took: dropped, so the buffer holds only what the evaluation reads.

@@ -20,18 +20,6 @@ float& massOf(BsdfClosure& closure, Technique technique) { return closure.mass[s
 
 float massOf(const BsdfClosure& closure, Technique technique) { return closure.mass[static_cast<std::size_t>(technique)]; }
 
-// An interface's single-scattering and 2+ order energies, each by what its exit side carries: its walk technique's mass by order.
-struct WalkEnergy {
-    float single;
-    float multi;
-    [[nodiscard]] float total() const { return single + multi; }
-};
-
-WalkEnergy walkEnergy(const DielectricSlab& slab) {
-    return {channelMean(slab.tint * slab.reflectSingle) + (slab.refractWeight * channelMean(slab.transmitSingle)),
-            (slab.tintMean * slab.multiReflect) + (slab.refractWeight * slab.multiTransmit)};
-}
-
 // Rows (t, b, n) about unit n with t projected into its plane: an anisotropic lobe's alpha_t runs along t. Identity at (+z, +x).
 glm::mat3 toFrameAlong(const glm::vec3& n, const glm::vec3& t) {
     const glm::vec3 tangent = glm::normalize(t - (glm::dot(t, n) * n));
@@ -158,7 +146,7 @@ void addDielectric(BsdfClosure& closure, const OpenPbrInputs<Spectral>& inputs, 
         massOf(closure, Technique::DielectricSingle) = weight * channelMean(slab.tint * slab.reflectSingle);
         massOf(closure, Technique::DielectricRefract) = weight * slab.refractWeight * channelMean(slab.transmitSingle);
     } else {
-        massOf(closure, Technique::DielectricWalk) = weight * walkEnergy(slab).total();
+        massOf(closure, Technique::DielectricWalk) = weight * slab.energy.total();
     }
     const float opaque = closure.thinWalled ? 1.0F : 1.0F - inputs.transmissionWeight;
     if (exiting || opaque == 0.0F) {
@@ -261,7 +249,7 @@ void addCoat(BsdfClosure& closure, const OpenPbrInputs<Spectral>& inputs, const 
                                                                    coatWo);
     // A view below a tilted coat plane meets no coat facet it could reflect from: the lobes stay undrawn, the absorption at its limit.
     if (muO > 0.0F) {
-        massOf(closure, isSmooth(coat.alpha.x) ? Technique::CoatSingle : Technique::CoatWalk) = weight * walkEnergy(coat).total();
+        massOf(closure, isSmooth(coat.alpha.x) ? Technique::CoatSingle : Technique::CoatWalk) = weight * coat.energy.total();
     }
     // Darkening (OpenPBR): Delta = (1-K)/(1-E_b K), K the internal reflectance between the smooth (F) and Lambertian (K_r) base limits.
     SampledSpectrum darkening(1.0F);
@@ -300,10 +288,9 @@ struct WalkProxy {
 };
 
 WalkProxy walkProxy(const DielectricSlab& slab, const DielectricEval& single, const glm::vec3& wi) {
-    const WalkEnergy energy = walkEnergy(slab);
     // |cos| / 2 pi over both sides as their Mitsuba plugin, never the tables' side split, which is 0 where none of its walks exited.
-    const float multi = energy.multi * std::abs(wi.z) / (2.0F * kPi);
-    return {multi, ((energy.single * single.pdfSingle) + multi) / energy.total()};
+    const float multi = slab.energy.multi * std::abs(wi.z) / (2.0F * kPi);
+    return {multi, ((slab.energy.single * single.pdfSingle) + multi) / slab.energy.total()};
 }
 
 // What a walk exit carries out of the slab: specular_color on its side, the transmission weight and colour across.
@@ -1103,13 +1090,18 @@ SampledSpectrum passThrough(const NormalMappedBsdf& bsdf) {
 
 namespace {
 
+// One facet vertex's exits as an order of the walk, reached at weight.
+WalkOrder orderOf(const SlabEval& exits, const SampledSpectrum& weight) {
+    return {exits.eval, exits.closedForm, weight, exits.diffusePdf, exits.multi};
+}
+
 // All orders toward wiLocal, later ones resumed from revisit, appended to orders if given; null lobes omits interface walks' 2+ orders.
 BsdfEval walkedOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler& legs,
                       Sampler* lobes, std::vector<WalkOrder>* orders) {
     const SlabEval first = firstScattering(bsdf, wiLocal, lobes);
     BsdfEval eval = first.eval;
     if (orders != nullptr) {
-        orders->push_back({first.eval, first.closedForm, SampledSpectrum(1.0F), first.diffusePdf, first.multi});
+        orders->push_back(orderOf(first, SampledSpectrum(1.0F)));
     }
     if (!revisit) {
         return eval;
@@ -1123,7 +1115,7 @@ BsdfEval walkedOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, co
         const SlabEval exits = exitsAt(bsdf, vertex, sigma, wiLocal, lobes);
         addScaled(eval, exits.eval, weight, 0.0F);
         if (orders != nullptr) {
-            orders->push_back({exits.eval, exits.closedForm, weight, exits.diffusePdf, exits.multi});
+            orders->push_back(orderOf(exits, weight));
         }
         const std::optional<Leg> leg = leave(bsdf, vertex, sigma, weight, legs, legs);
         if (!leg || leg->escaped || weight == SampledSpectrum(0.0F)) {
@@ -1235,8 +1227,7 @@ float closedFormShare(const NormalMappedBsdf& bsdf) {
 }
 
 WalkOrder firstOrder(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal) {
-    const SlabEval first = firstScattering(bsdf, wiLocal, nullptr);
-    return {first.eval, first.closedForm, SampledSpectrum(1.0F), first.diffusePdf, first.multi};
+    return orderOf(firstScattering(bsdf, wiLocal, nullptr), SampledSpectrum(1.0F));
 }
 
 std::optional<BsdfSample> sampleTechniqueGroup(const NormalMappedBsdf& bsdf, bool closedForm, Sampler& sampler, Sampler& walk) {
