@@ -107,25 +107,32 @@ struct SphericalEllipse {
 // What one leaf of the light tree stands for: a quad, disk or sphere light whole, or one triangle of a mesh light or glowing surface.
 struct Emitter {
     int light;     // the area light it is, or is a face of; -1 for a surface that glows by its material
-    int triangle;  // index into the scene's ShadingTriangles; -1 for a light that is one leaf
+    TriangleRef triangle;  // unset for a light that is one leaf
 };
 
 // Every emitter NEE can draw and the tree that picks among them, built once materials and textures are bound.
 struct EmitterSet {
     std::vector<Emitter> emitters;
     std::vector<int> ofLight;     // per area light its emitter, -1 for a mesh light, whose faces ofTriangle names
-    std::vector<int> ofTriangle;  // per ShadingTriangle its emitter, -1 where it emits nothing
+    std::vector<int> ofTriangle;  // per world-space triangle its emitter, -1 where it emits nothing, then per triangle of each glowing copy
+    std::vector<int> ofCopy;  // per mesh copy where its triangles start in ofTriangle, -1 where it emits nothing
     LightTree tree;
+
+    // The emitter a triangle is, or -1.
+    [[nodiscard]] int at(TriangleRef ref) const {
+        const int first = ref.copy < 0 ? 0 : ofCopy[static_cast<std::size_t>(ref.copy)];
+        return first < 0 ? -1 : ofTriangle[static_cast<std::size_t>(first) + static_cast<std::size_t>(ref.index)];
+    }
 };
 
 // instanceLightIndex as appendLightGeometry fills it. A face of no area or no mean emission is left to BSDF sampling.
-[[nodiscard]] EmitterSet buildEmitterSet(const std::vector<AreaLight>& lights, const std::vector<ShadingTriangle>& triangles,
+[[nodiscard]] EmitterSet buildEmitterSet(const std::vector<AreaLight>& lights, const SceneTriangles& triangles,
                                          const std::vector<MeshInstance>& instances, const std::vector<int>& instanceLightIndex);
 
 // The scene a LightSet draws from, by reference: each must outlive it.
 struct EmittingScene {
     const std::vector<AreaLight>& lights;
-    const std::vector<ShadingTriangle>& triangles;
+    const SceneTriangles& triangles;
     const std::vector<MeshInstance>& instances;
     const EmitterSet& emitters;
 };

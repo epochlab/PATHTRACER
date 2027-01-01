@@ -45,6 +45,7 @@ using pathtracer::scene::PathTraceDriver;
 using pathtracer::scene::PathTraceResult;
 using pathtracer::scene::PathTraceSettings;
 using pathtracer::scene::AreaLight;
+using pathtracer::scene::SceneTriangles;
 using pathtracer::scene::ShadingTriangle;
 using pathtracer::scene::ShadingVertex;
 using pathtracer::scene::Triangle;
@@ -60,7 +61,7 @@ constexpr float kWallTopZ = 3.0F;
 // A floor and a transmissive wall, kept local because this scene must sit at a permanent address that outlives the driver.
 struct TestScene {
     std::vector<Triangle> worldTriangles;
-    std::vector<ShadingTriangle> shadingTriangles;
+    SceneTriangles triangles;
     std::vector<MeshInstance> instances;
     std::vector<int> instanceLightIndex;
     std::vector<AreaLight> lights;
@@ -85,7 +86,7 @@ void pushQuad(TestScene& scene, const std::array<glm::vec3, 4>& corners, glm::ve
         }
         shading.instanceIndex = instance;
         scene.worldTriangles.push_back(world);
-        scene.shadingTriangles.push_back(shading);
+        scene.triangles.world.push_back(shading);
     }
 }
 
@@ -115,7 +116,7 @@ struct DriverFixture {
     [[nodiscard]] bool valid() const { return accel.has_value() && driver.has_value(); }
     // What the driver draws from, for an oracle that renders the same passes.
     [[nodiscard]] pathtracer::scene::LightSet lights() const {
-        return {&environment, glm::vec3(0.0F), 1.0F, {scene.lights, scene.shadingTriangles, scene.instances, emitters}};
+        return {&environment, glm::vec3(0.0F), 1.0F, {scene.lights, scene.triangles, scene.instances, emitters}};
     }
 };
 
@@ -143,8 +144,8 @@ std::unique_ptr<DriverFixture> makeFixture(int threads) {
         return fixture;
     }
     fixture->emitters =
-        pathtracer::scene::buildEmitterSet(scene.lights, scene.shadingTriangles, scene.instances, scene.instanceLightIndex);
-    fixture->driver.emplace(*fixture->accel, fixture->scene.shadingTriangles, fixture->scene.instances,
+        pathtracer::scene::buildEmitterSet(scene.lights, scene.triangles, scene.instances, scene.instanceLightIndex);
+    fixture->driver.emplace(*fixture->accel, fixture->scene.triangles, fixture->scene.instances,
                              fixture->scene.instanceLightIndex, fixture->environment,
                              fixture->scene.lights, fixture->emitters, fixture->volumes);
     return fixture;
@@ -235,7 +236,7 @@ OracleMean oracleBatchMean(DriverFixture& fixture, const Camera& camera, int pas
     const std::vector<std::uint32_t> texels = pathtracer::scene::allTexels(kImageSize, kImageSize);
     for (int p = 0; p < passes; ++p) {
         stats.reset();
-        pathtracer::scene::renderPathTraced(camera, *fixture.accel, fixture.scene.shadingTriangles,
+        pathtracer::scene::renderPathTraced(camera, *fixture.accel, fixture.scene.triangles,
                                          fixture.scene.instances, fixture.scene.instanceLightIndex, lights,
                                          pathtracer::scene::VolumeSet{}, guide,
                                          kImageSize, kImageSize, texels,
@@ -832,7 +833,7 @@ PT_CHECK(render_of_a_texel_subset_is_the_full_render_restricted, Slow, Exact) {
         std::fill(out.beauty.texels.begin(), out.beauty.texels.end(), -1.0F);
         stats.reset();
         pathtracer::scene::PathGuide guide;
-        pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.shadingTriangles, fixture->scene.instances,
+        pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.triangles, fixture->scene.instances,
                                             fixture->scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide, kImageSize,
                                             kImageSize,
                                             texels, /*showSky=*/true, makeSettings(), /*scrambleSeed=*/1U, /*sampleBase=*/0,
@@ -880,7 +881,7 @@ PT_CHECK(stale_pass_traces_nothing, Slow, Exact) {
     std::fill(out.beauty.texels.begin(), out.beauty.texels.end(), -1.0F);
     const std::vector<std::uint32_t> texels = pathtracer::scene::allTexels(kImageSize, kImageSize);
     pathtracer::scene::PathGuide guide;
-    pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.shadingTriangles, fixture->scene.instances,
+    pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.triangles, fixture->scene.instances,
                                         fixture->scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide, kImageSize,
                                         kImageSize,
                                         texels, /*showSky=*/true, makeSettings(), /*scrambleSeed=*/1U, /*sampleBase=*/0,
@@ -923,7 +924,7 @@ PT_CHECK(render_is_invariant_to_thread_count, Slow, Exact) {
         const std::vector<std::uint32_t> texels = pathtracer::scene::allTexels(kImageSize, kImageSize);
         for (int p = 0; p < kPasses; ++p) {
             stats.reset();
-            pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.shadingTriangles, fixture->scene.instances,
+            pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.triangles, fixture->scene.instances,
                                                 fixture->scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide,
                                                 kImageSize, kImageSize, texels,
                                                 /*showSky=*/true, settings, /*scrambleSeed=*/1U, /*sampleBase=*/p, /*sampleCount=*/kPasses,
@@ -992,7 +993,7 @@ PT_CHECK(replicate_means_match_batch_means, Slow, Exact) {
     const PathTraceSettings settings = makeSettings();
     for (int p = 0; p < kPasses; ++p) {
         stats.reset();
-        pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.shadingTriangles,
+        pathtracer::scene::renderPathTraced(camera, *fixture->accel, fixture->scene.triangles,
                                          fixture->scene.instances, fixture->scene.instanceLightIndex, lights,
                                          pathtracer::scene::VolumeSet{}, guide,
                                          kImageSize, kImageSize, texels,
@@ -1172,7 +1173,7 @@ PathTraceResult sequentialAdaptiveFold(DriverFixture& fixture, const PathTraceDr
     int p = 0;
     pathtracer::scene::PathGuide guide;
     for (; p < request.samplesPerPixel && !active.empty(); ++p) {
-        pathtracer::scene::renderPathTraced(request.camera, *fixture.accel, fixture.scene.shadingTriangles, fixture.scene.instances,
+        pathtracer::scene::renderPathTraced(request.camera, *fixture.accel, fixture.scene.triangles, fixture.scene.instances,
                                             fixture.scene.instanceLightIndex, lights, pathtracer::scene::VolumeSet{}, guide, kImageSize,
                                             kImageSize,
                                             active, request.showSky, settings, scrambleSeed, /*sampleBase=*/p,

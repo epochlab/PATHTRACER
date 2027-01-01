@@ -75,7 +75,7 @@ struct LightsAlone {
     explicit LightsAlone(std::vector<AreaLight> areaLights, const EnvironmentMap* environment = nullptr)
         : lights(std::move(areaLights)),
           model(geometryOf(lights, instanceLightIndex)),
-          drawn(environment, lights, model.shadingTriangles, model.instances, instanceLightIndex) {}
+          drawn(environment, lights, model.triangles, model.instances, instanceLightIndex) {}
 
     static pathtracer::scene::LoadedModel geometryOf(const std::vector<AreaLight>& lights, std::vector<int>& instanceLightIndex) {
         pathtracer::scene::LoadedModel model;
@@ -924,14 +924,14 @@ PT_CHECK(many_lights_bring_the_sum_of_each, Slow, Statistical) {
 // A face that emits nothing, by its colour, its opacity or its want of area, is no emitter, and a glowing one is its instance's.
 PT_CHECK(emitters_are_the_faces_that_glow, Fast, Exact) {
     const std::vector<Triangle> shape = makeTetrahedronLight().triangles;
-    std::vector<pathtracer::scene::ShadingTriangle> triangles;
+    pathtracer::scene::SceneTriangles triangles;
     std::vector<pathtracer::scene::MeshInstance> instances;
     const auto addInstance = [&](const Triangle& tri, const auto& edit) {
         const int instance = static_cast<int>(instances.size());
         const auto vertex = [](const glm::vec3& position) {
             return pathtracer::scene::ShadingVertex{position, glm::vec3(0.0F), glm::vec2(0.0F), glm::vec4(0.0F)};
         };
-        triangles.push_back({vertex(tri.v0), vertex(tri.v1), vertex(tri.v2), instance});
+        triangles.world.push_back({vertex(tri.v0), vertex(tri.v1), vertex(tri.v2), instance});
         pathtracer::scene::Material material;
         material.emissionLuminance = 2.0F;
         edit(material);
@@ -948,7 +948,7 @@ PT_CHECK(emitters_are_the_faces_that_glow, Fast, Exact) {
         pathtracer::scene::buildEmitterSet({}, triangles, instances, std::vector<int>(instances.size(), -1));
     ctx.plan(3);
     PT_EXPECT(ctx, (set.ofTriangle == std::vector{-1, 0, -1, -1, -1, 1}), "the dark, absent or empty faces are not the ones left out");
-    PT_EXPECT(ctx, set.emitters.size() == 2 && set.emitters[1].light == -1 && set.emitters[1].triangle == 5, "an emitter does not name its face");
+    PT_EXPECT(ctx, set.emitters.size() == 2 && set.emitters[1].light == -1 && set.emitters[1].triangle.index == 5, "an emitter does not name its face");
     PT_EXPECT(ctx, set.tree.size() == 2, "the tree does not hold the emitters");
 }
 

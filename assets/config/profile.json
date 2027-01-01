@@ -13,10 +13,6 @@
         "pixelLattice": "square",
         "acceptanceAngleDegrees": 0.0
     },
-    "controls": {
-        "flySpeedMetersPerSecond": 1.0,
-        "orbitSensitivityDegPerPixel": 0.25
-    },
     "render": {
         "width": 1024,
         "height": 512,
@@ -54,15 +50,5 @@
         "enabled": true,
         "quality": "fast",
         "prefilterAuxiliary": false
-    },
-    "performanceMonitor": {
-        "samplesPerSecond": 1000.0
-    },
-    "tangentMesh": {
-        "segments": 32
-    },
-    "utahMesh": {
-        "resolution": 16,
-        "metresPerUnit": 0.1
     }
 }

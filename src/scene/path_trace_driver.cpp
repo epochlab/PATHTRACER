@@ -461,7 +461,7 @@ void retireConvergedTexels(std::vector<std::uint32_t>& active, const PathTraceRe
 }
 
 PathTraceDriver::PathTraceDriver(const EmbreeAccel& accel,
-                                  const std::vector<ShadingTriangle>& shadingTriangles,
+                                  const SceneTriangles& triangles,
                                   const std::vector<MeshInstance>& instances,
                                   const std::vector<int>& instanceLightIndex,
                                   const EnvironmentMap& environmentMap,
@@ -469,7 +469,7 @@ PathTraceDriver::PathTraceDriver(const EmbreeAccel& accel,
                                   const EmitterSet& emitters,
                                   const VolumeSet& volumes)
     : accel_(accel),
-      shadingTriangles_(shadingTriangles),
+      triangles_(triangles),
       instances_(instances),
       instanceLightIndex_(instanceLightIndex),
       environmentMap_(environmentMap),
@@ -584,9 +584,9 @@ double PathTraceDriver::tracePass(const Request& request, int sampleBase, std::u
     passStats_.reset();
     // Built fresh each pass from this request's env state, holding references not copies, so the HUD toggle needs no invalidation path.
     const LightSet lights(request.envLightEnabled ? &environmentMap_ : nullptr, request.envRotationDegrees, request.envExposure,
-                          {lights_, shadingTriangles_, instances_, emitters_});
+                          {lights_, triangles_, instances_, emitters_});
     const auto traceStart = std::chrono::steady_clock::now();
-    renderPathTraced(request.camera, accel_, shadingTriangles_, instances_,
+    renderPathTraced(request.camera, accel_, triangles_, instances_,
                      instanceLightIndex_, lights, volumes_, guide_, request.width, request.height, activeTexels_,
                      request.showSky, request.settings,
                      // The generation is the scramble seed: fixed per accumulation, changing exactly when the image restarts.

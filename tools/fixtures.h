@@ -216,10 +216,11 @@ inline pathtracer::scene::EnvironmentMap makeUniformEnvironment() {
 struct SceneLights {
     // drawn false leaves every light and glowing surface to the bounces that find it: the reference NEE and its weights are held to.
     SceneLights(const pathtracer::scene::EnvironmentMap* environment, const std::vector<pathtracer::scene::AreaLight>& lights,
-                const std::vector<pathtracer::scene::ShadingTriangle>& triangles, const std::vector<pathtracer::scene::MeshInstance>& instances,
+                const pathtracer::scene::SceneTriangles& triangles, const std::vector<pathtracer::scene::MeshInstance>& instances,
                 const std::vector<int>& instanceLightIndex, bool drawn = true)
         : emitters(drawn ? pathtracer::scene::buildEmitterSet(lights, triangles, instances, instanceLightIndex)
-                         : pathtracer::scene::EmitterSet{{}, std::vector<int>(lights.size(), -1), std::vector<int>(triangles.size(), -1), {}}),
+                         : pathtracer::scene::EmitterSet{{}, std::vector<int>(lights.size(), -1), std::vector<int>(triangles.world.size(), -1),
+                                                        std::vector<int>(triangles.copies.size(), -1), {}}),
           set(environment, /*envRotationDegrees=*/glm::vec3(0.0F), /*envExposure=*/1.0F, {lights, triangles, instances, emitters}) {}
     SceneLights(const SceneLights&) = delete;
     SceneLights& operator=(const SceneLights&) = delete;

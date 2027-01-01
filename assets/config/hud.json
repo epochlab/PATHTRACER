@@ -1,0 +1,9 @@
+{
+    "controls": {
+        "flySpeedMetersPerSecond": 1.0,
+        "orbitSensitivityDegPerPixel": 0.25
+    },
+    "performanceMonitor": {
+        "samplesPerSecond": 1000.0
+    }
+}

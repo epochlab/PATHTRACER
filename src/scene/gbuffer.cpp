@@ -6,7 +6,10 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numeric>
 #include <optional>
+#include <span>
+#include <vector>
 
 #include "pathtracer/debug/aov_routing.h"
 #include "pathtracer/scene/bsdf.h"
@@ -47,32 +50,46 @@ Projector projectorFor(const Camera& camera, float aspect) {
     return Projector{camera, basis, isPinhole ? std::optional(camera.pinholeMatrix(basis)) : std::nullopt};
 }
 
-// An instance box relative to the eye with its bounding cone (centre direction, half-angle), which rejects a pixel before any edge.
-struct ViewBox {
-    std::array<glm::vec3, kBoxCornerCount> corners;
-    // Unit normals of the edges' eye planes as x, y, z rows, zero for an edge on a line through the eye: the reject vectorises over them.
-    std::array<std::array<float, kBoxEdges.size()>, 3> edgeNormals;
+// The directions the eye sees a box in, bounded by its sphere's cone: a pixel outside is rejected before any edge.
+struct ViewCone {
     glm::vec3 centreDir;
     float cosHalfAngle;
     float sinHalfAngle;
     bool containsEye;
+};
+
+// An instance box relative to the eye.
+struct ViewBox {
+    std::array<glm::vec3, kBoxCornerCount> corners;
+    // Unit normals of the edges' eye planes as x, y, z rows, zero for an edge on a line through the eye: the reject vectorises over them.
+    std::array<std::array<float, kBoxEdges.size()>, 3> edgeNormals;
     glm::vec3 color;
 };
 
-// Corner order matches kBoxEdges. An eye inside the bounding sphere sees the box in every direction, so its cone never rejects.
+// A tree over the boxes, parents before children: a node whose cone rejects a pixel is skipped with all it holds.
+struct BoxNode {
+    ViewCone cone;  // of the box around every box below
+    int end;        // the first node past this one's subtree
+    int box;        // index into GBufferView::boxes at a leaf, else -1
+};
+
+// An eye inside the bounding sphere sees the box in every direction, so its cone never rejects.
+ViewCone viewCone(const AabbBounds& box, const glm::vec3& eye) {
+    const glm::vec3 centre = (0.5F * (box.min + box.max)) - eye;
+    const float radius = 0.5F * glm::length(box.max - box.min);
+    const float distance = glm::length(centre);
+    const bool containsEye = distance <= radius;
+    const float sinHalfAngle = containsEye ? 1.0F : radius / distance;
+    return {containsEye ? glm::vec3(0.0F) : centre / distance, std::sqrt(1.0F - (sinHalfAngle * sinHalfAngle)), sinHalfAngle, containsEye};
+}
+
+// Corner order matches kBoxEdges.
 ViewBox viewBox(const AabbBounds& box, const glm::vec3& eye, const glm::vec3& color) {
     ViewBox view{};
     view.corners = {glm::vec3(box.min.x, box.min.y, box.min.z) - eye, glm::vec3(box.max.x, box.min.y, box.min.z) - eye,
                     glm::vec3(box.max.x, box.max.y, box.min.z) - eye, glm::vec3(box.min.x, box.max.y, box.min.z) - eye,
                     glm::vec3(box.min.x, box.min.y, box.max.z) - eye, glm::vec3(box.max.x, box.min.y, box.max.z) - eye,
                     glm::vec3(box.max.x, box.max.y, box.max.z) - eye, glm::vec3(box.min.x, box.max.y, box.max.z) - eye};
-    const glm::vec3 centre = (0.5F * (box.min + box.max)) - eye;
-    const float radius = 0.5F * glm::length(box.max - box.min);
-    const float distance = glm::length(centre);
-    view.containsEye = distance <= radius;
-    view.centreDir = view.containsEye ? glm::vec3(0.0F) : centre / distance;
-    view.sinHalfAngle = view.containsEye ? 1.0F : radius / distance;
-    view.cosHalfAngle = std::sqrt(1.0F - (view.sinHalfAngle * view.sinHalfAngle));
     for (std::size_t e = 0; e < kBoxEdges.size(); ++e) {
         const glm::vec3 normal = glm::cross(view.corners[static_cast<std::size_t>(kBoxEdges[e][0])],
                                             view.corners[static_cast<std::size_t>(kBoxEdges[e][1])]);
@@ -86,6 +103,28 @@ ViewBox viewBox(const AabbBounds& box, const glm::vec3& eye, const glm::vec3& co
     return view;
 }
 
+// NOLINTNEXTLINE(misc-no-recursion): appends the tree over `boxes`, indices into `bounds`, halved at the median centre on the widest axis.
+void appendBoxTree(const std::vector<AabbBounds>& bounds, std::span<int> boxes, const glm::vec3& eye, std::vector<BoxNode>& nodes) {
+    AabbBounds around = bounds[static_cast<std::size_t>(boxes.front())];
+    for (const int box : boxes) {
+        around.min = glm::min(around.min, bounds[static_cast<std::size_t>(box)].min);
+        around.max = glm::max(around.max, bounds[static_cast<std::size_t>(box)].max);
+    }
+    const std::size_t node = nodes.size();
+    nodes.push_back({viewCone(around, eye), 0, boxes.size() == 1 ? boxes.front() : -1});
+    if (boxes.size() > 1) {
+        const glm::vec3 extent = around.max - around.min;
+        const int axis = extent.x >= extent.y && extent.x >= extent.z ? 0 : extent.y >= extent.z ? 1 : 2;
+        const std::size_t half = boxes.size() / 2;
+        std::ranges::nth_element(boxes, boxes.begin() + static_cast<std::ptrdiff_t>(half), {}, [&](int box) {
+            return bounds[static_cast<std::size_t>(box)].min[axis] + bounds[static_cast<std::size_t>(box)].max[axis];
+        });
+        appendBoxTree(bounds, boxes.first(half), eye, nodes);
+        appendBoxTree(bounds, boxes.subspan(half), eye, nodes);
+    }
+    nodes[node].end = static_cast<int>(nodes.size());
+}
+
 // Everything a row needs that is constant across the call, built once rather than per pixel.
 struct GBufferView {
     pathtracer::gfx::PixelLattice lattice;
@@ -94,6 +133,7 @@ struct GBufferView {
     glm::vec2 pixelsPerNdc;  // half the film extent, (W/2, -H rowPitch/2): NDC +Y up to column pitches with row 0 at the top
     glm::mat2 ndcPerPixel;  // d(ndc) per pixel side, the equal-area square: the unit of dirPerPixel, so of footprints and line widths
     std::vector<ViewBox> boxes;
+    std::vector<BoxNode> boxTree;
     bool wrapsHorizontally;  // both views wrap, so a motion's x lives on a circle rather than a line
 };
 
@@ -136,9 +176,9 @@ bool nearTriangleEdge(const ShadingTriangle& triangle, const PixelRay& pixel) {
 }
 
 // The pixel's angular reach, atan(thickness * |J|_F) >= the angle any point within the line thickness subtends, against the cone.
-bool coneRejects(const ViewBox& box, const PixelRay& pixel, float cosReach, float sinReach) {
-    return !box.containsEye &&
-           glm::dot(pixel.ray.dir, box.centreDir) < (box.cosHalfAngle * cosReach) - (box.sinHalfAngle * sinReach);
+bool coneRejects(const ViewCone& cone, const PixelRay& pixel, float cosReach, float sinReach) {
+    return !cone.containsEye &&
+           glm::dot(pixel.ray.dir, cone.centreDir) < (cone.cosHalfAngle * cosReach) - (cone.sinHalfAngle * sinReach);
 }
 
 // Edges whose eye plane lies within the reach of d, as a bit mask: (n.d)^2 = sin^2 of the angle to the plane, against sin^2(reach).
@@ -186,20 +226,27 @@ std::optional<float> edgeRange(const glm::vec3& a, const glm::vec3& b, float da,
 }
 
 // The colour of the last box whose edge lies within the line thickness and before the first surface; geometry occludes edges only.
-std::optional<glm::vec3> nearBoxEdge(const std::vector<ViewBox>& boxes, const PixelRay& pixel, float rangeLimit) {
+std::optional<glm::vec3> nearBoxEdge(const GBufferView& view, const PixelRay& pixel, float rangeLimit) {
     const glm::mat2x3& dirPerPixel = pixel.dirPerPixel;
     const float reachTanSquared = kLineThicknessPx * kLineThicknessPx *
                                   (glm::dot(dirPerPixel[0], dirPerPixel[0]) + glm::dot(dirPerPixel[1], dirPerPixel[1]));
     const float cosReach = 1.0F / std::sqrt(1.0F + reachTanSquared);
     const float sinReach = std::sqrt(reachTanSquared) * cosReach;
     const float sinReachSquared = reachTanSquared / (1.0F + reachTanSquared);
-    std::optional<glm::vec3> color;
+    int last = -1;
     std::optional<glm::mat3x2> toPixels;
     const glm::vec3& d = pixel.ray.dir;
-    for (const ViewBox& box : boxes) {
-        if (coneRejects(box, pixel, cosReach, sinReach)) {
+    for (std::size_t n = 0; n < view.boxTree.size();) {
+        const BoxNode& node = view.boxTree[n];
+        if (coneRejects(node.cone, pixel, cosReach, sinReach)) {
+            n = static_cast<std::size_t>(node.end);
             continue;
         }
+        ++n;
+        if (node.box <= last) {
+            continue;
+        }
+        const ViewBox& box = view.boxes[static_cast<std::size_t>(node.box)];
         // Any point within the reach of d lies within it of the edge's eye plane too, so only edges in the mask can be near.
         for (unsigned mask = edgesWithinReach(box, d, sinReachSquared); mask != 0; mask &= mask - 1) {
             const auto e = static_cast<std::size_t>(std::countr_zero(mask));
@@ -215,12 +262,12 @@ std::optional<glm::vec3> nearBoxEdge(const std::vector<ViewBox>& boxes, const Pi
             const glm::vec2 qb = db > 0.0F ? *toPixels * ((b / db) - d) : glm::vec2(0.0F);
             const std::optional<float> range = edgeRange(a, b, da, db, qa, qb, *toPixels);
             if (range && *range >= pixel.ray.tMin && *range <= rangeLimit) {
-                color = box.color;
+                last = node.box;
                 break;
             }
         }
     }
-    return color;
+    return last >= 0 ? std::optional(view.boxes[static_cast<std::size_t>(last)].color) : std::nullopt;
 }
 
 // The surface fields every hit writes, a triangle's or a light shape's: depth, position, uv, frame, inputs and identity.
@@ -267,7 +314,7 @@ glm::vec3 shadeShapeHit(GBuffer& result, int x, int y, const Hit& hit, const Pix
 // The scene a G-buffer call reads, bundled so a row's signature stays short.
 struct GBufferScene {
     const EmbreeAccel& accel;
-    const std::vector<ShadingTriangle>& shadingTriangles;
+    const SceneTriangles& triangles;
     const std::vector<MeshInstance>& instances;
 };
 
@@ -293,18 +340,18 @@ void renderPixel(GBuffer& result, const GBufferView& view, const GBufferScene& s
     if (!pixel) {
         return;
     }
-    std::optional<Hit> hit = intersectFromCamera(scene.accel, scene.shadingTriangles, scene.instances, pixel->ray);
+    std::optional<Hit> hit = intersectFromCamera(scene.accel, scene.triangles, scene.instances, pixel->ray);
     // OpenPBR's presence with one uniform per pixel, fixed so the buffer is stable: a cutout shows what lies behind where u >= alpha.
     std::optional<float> presence;
     Ray ray = pixel->ray;
     // A shape is a light's opaque surface, so presence never looks past one.
     while (hit && hit->shape < 0) {
-        const ShadingTriangle& triangle = scene.shadingTriangles[static_cast<std::size_t>(hit->triangleIndex)];
-        const Material& material = scene.instances[static_cast<std::size_t>(triangle.instanceIndex)].material;
+        const Material& material = scene.instances[static_cast<std::size_t>(scene.triangles.instanceOf(hit->triangle()))].material;
         // A constant 1 is opacityAt's 1 without its uv or footprint, so neither is computed for an opaque surface.
         if (isConstant(material.geometryOpacity, 1.0F)) {
             break;
         }
+        const SurfaceTriangle triangle = scene.triangles.at(hit->triangle());
         const float opacity = opacityAt(material, interpolateShading(triangle, hit->u, hit->v).uv,
                                         primaryHitFootprint(triangle, ray, hit->t, pixel->dirPerPixel));
         if (!(opacity < 1.0F)) {
@@ -318,19 +365,19 @@ void renderPixel(GBuffer& result, const GBufferView& view, const GBufferScene& s
         }
         // The same ray past the hit, so the next surface's footprint still measures from the camera.
         ray.tMin = std::nextafter(hit->t, std::numeric_limits<float>::infinity());
-        hit = intersectFromCamera(scene.accel, scene.shadingTriangles, scene.instances, ray);
+        hit = intersectFromCamera(scene.accel, scene.triangles, scene.instances, ray);
     }
     // A miss sees the environment, the plane at infinity, along the ray direction (w = 0); a hit is its worldPos (w = 1).
     glm::vec4 seen(pixel->ray.dir, 0.0F);
     if (hit && hit->shape >= 0) {
         seen = glm::vec4(shadeShapeHit(result, x, y, *hit, *pixel, scene.accel.shapes()[static_cast<std::size_t>(hit->shape)]), 1.0F);
     } else if (hit) {
-        const ShadingTriangle& triangle = scene.shadingTriangles[static_cast<std::size_t>(hit->triangleIndex)];
+        const SurfaceTriangle triangle = scene.triangles.at(hit->triangle());
         const auto instance = static_cast<std::size_t>(triangle.instanceIndex);
         seen = glm::vec4(shadeHit(result, x, y, *hit, *pixel, triangle, scene.instances[instance].material), 1.0F);
     }
     writeMotion(result, view, x, y, seen);
-    if (const std::optional<glm::vec3> boxColor = nearBoxEdge(view.boxes, *pixel, hit ? hit->t : pixel->ray.tMax)) {
+    if (const std::optional<glm::vec3> boxColor = nearBoxEdge(view, *pixel, hit ? hit->t : pixel->ray.tMax)) {
         writeTexel(result.wireframe, x, y, *boxColor);
     }
 }
@@ -366,7 +413,7 @@ void clearRow(GBuffer& result, int y) {
 }  // namespace
 
 void renderGBuffer(const Camera& camera, const Camera& previousCamera, const EmbreeAccel& accel,
-                   const std::vector<ShadingTriangle>& shadingTriangles, const std::vector<MeshInstance>& instances,
+                   const SceneTriangles& triangles, const std::vector<MeshInstance>& instances,
                    const std::vector<AabbBounds>& instanceBounds, int width, int height, ThreadPool& threadPool, GBuffer& result) {
     ensureLanes(result, width, height);
     ++result.generation;
@@ -379,16 +426,22 @@ void renderGBuffer(const Camera& camera, const Camera& previousCamera, const Emb
     const glm::vec2 pixelsPerNdc(0.5F * frame.x, -0.5F * frame.y);
     const float pixelSide = pathtracer::gfx::pixelSide(lattice);
     GBufferView view{lattice, projectorFor(camera, aspect), projectorFor(previousCamera, aspect), pixelsPerNdc,
-                     glm::mat2(pixelSide / pixelsPerNdc.x, 0.0F, 0.0F, pixelSide / pixelsPerNdc.y), {},
+                     glm::mat2(pixelSide / pixelsPerNdc.x, 0.0F, 0.0F, pixelSide / pixelsPerNdc.y), {}, {},
                      result.wrapsHorizontally && wrapsHorizontally(previousCamera.lens().projection)};
     // One box per visible instance in its ObjectID false colour; one that contributed no triangles has an empty box and no edges.
-    view.boxes.reserve(instanceBounds.size());
+    std::vector<AabbBounds> shown;
     for (std::size_t i = 0; i < instanceBounds.size(); ++i) {
         if (instances[i].visible && !isEmpty(instanceBounds[i])) {
+            shown.push_back(instanceBounds[i]);
             view.boxes.push_back(viewBox(instanceBounds[i], camera.position(), falseColorForId(static_cast<int>(i))));
         }
     }
-    const GBufferScene scene{accel, shadingTriangles, instances};
+    if (!shown.empty()) {
+        std::vector<int> order(shown.size());
+        std::iota(order.begin(), order.end(), 0);
+        appendBoxTree(shown, order, camera.position(), view.boxTree);
+    }
+    const GBufferScene scene{accel, triangles, instances};
     // One slot per row, so threads write disjoint floats and the reduction is order-independent and deterministic.
     std::vector<float> rowDepthMax(static_cast<std::size_t>(height));
     threadPool.parallelFor(height, [&](int y) {

@@ -1,0 +1,18 @@
+{
+    "tangentMesh": {
+        "segments": 32
+    },
+    "primitivesMesh": {
+        "sphere": { "subdivisions": 32 },
+        "cylinders": {
+            "cylinder": { "radial": 128, "bottomDiameter": 1.0, "topDiameter": 1.0 },
+            "cone": { "radial": 128, "bottomDiameter": 1.0, "topDiameter": 0.0 }
+        },
+        "disk": { "radial": 128 },
+        "torus": { "x": 256, "y": 64, "ratio": 0.25 }
+    },
+    "utahMesh": {
+        "resolution": 16,
+        "metresPerUnit": 0.1
+    }
+}

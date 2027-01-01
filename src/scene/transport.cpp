@@ -77,11 +77,11 @@ SampledSpectrum transmittanceAlong(Ray ray, const PassThroughScene& scene, const
         if (hit->shape >= 0) {
             return SampledSpectrum(0.0F);
         }
-        const ShadingTriangle& triangle = scene.shadingTriangles[static_cast<std::size_t>(hit->triangleIndex)];
-        const auto instance = static_cast<std::size_t>(triangle.instanceIndex);
+        const auto instance = static_cast<std::size_t>(scene.triangles.instanceOf(hit->triangle()));
         if (!scene.mayPassThrough[instance]) {
             return SampledSpectrum(0.0F);
         }
+        const SurfaceTriangle triangle = scene.triangles.at(hit->triangle());
         const Material& material = scene.instances[instance].material;
         ShadingVertex shading = interpolateShading(triangle, hit->u, hit->v);
         const float opacity = opacityAt(material, shading.uv, {});

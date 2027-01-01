@@ -40,7 +40,7 @@ struct MediumEntry {
 // What a ray may cross without scattering: an instance whose opacity may fall below 1, or a thin wall that may transmit undeviated.
 struct PassThroughScene {
     const EmbreeAccel& accel;
-    const std::vector<ShadingTriangle>& shadingTriangles;
+    const SceneTriangles& triangles;
     const std::vector<MeshInstance>& instances;
     const std::vector<std::uint8_t>& mayPassThrough;  // per instance
     bool any;  // no instance may: every shadow ray is a plain occlusion query

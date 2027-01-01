@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
     }
     try {
         const std::filesystem::path outPath = args[4];
-        const tools::utah::Settings settings = tools::utah::settings(std::filesystem::path(ASSET_ROOT_DIR) / "config/profile.json");
+        const tools::utah::Settings settings = tools::utah::settings(std::filesystem::path(ASSET_ROOT_DIR) / "config/geometry.json");
         const tools::GltfPrimitive mesh = generate(args[2], settings.resolution);
         std::filesystem::create_directories(outPath.parent_path());
         tools::writeGltf(outPath, {mesh}, {glm::vec3(settings.metresPerUnit)});

@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <numeric>
+#include <string>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -22,8 +24,14 @@ struct GltfPrimitive {
     std::vector<glm::vec3> colours = {};  // COLOR_0
 };
 
-// Writes a one-mesh .gltf at `path` with its .bin beside it, one node per entry of nodeScales; throws std::ios_base::failure on any error.
-inline void writeGltf(const std::filesystem::path& path, const std::vector<GltfPrimitive>& prims, const std::vector<glm::vec3>& nodeScales) {
+// A named mesh and the unmoved node of its name that draws it.
+struct GltfMesh {
+    std::string name;
+    std::vector<GltfPrimitive> primitives;
+};
+
+// Writes the meshes and `nodes`, the first `roots` of them the scene's, at `path` with its .bin beside it; throws std::ios_base::failure.
+inline void writeGltf(const std::filesystem::path& path, const std::vector<GltfMesh>& sources, const nlohmann::json& nodes, std::size_t roots) {
     std::vector<unsigned char> bin;
     nlohmann::json bufferViews = nlohmann::json::array();
     nlohmann::json accessors = nlohmann::json::array();
@@ -37,8 +45,8 @@ inline void writeGltf(const std::filesystem::path& path, const std::vector<GltfP
     };
     constexpr int kFloat = 5126;
     constexpr int kUnsignedInt = 5125;
-    nlohmann::json primitives = nlohmann::json::array();
-    for (const GltfPrimitive& prim : prims) {
+    nlohmann::json meshes = nlohmann::json::array();
+    const auto addPrimitive = [&](const GltfPrimitive& prim) {
         nlohmann::json primitive = {{"mode", prim.mode}, {"attributes", {{"POSITION", addAccessor(prim.positions, kFloat, "VEC3")}}}};
         // glTF 2.0 3.7.2.1 requires POSITION's bounds, equal to the stored values: a float widens to JSON's double exactly.
         glm::vec3 low = prim.positions.at(0);
@@ -64,20 +72,26 @@ inline void writeGltf(const std::filesystem::path& path, const std::vector<GltfP
         if (!prim.indices.empty()) {
             primitive["indices"] = addAccessor(prim.indices, kUnsignedInt, "SCALAR");
         }
-        primitives.push_back(primitive);
-    }
-    nlohmann::json nodes = nlohmann::json::array();
-    nlohmann::json sceneNodes = nlohmann::json::array();
-    for (const glm::vec3& scale : nodeScales) {
-        sceneNodes.push_back(nodes.size());
-        nodes.push_back({{"mesh", 0}, {"scale", {scale.x, scale.y, scale.z}}});
+        return primitive;
+    };
+    for (const GltfMesh& source : sources) {
+        nlohmann::json mesh = {{"primitives", nlohmann::json::array()}};
+        if (!source.name.empty()) {
+            mesh["name"] = source.name;
+        }
+        for (const GltfPrimitive& prim : source.primitives) {
+            mesh["primitives"].push_back(addPrimitive(prim));
+        }
+        meshes.push_back(mesh);
     }
     const std::filesystem::path binPath = std::filesystem::path(path).replace_extension(".bin");
+    std::vector<std::size_t> sceneNodes(roots);
+    std::iota(sceneNodes.begin(), sceneNodes.end(), std::size_t{0});
     const nlohmann::json gltf = {{"asset", {{"version", "2.0"}}},
                                  {"scene", 0},
                                  {"scenes", {{{"nodes", sceneNodes}}}},
                                  {"nodes", nodes},
-                                 {"meshes", {{{"primitives", primitives}}}},
+                                 {"meshes", meshes},
                                  {"accessors", accessors},
                                  {"bufferViews", bufferViews},
                                  {"buffers", {{{"uri", binPath.filename().string()}, {"byteLength", bin.size()}}}}};
@@ -89,6 +103,24 @@ inline void writeGltf(const std::filesystem::path& path, const std::vector<GltfP
     file.open(path);
     file << gltf.dump();
     file.close();
+}
+
+// Writes each mesh once with one unmoved node of its name.
+inline void writeGltf(const std::filesystem::path& path, const std::vector<GltfMesh>& meshes) {
+    nlohmann::json nodes = nlohmann::json::array();
+    for (const GltfMesh& mesh : meshes) {
+        nodes.push_back({{"name", mesh.name}, {"mesh", nodes.size()}});
+    }
+    writeGltf(path, meshes, nodes, nodes.size());
+}
+
+// Writes one mesh with one node per entry of nodeScales.
+inline void writeGltf(const std::filesystem::path& path, const std::vector<GltfPrimitive>& prims, const std::vector<glm::vec3>& nodeScales) {
+    nlohmann::json nodes = nlohmann::json::array();
+    for (const glm::vec3& scale : nodeScales) {
+        nodes.push_back({{"mesh", 0}, {"scale", {scale.x, scale.y, scale.z}}});
+    }
+    writeGltf(path, {GltfMesh{"", prims}}, nodes, nodes.size());
 }
 
 }  // namespace tools

@@ -6,15 +6,18 @@
 #include <algorithm>
 #include <cstddef>
 #include <iostream>
+#include <map>
+#include <memory>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
 
-#include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
 #include "pathtracer/gfx/ocio_cpu_transform.h"
@@ -24,15 +27,6 @@ namespace pathtracer::scene {
 
 namespace {
 
-// Raw glTF-read vertex, one per accessor entry: an intermediate the triangle builders consume, not retained past load.
-struct Vertex {
-    glm::vec3 position;
-    glm::vec2 uv;
-    glm::vec3 normal;
-    glm::vec4 tangent;  // .w = bitangent handedness (glTF convention)
-    glm::vec3 colour;   // COLOR_0, multiplies baseColor; white (1,1,1) when the primitive has none
-};
-
 glm::mat4 localNodeTransform(const cgltf_node* node) {
     if (node->has_matrix) {
         return glm::make_mat4(node->matrix);
@@ -40,33 +34,6 @@ glm::mat4 localNodeTransform(const cgltf_node* node) {
     float local[16];
     cgltf_node_transform_local(node, local);
     return glm::make_mat4(local);
-}
-
-// World-space corners: position via transform, normal via inverse-transpose, tangent via transform directly, handedness = sign(det M).
-void appendShadingTriangles(const std::vector<Vertex>& vertices,
-                             const std::vector<unsigned int>& indices, const glm::mat4& transform,
-                             float handedness, int instanceIndex, std::vector<ShadingTriangle>& outShadingTriangles) {
-    const glm::mat3 linear(transform);
-    const glm::mat3 normalMatrix = glm::inverseTranspose(linear);
-    const auto toWorldVertex = [&](unsigned int index) {
-        const Vertex& v = vertices[index];
-        return ShadingVertex{
-            glm::vec3(transform * glm::vec4(v.position, 1.0F)),
-            glm::normalize(normalMatrix * v.normal),
-            v.uv,
-            // sign det[M^-T N, MT, MB] = sign(det M): cross(N',T') tracks M*B only once w takes the determinant's sign.
-            glm::vec4(glm::normalize(linear * glm::vec3(v.tangent)), v.tangent.w * handedness),
-            Rgb(v.colour),
-        };
-    };
-    for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
-        outShadingTriangles.push_back(ShadingTriangle{
-            toWorldVertex(indices[i]),
-            toWorldVertex(indices[i + 1]),
-            toWorldVertex(indices[i + 2]),
-            instanceIndex,
-        });
-    }
 }
 
 // POSITION is the one attribute glTF 2.0 requires; every other accessor is nullptr when the primitive omits it.
@@ -107,10 +74,10 @@ std::optional<AttributeAccessors> findAttributeAccessors(const cgltf_primitive& 
     return acc;
 }
 
-std::vector<Vertex> readVertices(const AttributeAccessors& acc) {
-    std::vector<Vertex> vertices(acc.position->count);
+std::vector<ShadingVertex> readVertices(const AttributeAccessors& acc) {
+    std::vector<ShadingVertex> vertices(acc.position->count, ShadingVertex{});
     for (cgltf_size vi = 0; vi < acc.position->count; ++vi) {
-        Vertex& v = vertices[vi];
+        ShadingVertex& v = vertices[vi];
         cgltf_accessor_read_float(acc.position, vi, &v.position.x, 3);
         if (acc.normal != nullptr) {
             cgltf_accessor_read_float(acc.normal, vi, &v.normal.x, 3);
@@ -126,18 +93,16 @@ std::vector<Vertex> readVertices(const AttributeAccessors& acc) {
         // COLOR_0 may be VEC3 or VEC4 and cgltf defaults no 4th component, so the read is sized to the accessor; alpha is dropped.
             float raw[4] = {1.0F, 1.0F, 1.0F, 1.0F};
             cgltf_accessor_read_float(acc.color, vi, raw, cgltf_num_components(acc.color->type));
-            v.colour = glm::vec3(raw[0], raw[1], raw[2]);
-        } else {
-            v.colour = glm::vec3(1.0F);
+            v.colour = Rgb(raw[0], raw[1], raw[2]);
         }
     }
     if (acc.color != nullptr && !vertices.empty()) {
         // glTF's COLOR_0 is linear BT.709; the scene space holds ACEScg, so the colours convert once here.
         std::vector<glm::vec3> colours(vertices.size());
-        std::ranges::transform(vertices, colours.begin(), &Vertex::colour);
+        std::ranges::transform(vertices, colours.begin(), [](const ShadingVertex& v) { return v.colour.vec3(); });
         pathtracer::gfx::convertToSceneSpace({glm::value_ptr(colours.front()), colours.size() * 3}, pathtracer::gfx::kOcioLinearRec709);
         for (std::size_t vi = 0; vi < vertices.size(); ++vi) {
-            vertices[vi].colour = colours[vi];
+            vertices[vi].colour = Rgb(colours[vi]);
         }
     }
     return vertices;
@@ -162,8 +127,8 @@ std::optional<std::vector<unsigned int>> readIndices(const cgltf_accessor* indic
 }
 
 // glTF 2.0 3.7.2.1's flat normals: each corner unwelded and given its face's cross(e1, e2), the authored winding's front.
-void generateFlatNormals(std::vector<Vertex>& vertices, std::vector<unsigned int>& indices) {
-    std::vector<Vertex> corners(indices.size());
+void generateFlatNormals(std::vector<ShadingVertex>& vertices, std::vector<unsigned int>& indices) {
+    std::vector<ShadingVertex> corners(indices.size());
     std::transform(indices.begin(), indices.end(), corners.begin(), [&](unsigned int index) { return vertices[index]; });
     std::iota(indices.begin(), indices.end(), 0U);
     for (std::size_t i = 0; i + 2 < corners.size(); i += 3) {
@@ -175,27 +140,27 @@ void generateFlatNormals(std::vector<Vertex>& vertices, std::vector<unsigned int
 }
 
 // No uv is no tangent-space chart for MikkTSpace to follow: any basis about the normal is then as valid, so Duff et al. 2017's.
-void generateBasisTangents(std::vector<Vertex>& vertices) {
-    for (Vertex& v : vertices) {
+void generateBasisTangents(std::vector<ShadingVertex>& vertices) {
+    for (ShadingVertex& v : vertices) {
         v.tangent = glm::vec4(glm::transpose(toFrameAbout(v.normal))[0], 1.0F);
     }
 }
 
 // The corner a MikkTSpace callback names: the context's user data is the unwelded corner list, three corners per face.
-Vertex& cornerOf(const SMikkTSpaceContext* context, int face, int vert) {
-    auto& corners = *static_cast<std::vector<Vertex>*>(context->m_pUserData);
+ShadingVertex& cornerOf(const SMikkTSpaceContext* context, int face, int vert) {
+    auto& corners = *static_cast<std::vector<ShadingVertex>*>(context->m_pUserData);
     return corners[(3 * static_cast<std::size_t>(face)) + static_cast<std::size_t>(vert)];
 }
 
 // MikkTSpace (Mikkelsen 2008), the reference bakers use; it welds by value itself and returns one tangent per corner, so corners unweld.
-bool generateTangents(std::vector<Vertex>& vertices, std::vector<unsigned int>& indices) {
-    std::vector<Vertex> corners(indices.size());
+bool generateTangents(std::vector<ShadingVertex>& vertices, std::vector<unsigned int>& indices) {
+    std::vector<ShadingVertex> corners(indices.size());
     std::transform(indices.begin(), indices.end(), corners.begin(), [&](unsigned int index) { return vertices[index]; });
     std::iota(indices.begin(), indices.end(), 0U);
 
     SMikkTSpaceInterface callbacks{};
     callbacks.m_getNumFaces = [](const SMikkTSpaceContext* context) {
-        return static_cast<int>(static_cast<std::vector<Vertex>*>(context->m_pUserData)->size() / 3);
+        return static_cast<int>(static_cast<std::vector<ShadingVertex>*>(context->m_pUserData)->size() / 3);
     };
     callbacks.m_getNumVerticesOfFace = [](const SMikkTSpaceContext* /*context*/, int /*face*/) { return 3; };
     callbacks.m_getPosition = [](const SMikkTSpaceContext* context, float out[], int face, int vert) {
@@ -246,11 +211,8 @@ bool isSurface(cgltf_primitive_type type) {
            type == cgltf_primitive_type_triangle_fan;
 }
 
-// Builds one MeshInstance from a triangle-topology primitive, failing with nullopt rather than defaulting geometry it cannot read.
-std::optional<MeshInstance> loadPrimitive(const cgltf_primitive& prim, const glm::mat4& transform, int instanceIndex,
-                                           const std::string& name, bool vertexColor,
-                                           std::vector<Triangle>& outWorldTriangles,
-                                           std::vector<ShadingTriangle>& outShadingTriangles) {
+// Reads one triangle-topology primitive in its own space, failing with nullopt rather than defaulting geometry it cannot read.
+std::optional<SharedMesh> loadPrimitive(const cgltf_primitive& prim, bool vertexColor) {
     std::optional<AttributeAccessors> acc = findAttributeAccessors(prim);
     if (!acc.has_value()) {
         return std::nullopt;
@@ -263,7 +225,7 @@ std::optional<MeshInstance> loadPrimitive(const cgltf_primitive& prim, const glm
         return std::nullopt;
     }
     std::vector<unsigned int> indices = toTriangleList(std::move(*stream), prim.type);
-    std::vector<Vertex> vertices = readVertices(*acc);
+    std::vector<ShadingVertex> vertices = readVertices(*acc);
     if (acc->normal == nullptr) {
         generateFlatNormals(vertices, indices);
     }
@@ -275,28 +237,29 @@ std::optional<MeshInstance> loadPrimitive(const cgltf_primitive& prim, const glm
             return std::nullopt;
         }
     }
-    // glTF 2.0 3.7.2.1: a negative global determinant makes faces clockwise; re-wind so cross(e1,e2) keeps facing the normal.
-    const float handedness = glm::determinant(glm::mat3(transform)) < 0.0F ? -1.0F : 1.0F;
-    if (handedness < 0.0F) {
-        for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
-            std::swap(indices[i + 1], indices[i + 2]);
-        }
+    std::vector<glm::uvec3> triangles;
+    triangles.reserve(indices.size() / 3);
+    for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+        triangles.emplace_back(indices[i], indices[i + 1], indices[i + 2]);
     }
-    const std::size_t first = outShadingTriangles.size();
-    appendShadingTriangles(vertices, indices, transform, handedness, instanceIndex, outShadingTriangles);
-    // EmbreeAccel's flat soup from the corners just baked, rather than transforming every position a second time.
-    for (std::size_t t = first; t < outShadingTriangles.size(); ++t) {
-        const ShadingTriangle& tri = outShadingTriangles[t];
-        outWorldTriangles.push_back(Triangle{tri.v0.position, tri.v1.position, tri.v2.position});
-    }
-
-    // Geometry only: every slot starts at its neutral default, and bindSceneTextures binds the scene JSON's maps by node name.
-    return MeshInstance{
-        Material{},
-        transform,
-        name,
-    };
+    return SharedMesh(std::move(vertices), std::move(triangles));
 }
+
+// Writes the mesh out in world space.
+void bake(const SharedMesh& mesh, const Placement& placement, int instanceIndex, LoadedModel& model) {
+    for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+        const ShadingTriangle& tri = model.triangles.world.emplace_back(placedTriangle(mesh, t, placement, instanceIndex));
+        // EmbreeAccel's flat soup from the corners just baked, rather than transforming every position a second time.
+        model.worldTriangles.push_back(Triangle{tri.v0.position, tri.v1.position, tri.v2.position});
+    }
+}
+
+// A mesh the node walk reached, to draw under `world` as the instances `name`.
+struct PlacedMesh {
+    const cgltf_mesh* mesh;
+    glm::mat4 world;
+    std::string name;
+};
 
 // Hard cap on node-graph recursion. glTF node hierarchies are untrusted and cgltf_validate checks neither cycles nor depth.
 constexpr int kMaxNodeDepth = 256;
@@ -304,39 +267,114 @@ constexpr int kMaxNodeDepth = 256;
 // A node hierarchy is a tree, so recursion is its structure; the depth cap above is what makes it safe on untrusted input.
 
 // NOLINTNEXTLINE(misc-no-recursion)
-bool walkNodes(cgltf_node* const* nodes, cgltf_size count, const glm::mat4& parentTransform, bool vertexColor,
-               std::vector<MeshInstance>& instances, std::vector<Triangle>& worldTriangles,
-               std::vector<ShadingTriangle>& shadingTriangles, int depth = 0) {
+bool walkNode(const cgltf_node* node, const glm::mat4& parentTransform, const std::string* name, std::vector<PlacedMesh>& placed, int depth = 0) {
     if (depth >= kMaxNodeDepth) {
         std::cerr << "loadGltf: node hierarchy exceeds max depth " << kMaxNodeDepth
                    << " (cyclic or pathologically nested)\n";
         return false;
     }
-    for (cgltf_size ni = 0; ni < count; ++ni) {
-        const cgltf_node* node = nodes[ni];
-        const glm::mat4 world = parentTransform * localNodeTransform(node);
+    const glm::mat4 world = parentTransform * localNodeTransform(node);
+    if (node->mesh != nullptr) {
+        placed.push_back({node->mesh, world, name != nullptr ? *name : node->name != nullptr ? node->name : ""});
+    }
+    return std::all_of(node->children, node->children + node->children_count,
+                       // NOLINTNEXTLINE(misc-no-recursion)
+                       [&](const cgltf_node* child) { return walkNode(child, world, name, placed, depth + 1); });
+}
 
-        if (node->mesh != nullptr) {
-            const std::string name = node->name != nullptr ? node->name : "";
-            for (cgltf_size pi = 0; pi < node->mesh->primitives_count; ++pi) {
-                const cgltf_primitive& prim = node->mesh->primitives[pi];
-                if (!isSurface(prim.type)) {
-                    std::cerr << "loadGltf: skipping a point or line primitive on node '" << name << "'\n";
-                    continue;
-                }
-                const int instanceIndex = static_cast<int>(instances.size());  // index this primitive's MeshInstance will get
-                std::optional<MeshInstance> instance =
-                    loadPrimitive(prim, world, instanceIndex, name, vertexColor, worldTriangles, shadingTriangles);
-                if (!instance.has_value()) {
-                    return false;
-                }
-                instances.push_back(std::move(*instance));
+// Every mesh to draw: the file's own scene under root, or only the copies asked for.
+std::optional<std::vector<PlacedMesh>> placedMeshes(const cgltf_data& data, const glm::mat4& root,
+                                                    const std::optional<std::vector<NodeCopy>>& copies) {
+    std::vector<PlacedMesh> placed;
+    if (copies) {
+        std::map<std::string_view, const cgltf_node*> named;  // nullptr under a name several nodes share
+        for (const cgltf_node& node : std::span(data.nodes, data.nodes_count)) {
+            if (node.name != nullptr && !named.emplace(node.name, &node).second) {
+                named[node.name] = nullptr;
             }
         }
+        for (const NodeCopy& copy : *copies) {
+            const auto node = named.find(copy.node);
+            if (node == named.end() || node->second == nullptr) {
+                std::cerr << "loadGltf: " << (node == named.end() ? "no glTF node is" : "several glTF nodes are") << " named '" << copy.node << "'\n";
+                return std::nullopt;
+            }
+            if (!walkNode(node->second, root * copy.transform, &copy.name, placed)) {
+                return std::nullopt;
+            }
+        }
+        return placed;
+    }
+    if (data.scene == nullptr) {
+        return placed;
+    }
+    for (const cgltf_node* node : std::span(data.scene->nodes, data.scene->nodes_count)) {
+        if (!walkNode(node, root, nullptr, placed)) {
+            return std::nullopt;
+        }
+    }
+    return placed;
+}
 
-        if (!walkNodes(node->children, node->children_count, world, vertexColor, instances, worldTriangles, shadingTriangles,
-                       depth + 1)) {
-            return false;
+// A mesh's place in the model: its surface primitives as read, and the first one's index into meshes once a copy is drawn.
+struct ReadMesh {
+    std::vector<std::shared_ptr<const SharedMesh>> primitives;
+    int firstShared = -1;
+    int uses = 0;
+};
+
+std::optional<std::vector<std::shared_ptr<const SharedMesh>>> readMesh(const cgltf_mesh& mesh, const std::string& name, bool vertexColor) {
+    std::vector<std::shared_ptr<const SharedMesh>> primitives;
+    for (const cgltf_primitive& prim : std::span(mesh.primitives, mesh.primitives_count)) {
+        if (!isSurface(prim.type)) {
+            std::cerr << "loadGltf: skipping a point or line primitive on node '" << name << "'\n";
+            continue;
+        }
+        std::optional<SharedMesh> read = loadPrimitive(prim, vertexColor);
+        if (!read) {
+            return std::nullopt;
+        }
+        primitives.push_back(std::make_shared<const SharedMesh>(std::move(*read)));
+    }
+    return primitives;
+}
+
+// One MeshInstance per primitive of each placed mesh, in order; materials stay neutral until the scene binds them by name.
+bool addInstances(const std::vector<PlacedMesh>& placed, bool vertexColor, LoadedModel& model) {
+    std::map<const cgltf_mesh*, ReadMesh> read;
+    for (const PlacedMesh& place : placed) {
+        ++read[place.mesh].uses;
+    }
+    for (const PlacedMesh& place : placed) {
+        ReadMesh& mesh = read.at(place.mesh);
+        if (mesh.primitives.empty()) {
+            std::optional<std::vector<std::shared_ptr<const SharedMesh>>> primitives = readMesh(*place.mesh, place.name, vertexColor);
+            if (!primitives) {
+                return false;
+            }
+            mesh.primitives = std::move(*primitives);
+        }
+        // A matrix with no usable inverse, such as a zero scale hiding a node, cannot carry a ray: its flattened faces are baked.
+        std::optional<MeshCopy> copy = mesh.uses > 1 ? makeCopy(0, 0, place.world) : std::nullopt;
+        const Placement placement = copy ? copy->placement : Placement(place.world);
+        if (copy && mesh.firstShared < 0) {
+            mesh.firstShared = static_cast<int>(model.triangles.meshes.size());
+            model.triangles.meshes.insert(model.triangles.meshes.end(), mesh.primitives.begin(), mesh.primitives.end());
+        }
+        for (std::size_t p = 0; p < mesh.primitives.size(); ++p) {
+            const int instanceIndex = static_cast<int>(model.instances.size());
+            model.instances.push_back(MeshInstance{Material{}, place.world, place.name});
+            if (copy) {
+                copy->mesh = mesh.firstShared + static_cast<int>(p);
+                copy->instanceIndex = instanceIndex;
+                model.triangles.copies.push_back(*copy);
+            } else {
+                bake(*mesh.primitives[p], placement, instanceIndex, model);
+            }
+        }
+        // Written out and not needed again, so not held until the file ends.
+        if (mesh.uses == 1) {
+            mesh.primitives.clear();
         }
     }
     return true;
@@ -344,7 +382,8 @@ bool walkNodes(cgltf_node* const* nodes, cgltf_size count, const glm::mat4& pare
 
 }  // namespace
 
-std::optional<LoadedModel> loadGltf(const std::string& path, const glm::mat4& rootTransform, bool vertexColor) {
+std::optional<LoadedModel> loadGltf(const std::string& path, const glm::mat4& rootTransform, bool vertexColor,
+                                    const std::optional<std::vector<NodeCopy>>& placed) {
     const cgltf_options options{};
     cgltf_data* data = nullptr;
 
@@ -364,9 +403,8 @@ std::optional<LoadedModel> loadGltf(const std::string& path, const glm::mat4& ro
     }
 
     LoadedModel model;
-    const bool ok = data->scene != nullptr &&
-                    walkNodes(data->scene->nodes, data->scene->nodes_count, rootTransform, vertexColor, model.instances,
-                              model.worldTriangles, model.shadingTriangles);
+    const std::optional<std::vector<PlacedMesh>> meshes = placedMeshes(*data, rootTransform, placed);
+    const bool ok = meshes && addInstances(*meshes, vertexColor, model);
 
     cgltf_free(data);
 
@@ -384,7 +422,7 @@ void appendLightGeometry(LoadedModel& model, const std::vector<AreaLight>& light
         const auto appendTriangle = [&](const Triangle& tri, const glm::vec3& normal, const glm::vec4& tangent, glm::vec2 uv0, glm::vec2 uv1,
                                         glm::vec2 uv2) {
             model.worldTriangles.push_back(tri);
-            model.shadingTriangles.push_back(ShadingTriangle{ShadingVertex{tri.v0, normal, uv0, tangent}, ShadingVertex{tri.v1, normal, uv1, tangent},
+            model.triangles.world.push_back(ShadingTriangle{ShadingVertex{tri.v0, normal, uv0, tangent}, ShadingVertex{tri.v1, normal, uv1, tangent},
                                                              ShadingVertex{tri.v2, normal, uv2, tangent}, instanceIndex});
         };
         const char* kind = std::visit(

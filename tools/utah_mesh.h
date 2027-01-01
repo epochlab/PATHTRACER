@@ -17,16 +17,16 @@ struct Settings {
     float metresPerUnit;  // the source model is unitless
 };
 
-// profile.json's utahMesh; resolution has the official page's range less 1, at which its mesh is not closed.
-inline Settings settings(const std::filesystem::path& profile) {
-    std::ifstream file(profile);
+// geometry.json's utahMesh; resolution has the official page's range less 1, at which its mesh is not closed.
+inline Settings settings(const std::filesystem::path& config) {
+    std::ifstream file(config);
     const nlohmann::json block = nlohmann::json::parse(file).at("utahMesh");
     const Settings result{block.at("resolution").get<int>(), block.at("metresPerUnit").get<float>()};
     if (result.resolution < 2 || result.resolution > 128) {
-        throw std::invalid_argument(profile.string() + ": utahMesh.resolution must be an integer from 2 to 128");
+        throw std::invalid_argument(config.string() + ": utahMesh.resolution must be an integer from 2 to 128");
     }
     if (!(result.metresPerUnit > 0.0F)) {
-        throw std::invalid_argument(profile.string() + ": utahMesh.metresPerUnit must be positive");
+        throw std::invalid_argument(config.string() + ": utahMesh.metresPerUnit must be positive");
     }
     return result;
 }

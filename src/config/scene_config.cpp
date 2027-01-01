@@ -543,36 +543,40 @@ std::optional<MaterialConfig> parseMaterialConfig(const nlohmann::json& j, const
 
 // No model is a scene of lights and volumes alone; the surface keys all name the model's nodes, so they come with it.
 std::optional<ModelConfig> parseModel(const nlohmann::json& j, const std::string& path) {
-    ModelConfig model{std::nullopt, glm::vec3(0.0F), glm::vec3(0.0F)};
+    ModelConfig model{.gltfPath = std::nullopt, .position = glm::vec3(0.0F), .rotation = glm::vec3(0.0F)};
     if (const auto it = j.find("model"); it != j.end()) {
         if (!onlyKnownKeys(*it, {"gltfPath", "position", "rotation", "vertexColor"}, path, "loadSceneConfig", "model")) {
             return std::nullopt;
         }
         model = ModelConfig{it->at("gltfPath").get<std::string>(), it->at("position").get<glm::vec3>(),
-                            it->at("rotation").get<glm::vec3>(), it->value("vertexColor", true)};
-    } else if (j.contains("materialPath") || j.contains("materialOverrides") || j.contains("textures") || j.contains("casters")) {
-        std::cerr << "loadSceneConfig: " << path << ": materialPath, materialOverrides, textures and casters need a model\n";
+                            it->at("rotation").get<glm::vec3>(), it->value("vertexColor", true), std::nullopt};
+    } else if (j.contains("instances") || j.contains("materialPath") || j.contains("materialOverrides") || j.contains("textures") || j.contains("casters")) {
+        std::cerr << "loadSceneConfig: " << path << ": instances, materialPath, materialOverrides, textures and casters need a model\n";
         return std::nullopt;
     }
     return model;
 }
 
-// Each node's replacement material: a path to a material file, or the material itself.
+// A path to a material file, or the material itself; where names it in every log line.
+std::optional<MaterialSource> parseMaterialSource(const nlohmann::json& source, const std::string& where, const std::string& assetRoot) {
+    if (source.is_string()) {
+        return source.get<std::string>();
+    }
+    if (!source.is_object()) {
+        std::cerr << "loadSceneConfig: " << where << " is neither a material path nor a material\n";
+        return std::nullopt;
+    }
+    std::optional<MaterialConfig> material = parseMaterialConfig(source, where, assetRoot);
+    return material ? std::optional<MaterialSource>(std::move(*material)) : std::nullopt;
+}
+
+// Each node's replacement material.
 std::optional<std::map<std::string, MaterialSource>> parseMaterialOverrides(const nlohmann::json& j, const std::string& path,
                                                                             const std::string& assetRoot) {
     std::map<std::string, MaterialSource> materialOverrides;
     if (const auto it = j.find("materialOverrides"); it != j.end()) {
         for (const auto& [node, source] : it->items()) {
-            if (source.is_string()) {
-                materialOverrides.emplace(node, source.get<std::string>());
-                continue;
-            }
-            if (!source.is_object()) {
-                std::cerr << "loadSceneConfig: " << path << ": materialOverrides." << node
-                          << " is neither a material path nor a material\n";
-                return std::nullopt;
-            }
-            std::optional<MaterialConfig> material = parseMaterialConfig(source, path + ": materialOverrides." + node, assetRoot);
+            std::optional<MaterialSource> material = parseMaterialSource(source, path + ": materialOverrides." + node, assetRoot);
             if (!material) {
                 return std::nullopt;
             }
@@ -580,6 +584,68 @@ std::optional<std::map<std::string, MaterialSource>> parseMaterialOverrides(cons
         }
     }
     return materialOverrides;
+}
+
+// Hard cap on the instance tree's depth, whose walk recurses: a scene file is user input.
+constexpr int kMaxInstanceDepth = 256;
+
+// Logs an instance entry's authoring error and yields false, for the caller to return.
+template <typename... Why>
+bool rejectInstance(const std::string& path, const std::string& name, const Why&... why) {
+    ((std::cerr << "loadSceneConfig: " << path << ": instance '" << name << "' ") << ... << why) << '\n';
+    return false;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): the "instances" tree into `instances`, each copy's "material" joining the overrides under its name.
+bool parseInstances(const nlohmann::json& entries, const std::string& path, const std::string& assetRoot, std::set<std::string>& placedNames,
+                    std::map<std::string, MaterialSource>& materialOverrides, std::vector<InstanceConfig>& instances, int depth = 0) {
+    if (!entries.is_array() || entries.empty()) {
+        std::cerr << "loadSceneConfig: " << path << ": instances and children must be non-empty arrays\n";
+        return false;
+    }
+    if (depth >= kMaxInstanceDepth) {
+        std::cerr << "loadSceneConfig: " << path << ": instances nest deeper than " << kMaxInstanceDepth << '\n';
+        return false;
+    }
+    for (const nlohmann::json& entry : entries) {
+        if (!onlyKnownKeys(entry, {"name", "node", "position", "rotation", "scale", "material", "children"}, path, "loadSceneConfig", "instance")) {
+            return false;
+        }
+        InstanceConfig instance{.name = entry.value("name", ""), .node = optionalString(entry, "node")};
+        instance.position = entry.value("position", instance.position);
+        instance.rotation = entry.value("rotation", instance.rotation);
+        instance.scale = entry.value("scale", instance.scale);
+        // A zero scale flattens the copy to nothing a ray can enter.
+        if (instance.scale.x == 0.0F || instance.scale.y == 0.0F || instance.scale.z == 0.0F) {
+            return rejectInstance(path, instance.name, "has a zero scale");
+        }
+        if (!instance.node && !entry.contains("children")) {
+            return rejectInstance(path, instance.name, "has neither a node nor children");
+        }
+        if (instance.node && (instance.name.empty() || !placedNames.insert(instance.name).second)) {
+            return rejectInstance(path, instance.name, "places a node, so it needs a name no other copy has");
+        }
+        if (const auto material = entry.find("material"); material != entry.end()) {
+            if (!instance.node) {
+                return rejectInstance(path, instance.name, "is a group, so it takes no material");
+            }
+            if (materialOverrides.contains(instance.name)) {
+                return rejectInstance(path, instance.name, "has both a material and a materialOverrides entry");
+            }
+            std::optional<MaterialSource> source = parseMaterialSource(*material, path + ": instance " + instance.name, assetRoot);
+            if (!source) {
+                return false;
+            }
+            materialOverrides.emplace(instance.name, std::move(*source));
+        }
+        if (const auto children = entry.find("children");
+            children != entry.end() &&
+            !parseInstances(*children, path, assetRoot, placedNames, materialOverrides, instance.children, depth + 1)) {
+            return false;
+        }
+        instances.push_back(std::move(instance));
+    }
+    return true;
 }
 
 std::optional<EnvironmentConfig> parseEnvironment(const nlohmann::json& environment, const std::string& path) {
@@ -608,7 +674,7 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
         const nlohmann::json& j = *parsed;
 
         const nlohmann::json& environment = j.at("environment");
-        if (!onlyKnownKeys(j, {"model", "environment", "materialPath", "materialOverrides", "textures", "casters", "lights", "volumes", "camera"},
+        if (!onlyKnownKeys(j, {"model", "instances", "environment", "materialPath", "materialOverrides", "textures", "casters", "lights", "volumes", "camera"},
                            path, "loadSceneConfig", "top-level") ||
             !onlyKnownKeys(environment, {"hdriPath", "lightEnabled", "colorSpace", "lux"}, path, "loadSceneConfig", "environment")) {
             return std::nullopt;
@@ -617,6 +683,12 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
         std::optional<std::map<std::string, MaterialSource>> materialOverrides = parseMaterialOverrides(j, path, assetRoot);
         if (!model || !materialOverrides) {
             return std::nullopt;
+        }
+        if (const auto it = j.find("instances"); it != j.end()) {
+            std::set<std::string> placedNames;
+            if (!parseInstances(*it, path, assetRoot, placedNames, *materialOverrides, model->instances.emplace())) {
+                return std::nullopt;
+            }
         }
         const std::set<std::string> casters = j.value("casters", std::set<std::string>{});
         std::optional<std::map<std::string, std::map<std::string, TextureConfig>>> textures = parseTextures(j, path);

@@ -19,12 +19,12 @@ inline constexpr const char* kMeshPath = "geometry/tangent/tangent_v001.gltf";
 inline constexpr double kMajorRadius = std::numbers::sqrt2;
 inline constexpr double kMinorRadius = 1.0;
 
-// profile.json's tangentMesh.segments, around the axis and the tube alike; even, as half are mirrored, and at least 4 to enclose a volume.
-inline int segments(const std::filesystem::path& profile) {
-    std::ifstream file(profile);
+// geometry.json's tangentMesh.segments, around the axis and the tube alike; even, as half are mirrored, and at least 4 to enclose a volume.
+inline int segments(const std::filesystem::path& config) {
+    std::ifstream file(config);
     const int count = nlohmann::json::parse(file).at("tangentMesh").at("segments").get<int>();
     if (count < 4 || count % 2 != 0) {
-        throw std::invalid_argument(profile.string() + ": tangentMesh.segments must be an even integer of at least 4");
+        throw std::invalid_argument(config.string() + ": tangentMesh.segments must be an even integer of at least 4");
     }
     return count;
 }

@@ -46,7 +46,7 @@ public:
     };
 
     // Every referenced scene object must be at its final address and outlive the driver: LightSet stores a pointer, not a copy.
-    PathTraceDriver(const EmbreeAccel& accel, const std::vector<ShadingTriangle>& shadingTriangles,
+    PathTraceDriver(const EmbreeAccel& accel, const SceneTriangles& triangles,
                      const std::vector<MeshInstance>& instances,
                      const std::vector<int>& instanceLightIndex,
                      const EnvironmentMap& environmentMap, const std::vector<AreaLight>& lights, const EmitterSet& emitters, const VolumeSet& volumes);
@@ -94,7 +94,7 @@ private:
                     std::chrono::steady_clock::time_point passStart);
 
     const EmbreeAccel& accel_;
-    const std::vector<ShadingTriangle>& shadingTriangles_;
+    const SceneTriangles& triangles_;
     const std::vector<MeshInstance>& instances_;
     const std::vector<int>& instanceLightIndex_;
     const EnvironmentMap& environmentMap_;

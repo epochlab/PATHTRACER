@@ -180,7 +180,7 @@ inline constexpr bool kDefaultShowSky = false;
 
 // Blocking multithreaded trace of `texels` (row-major); other texels untouched, stale chunks dropped; a guiding pass then trains guide.
 void renderPathTraced(const Camera& camera, const EmbreeAccel& accel,
-                       const std::vector<ShadingTriangle>& shadingTriangles,
+                       const SceneTriangles& triangles,
                        const std::vector<MeshInstance>& instances,
                        const std::vector<int>& instanceLightIndex, const LightSet& lights, const VolumeSet& volumes, PathGuide& guide,
                        int width, int height, std::span<const std::uint32_t> texels, bool showSky, const PathTraceSettings& settings,

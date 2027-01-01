@@ -26,7 +26,7 @@ struct EngineSpec {
     unsigned int gbufferThreads;
     int instanceCount;
     int lightCount;
-    int triangleCount;
+    long long triangleCount;
     double modelLoadMs;
     double bvhBuildMs;
     std::size_t bvhBytes;
