@@ -49,7 +49,7 @@ ssh -L 5901:localhost:5900 user@<this-mac>
 | `A` / `D` | Fly left / right |
 | `Q` / `E` | Fly down / up |
 | LMB drag | Orbit about the surface under the view centre |
-| `0` | Reset camera to the profile's pose |
+| `0` | Reset camera to the scene's pose |
 | `L` | Cycle viewer LUT: sRGB -> Rec.709 -> Raw |
 | `R` / `G` / `B` | Isolate a channel; the active one again clears it |
 | `I` | Invert the display |

@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -37,6 +39,18 @@ inline std::optional<nlohmann::json> readJson(const std::string& path, std::stri
         std::cerr << who << ": " << path << ": " << e.what() << '\n';
         return std::nullopt;
     }
+}
+
+// Closed key set: a misspelt or retired key would otherwise be ignored silently; `who` is the loader, `where` the object it reads.
+inline bool onlyKnownKeys(const nlohmann::json& object, std::initializer_list<std::string_view> known, const std::string& path,
+                          std::string_view who, std::string_view where) {
+    for (const auto& item : object.items()) {
+        if (std::find(known.begin(), known.end(), item.key()) == known.end()) {
+            std::cerr << who << ": " << path << ": unknown " << where << " key '" << item.key() << "'\n";
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace pathtracer::config

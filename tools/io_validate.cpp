@@ -338,6 +338,12 @@ std::filesystem::path writeJson(const char* name, const std::string& text) {
     return path;
 }
 
+// The shipped profile.json, parsed, for a row to edit one key of.
+nlohmann::json shippedProfile() {
+    std::ifstream file(std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json");
+    return nlohmann::json::parse(file);
+}
+
 // Every file in scenes/ must load under the closed key sets, else each rejection row below could pass by rejecting everything.
 PT_CHECK(scene_config_accepts_the_shipped_scenes, Fast, Exact) {
     const std::filesystem::path scenes = std::filesystem::path(ASSET_ROOT_DIR) / "scenes";
@@ -359,11 +365,15 @@ PT_CHECK(scene_config_accepts_the_shipped_scenes, Fast, Exact) {
     PT_EXPECT(ctx, macbeth && macbeth->textures.contains("grid01"), "macbeth.json's textures did not parse to its emissive grid");
 }
 
+// A valid camera block, which every scene needs: a row that omitted it would be refused for that, not for the fault it names.
+constexpr const char* kSceneCamera =
+    "\"camera\":{\"position\":[0,0,9],\"rotation\":[0,0,0],\"nearClip\":0.01,\"farClip\":100}";
+
 // A binding is a path string or {path, colorSpace, channel, bump}, and the environment may name its colour space: all reach SceneConfig.
 PT_CHECK(scene_config_reads_texture_bindings, Fast, Exact) {
     const std::filesystem::path path = writeJson(
         "engine_io_scene_bindings.json",
-        "{\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"position\":[0,0,0],\"rotation\":[0,0,0]},"
+        std::string("{") + kSceneCamera + ",\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"position\":[0,0,0],\"rotation\":[0,0,0]},"
         "\"environment\":{\"hdriPath\":\"textures/sky.exr\",\"colorSpace\":\"ACEScg\"},\"materialPath\":\"materials/clay.json\","
         "\"textures\":{\"node\":{\"base_color\":{\"path\":\"albedo.exr\",\"colorSpace\":\"ACEScg\"},"
         "\"specular_roughness\":{\"path\":\"orm.exr\",\"channel\":\"g\"},"
@@ -389,7 +399,7 @@ PT_CHECK(scene_config_reads_texture_bindings, Fast, Exact) {
 PT_CHECK(scene_config_reads_inline_material_overrides, Fast, Exact) {
     const std::filesystem::path path = writeJson(
         "engine_io_scene_inline.json",
-        "{\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"position\":[0,0,0],\"rotation\":[0,0,0]},"
+        std::string("{") + kSceneCamera + ",\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"position\":[0,0,0],\"rotation\":[0,0,0]},"
         "\"environment\":{\"hdriPath\":\"textures/sky.exr\"},\"materialPath\":\"materials/clay.json\","
         "\"materialOverrides\":{\"sphere01\":\"materials/chrome.json\","
         "\"sphere02\":{\"base_color\":[0.8,0.03,0.03],\"specular_roughness\":0.25},"
@@ -410,33 +420,26 @@ PT_CHECK(scene_config_reads_inline_material_overrides, Fast, Exact) {
               "an inline override's random checker did not parse with its seed and levels");
 }
 
-// Lights and volumes alone make a scene, and its camera block replaces only profile.json's pose and far clip.
+// Lights and volumes alone make a scene, and its camera block reads as authored.
 PT_CHECK(scene_config_reads_volumes_and_camera_without_a_model, Fast, Exact) {
     const std::filesystem::path path = writeJson(
         "engine_io_scene_volumes.json",
         "{\"environment\":{\"hdriPath\":\"textures/sky.exr\"},"
         "\"volumes\":[{\"vdbPath\":\"cloud.vdb\",\"grid\":\"density\",\"position\":[1,2,3],\"rotation\":[0,90,0],\"scale\":0.5,"
         "\"materialPath\":\"materials/volume.json\"}],"
-        "\"camera\":{\"position\":[0,0,2200],\"rotation\":[0,10,0],\"farClip\":4000}}");
+        "\"camera\":{\"position\":[0,0,2200],\"rotation\":[0,10,0],\"nearClip\":0.5,\"farClip\":4000}}");
     const std::optional<pathtracer::config::SceneConfig> scene = pathtracer::config::loadSceneConfig(path.string(), ASSET_ROOT_DIR);
     std::filesystem::remove(path);
-    std::optional<pathtracer::config::ProfileConfig> profile =
-        pathtracer::config::loadProfileConfig((std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json").string());
-    const pathtracer::config::CameraConfig authored = profile ? profile->camera : pathtracer::config::CameraConfig{};
-    if (scene && profile) {
-        pathtracer::config::applySceneCamera(*scene, *profile);
-    }
-    ctx.plan(4);
+    ctx.plan(3);
     PT_EXPECT(ctx, scene && !scene->model.gltfPath && !scene->materialPath && !scene->environment.illuminanceLux,
               "a scene without a model gained a glTF or a material, or an uncalibrated sky an illuminance");
     PT_EXPECT(ctx, scene && scene->volumes.size() == 1 && scene->volumes[0].scale == 0.5F && scene->volumes[0].grid == "density" &&
                        scene->volumes[0].position == glm::vec3(1.0F, 2.0F, 3.0F),
               "the volume entry did not parse");
-    PT_EXPECT(ctx, profile && profile->camera.position == glm::vec3(0.0F, 0.0F, 2200.0F) &&
-                       profile->camera.rotation == glm::vec3(0.0F, 10.0F, 0.0F) && profile->camera.farClip == 4000.0F,
-              "the scene camera's pose or far clip did not reach the profile");
-    PT_EXPECT(ctx, profile && profile->camera.focalLengthMm == authored.focalLengthMm && profile->camera.nearClip == authored.nearClip,
-              "the scene camera changed the profile's lens");
+    PT_EXPECT(ctx, scene && scene->camera.position == glm::vec3(0.0F, 0.0F, 2200.0F) &&
+                       scene->camera.rotation == glm::vec3(0.0F, 10.0F, 0.0F) && scene->camera.nearClip == 0.5F &&
+                       scene->camera.farClip == 4000.0F,
+              "the scene camera's pose or clips did not read as authored");
 }
 
 // The rejection half of the contract: each row is a malformation a real authoring mistake produces, and each must be reported.
@@ -448,8 +451,9 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
     };
     // Built by mutating a base that loads, so each row fails for the reason it names rather than passing vacuously on an earlier error.
     const auto scene = [](const std::string& lights) {
-        return std::string(
-                   "{\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\","
+        return std::string("{") + kSceneCamera +
+               std::string(
+                   ",\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\","
                    "\"position\":[0,0,0],\"rotation\":[0,0,0]},"
                    "\"environment\":{\"hdriPath\":\"textures/republique.exr\"},"
                    "\"materialPath\":\"materials/clay.json\"") +
@@ -465,8 +469,9 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
         {"JSON array where an object is required", "engine_io_scene_array.json", "[1, 2, 3]"},
         // Every surface key names the model's nodes, so a materialPath with no model has nothing to shade.
         {"a materialPath without a model", "engine_io_scene_nomodel.json",
-         "{\"environment\":{\"hdriPath\":\"x.exr\"},\"materialPath\":\"materials/clay.json\"}"},
-        {"casters without a model", "engine_io_scene_nomodelcasters.json", "{\"environment\":{\"hdriPath\":\"x.exr\"},\"casters\":[\"x\"]}"},
+         std::string("{") + kSceneCamera + ",\"environment\":{\"hdriPath\":\"x.exr\"},\"materialPath\":\"materials/clay.json\"}"},
+        {"casters without a model", "engine_io_scene_nomodelcasters.json",
+         std::string("{") + kSceneCamera + ",\"environment\":{\"hdriPath\":\"x.exr\"},\"casters\":[\"x\"]}"},
         {"casters not a list of names", "engine_io_scene_casters.json", scene(",\"casters\":\"sphere02\"")},
         // An inline override is a material file in place: its closed key set, ranges and bindings are checked alike.
         {"an override neither a path nor a material", "engine_io_scene_overridenumber.json", scene(",\"materialOverrides\":{\"sphere02\":1}")},
@@ -483,7 +488,11 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
         {"a volume with an unknown key", "engine_io_scene_volumekey.json",
          scene(",\"volumes\":[{\"vdbPath\":\"a.vdb\",\"gird\":\"density\",\"position\":[0,0,0],\"rotation\":[0,0,0],"
                "\"materialPath\":\"materials/volume.json\"}]")},
-        {"a camera without its far clip", "engine_io_scene_camera.json", scene(",\"camera\":{\"position\":[0,0,9],\"rotation\":[0,0,0]}")},
+        {"no camera", "engine_io_scene_nocamera.json", "{\"environment\":{\"hdriPath\":\"x.exr\"}}"},
+        {"a camera without its near clip", "engine_io_scene_nonearclip.json",
+         "{\"environment\":{\"hdriPath\":\"x.exr\"},\"camera\":{\"position\":[0,0,9],\"rotation\":[0,0,0],\"farClip\":100}}"},
+        {"a camera without its far clip", "engine_io_scene_nofarclip.json",
+         "{\"environment\":{\"hdriPath\":\"x.exr\"},\"camera\":{\"position\":[0,0,9],\"rotation\":[0,0,0],\"nearClip\":0.01}}"},
         // Negative radiance is not a scene, and would propagate as negative energy through every estimator.
         {"negative light nits", "engine_io_scene_negluminance.json",
          scene(",\"lights\":[{\"type\":\"quad\",\"position\":[0,0,0],\"rotation\":[0,0,0],\"size\":[1,1],"
@@ -519,15 +528,15 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
          scene(",\"textureOverrides\":{\"sphere01\":{\"base_color\":\"textures/macbeth.exr\"}}")},
         // A uniform bool, as lightEnabled: a number is a type error, not a truthy switch.
         {"model.vertexColor as a number", "engine_io_scene_vertexcolor.json",
-         "{\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"vertexColor\":0,"
+         std::string("{") + kSceneCamera + ",\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"vertexColor\":0,"
          "\"position\":[0,0,0],\"rotation\":[0,0,0]},\"environment\":{\"hdriPath\":\"textures/republique.exr\"},"
          "\"materialPath\":\"materials/clay.json\"}"},
         {"the retired model.texturePath key", "engine_io_scene_texturepath.json",
-         "{\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"texturePath\":\"\","
+         std::string("{") + kSceneCamera + ",\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"texturePath\":\"\","
          "\"position\":[0,0,0],\"rotation\":[0,0,0]},\"environment\":{\"hdriPath\":\"textures/republique.exr\"},"
          "\"materialPath\":\"materials/clay.json\"}"},
         {"a misspelt environment key", "engine_io_scene_envtypo.json",
-         "{\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"position\":[0,0,0],\"rotation\":[0,0,0]},"
+         std::string("{") + kSceneCamera + ",\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"position\":[0,0,0],\"rotation\":[0,0,0]},"
          "\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lightEnable\":false},"
          "\"materialPath\":\"materials/clay.json\"}"},
         {"negative light colour", "engine_io_scene_negcolor.json",
@@ -584,11 +593,11 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
                "\"color\":[1,1,1],\"nits\":5.0,\"intensity\":5.0}]")},
         // A calibration target in lux: zero would black the sky, which lightEnabled false already says.
         {"a zero environment lux", "engine_io_scene_zerolux.json",
-         "{\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":0}}"},
+         std::string("{") + kSceneCamera + ",\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":0}}"},
         {"a negative environment lux", "engine_io_scene_neglux.json",
-         "{\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":-1}}"},
+         std::string("{") + kSceneCamera + ",\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":-1}}"},
         {"a string environment lux", "engine_io_scene_strlux.json",
-         "{\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":\"x\"}}"},
+         std::string("{") + kSceneCamera + ",\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":\"x\"}}"},
         // At 10 K Planck's law underflows at every visible wavelength: no luminance to normalise the light by.
         {"a blackbody kelvin too cold for Planck's law to leave visible luminance", "engine_io_scene_coldtemp.json",
          scene(",\"lights\":[{\"type\":\"quad\",\"position\":[0,0,0],\"rotation\":[0,0,0],\"size\":[1,1],"
@@ -680,7 +689,7 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
 PT_CHECK(scene_config_reads_every_light_shape, Fast, Exact) {
     const std::filesystem::path path = writeJson(
         "engine_io_scene_shapes.json",
-        "{\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":405.5},\"lights\":["
+        std::string("{") + kSceneCamera + ",\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":405.5},\"lights\":["
         "{\"type\":\"disk\",\"position\":[1,2,3],\"rotation\":[10,20,30],\"radius\":0.25,\"color\":[1,0.5,0.25],\"nits\":4.0,\"twoSided\":true,\"visible\":false},"
         "{\"type\":\"sphere\",\"position\":[0,1,0],\"rotation\":[0,0,0],\"radius\":0.5,\"kelvin\":6504,\"illuminant\":\"daylight\",\"nits\":2.0},"
         "{\"type\":\"mesh\",\"position\":[0,0,1],\"rotation\":[0,90,0],\"gltfPath\":\"mesh.gltf\","
@@ -726,7 +735,7 @@ std::string quadLight(const std::string& keys) {
 // A scene of lights alone, written beside its CSVs: the scratch directory is the asset root they resolve against.
 std::optional<pathtracer::config::SceneConfig> loadLightScene(const char* name, const std::string& lights) {
     const std::filesystem::path path =
-        writeJson(name, "{\"environment\":{\"hdriPath\":\"textures/republique.exr\"},\"lights\":[" + lights + "]}");
+        writeJson(name, std::string("{") + kSceneCamera + ",\"environment\":{\"hdriPath\":\"textures/republique.exr\"},\"lights\":[" + lights + "]}");
     std::optional<pathtracer::config::SceneConfig> scene = pathtracer::config::loadSceneConfig(path.string(), scratchPath("").string());
     std::filesystem::remove(path);
     return scene;
@@ -1022,10 +1031,22 @@ PT_CHECK(profile_config_rejects_malformed_input, Fast, Exact) {
         const char* file;
         std::string text;
     };
+    const nlohmann::json shipped = shippedProfile();
+    // The pose and clips are the scene's: left in the profile they would be ignored, so each is refused, as a misspelt key is.
+    const auto cameraKey = [&](const char* key, const nlohmann::json& value) {
+        nlohmann::json edited = shipped;
+        edited["camera"][key] = value;
+        return edited.dump();
+    };
     const std::vector<Case> cases = {
         {"not JSON at all", "engine_io_profile_notjson.json", "{ nope"},
         {"empty file", "engine_io_profile_empty.json", ""},
         {"JSON array where an object is required", "engine_io_profile_array.json", "[]"},
+        {"a camera position", "engine_io_profile_position.json", cameraKey("position", {0, 0, 0})},
+        {"a camera rotation", "engine_io_profile_rotation.json", cameraKey("rotation", {0, 0, 0})},
+        {"a camera nearClip", "engine_io_profile_nearclip.json", cameraKey("nearClip", 0.01)},
+        {"a camera farClip", "engine_io_profile_farclip.json", cameraKey("farClip", 100)},
+        {"a misspelt camera key", "engine_io_profile_cameratypo.json", cameraKey("isso", 400)},
     };
 
     ctx.plan(static_cast<int>(cases.size()) + 1);
@@ -1071,8 +1092,7 @@ PT_CHECK(profile_config_render_display_settings, Fast, Exact) {
     // Each accepted row varies one key against the shipped profile, so the expectation assumes nothing about what the shipped depths are.
     const std::filesystem::path shippedPath = std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json";
     const std::optional<pathtracer::config::ProfileConfig> shippedConfig = pathtracer::config::loadProfileConfig(shippedPath.string());
-    std::ifstream shippedFile(shippedPath);
-    const nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    const nlohmann::json shipped = shippedProfile();
     ctx.plan(static_cast<int>(cases.size()) + 1);
     PT_EXPECT(ctx, shippedConfig.has_value(), "the shipped profile does not load, so no row below means anything");
     if (!shippedConfig) {
@@ -1135,9 +1155,7 @@ PT_CHECK(profile_config_camera_lens, Fast, Exact) {
         {"three coefficients instead of four", threeCoefficients, std::nullopt},
     };
 
-    const std::filesystem::path shippedPath = std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json";
-    std::ifstream shippedFile(shippedPath);
-    const nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    const nlohmann::json shipped = shippedProfile();
     ctx.plan(static_cast<int>(cases.size()));
     for (const Case& testCase : cases) {
         nlohmann::json edited = shipped;
@@ -1172,9 +1190,7 @@ PT_CHECK(profile_config_camera_pixel_lattice, Fast, Exact) {
         {"an unknown lattice name", "triangular", pathtracer::debug::AovId::Beauty, std::nullopt},
         {"no lattice at all", nlohmann::json(nullptr), pathtracer::debug::AovId::Beauty, std::nullopt},
     };
-    const std::filesystem::path shippedPath = std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json";
-    std::ifstream shippedFile(shippedPath);
-    const nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    const nlohmann::json shipped = shippedProfile();
     ctx.plan(static_cast<int>(cases.size()));
     for (const Case& testCase : cases) {
         nlohmann::json edited = shipped;
@@ -1201,8 +1217,7 @@ PT_CHECK(profile_config_default_aov_is_in_range, Fast, Exact) {
     };
 
     const std::filesystem::path shippedPath = std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json";
-    std::ifstream shippedFile(shippedPath);
-    nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    nlohmann::json shipped = shippedProfile();
     // Denoised rows need the square lattice, whatever the shipped profile authors.
     shipped["camera"]["pixelLattice"] = "square";
     ctx.plan(static_cast<int>(cases.size()) + 1);
@@ -1233,8 +1248,7 @@ PT_CHECK(profile_config_reads_the_pixel_probe_readout, Fast, Exact) {
         {"colour", PixelProbeReadout::Colour}, {"photometric", PixelProbeReadout::Photometric}, {"none", PixelProbeReadout::None},
         {"color", std::nullopt},               {1, std::nullopt},                                 {nullptr, std::nullopt},
     };
-    std::ifstream shippedFile(std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json");
-    const nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    const nlohmann::json shipped = shippedProfile();
     ctx.plan(static_cast<int>(cases.size()));
     for (const auto& [value, expected] : cases) {
         nlohmann::json edited = shipped;
@@ -1258,8 +1272,7 @@ PT_CHECK(profile_config_reads_the_render_mode, Fast, Exact) {
         {"progressive", RenderMode::Progressive}, {"offline", RenderMode::Offline}, {"Offline", std::nullopt},
         {1, std::nullopt},                        {nullptr, std::nullopt},
     };
-    std::ifstream shippedFile(std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json");
-    const nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    const nlohmann::json shipped = shippedProfile();
     ctx.plan(static_cast<int>(cases.size()) + 3);
     const auto load = [](const nlohmann::json& edited) {
         const std::filesystem::path path = writeJson("engine_io_profile_render_mode.json", edited.dump());
@@ -1302,8 +1315,7 @@ PT_CHECK(profile_config_bloom_strength_is_in_range, Fast, Exact) {
     };
 
     const std::filesystem::path shippedPath = std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json";
-    std::ifstream shippedFile(shippedPath);
-    const nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    const nlohmann::json shipped = shippedProfile();
     ctx.plan(static_cast<int>(cases.size()) + 1);
     PT_EXPECT(ctx, pathtracer::config::loadProfileConfig(shippedPath.string()).has_value(),
                   "the shipped profile does not load, so no row below means anything");
@@ -1340,8 +1352,7 @@ PT_CHECK(profile_config_ao_max_distance, Fast, Exact) {
     const std::filesystem::path shippedPath = std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json";
     const std::optional<pathtracer::config::ProfileConfig> shippedConfig =
         pathtracer::config::loadProfileConfig(shippedPath.string());
-    std::ifstream shippedFile(shippedPath);
-    const nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    const nlohmann::json shipped = shippedProfile();
     ctx.plan(static_cast<int>(cases.size()) + 1);
     PT_EXPECT(ctx, shippedConfig.has_value(), "the shipped profile does not load, so no row below means anything");
     if (!shippedConfig) {
@@ -1381,8 +1392,7 @@ PT_CHECK(profile_config_monitor_samples_per_second, Fast, Exact) {
         cases.push_back({"samplesPerSecond " + (bad.is_null() ? std::string("missing") : bad.dump()), bad, false});
     }
     const std::filesystem::path shippedPath = std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json";
-    std::ifstream shippedFile(shippedPath);
-    const nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    const nlohmann::json shipped = shippedProfile();
     ctx.plan(static_cast<int>(cases.size()) + 1);
     const std::optional<pathtracer::config::ProfileConfig> shippedConfig = pathtracer::config::loadProfileConfig(shippedPath.string());
     PT_EXPECT(ctx, shippedConfig.has_value() && shippedConfig->performanceMonitor.samplesPerSecond > 0.0F,
@@ -1461,8 +1471,7 @@ PT_CHECK(profile_config_integer_counts, Fast, Exact) {
     const std::filesystem::path shippedPath = std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json";
     const std::optional<pathtracer::config::ProfileConfig> shippedConfig =
         pathtracer::config::loadProfileConfig(shippedPath.string());
-    std::ifstream shippedFile(shippedPath);
-    const nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    const nlohmann::json shipped = shippedProfile();
     // A capped frame must end on a complete round: replicates of samplesPerPixel + 1 cannot divide a positive samplesPerPixel.
     const int shippedSamples = shipped["pathTracer"]["samplesPerPixel"].get<int>();
     cases.push_back({"replicates not dividing samplesPerPixel",
@@ -1705,7 +1714,9 @@ PT_CHECK(json_float_reads_refuse_float_overflow, Fast, Exact) {
     };
     const nlohmann::json light = {{"type", "quad"},      {"position", {0, 0, 0}}, {"rotation", {0, 0, 0}}, {"size", {1, 1}},
                                   {"color", {1, 1, 1}}, {"nits", 5.0}};
+    const nlohmann::json camera = {{"position", {0, 0, 9}}, {"rotation", {0, 0, 0}}, {"nearClip", 0.01}, {"farClip", 100}};
     const nlohmann::json scene = {
+        {"camera", camera},
         {"model", {{"gltfPath", "geometry/cornell/cornell_v001.gltf"}, {"position", {0, 0, 0}}, {"rotation", {0, 0, 0}}}},
         {"environment", {{"hdriPath", "textures/republique.exr"}, {"lux", 405.6}}},
         {"materialPath", "materials/clay.json"},
@@ -1728,25 +1739,25 @@ PT_CHECK(json_float_reads_refuse_float_overflow, Fast, Exact) {
         },
         kDefaultMaterial);
     const nlohmann::json texturedScene = {
+        {"camera", camera},
         {"model", {{"gltfPath", "geometry/cornell/cornell_v001.gltf"}, {"position", {0, 0, 0}}, {"rotation", {0, 0, 0}}}},
         {"environment", {{"hdriPath", "textures/republique.exr"}}},
         {"materialPath", "materials/clay.json"},
         {"textures", {{"node", {{"geometry_normal", {{"bump", {{"path", "height.exr"}, {"height", 0.005}}}}}}}}}};
-    std::ifstream shippedProfile(std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json");
     std::vector<Loader> allLoaders = {
         {"loadSceneConfig", scene,
          [](const std::string& path) { return pathtracer::config::loadSceneConfig(path, ASSET_ROOT_DIR).has_value(); },
          {"/model/position/0", "/model/rotation/1", "/lights/0/position/2", "/lights/0/rotation/0", "/lights/0/size/1",
-          "/lights/0/color/0", "/lights/0/nits", "/environment/lux"}},
+          "/lights/0/color/0", "/lights/0/nits", "/environment/lux", "/camera/position/0", "/camera/rotation/0", "/camera/rotation/2",
+          "/camera/nearClip", "/camera/farClip"}},
         {"loadSceneConfig bump", texturedScene,
          [](const std::string& path) { return pathtracer::config::loadSceneConfig(path, ASSET_ROOT_DIR).has_value(); },
          {"/textures/node/geometry_normal/bump/height"}},
         {"loadMaterialConfig", material,
          [](const std::string& path) { return pathtracer::config::loadMaterialConfig(path, ASSET_ROOT_DIR).has_value(); }, {}},
-        {"loadProfileConfig", nlohmann::json::parse(shippedProfile),
+        {"loadProfileConfig", shippedProfile(),
          [](const std::string& path) { return pathtracer::config::loadProfileConfig(path).has_value(); },
-         {"/camera/position/0", "/camera/rotation/0", "/camera/rotation/2", "/camera/focalLengthMm", "/camera/nearClip",
-          "/camera/farClip", "/camera/aperture", "/camera/shutterSeconds", "/camera/iso", "/camera/lens/radialCoefficients/3",
+         {"/camera/focalLengthMm", "/camera/aperture", "/camera/shutterSeconds", "/camera/iso", "/camera/lens/radialCoefficients/3",
           "/camera/lens/maxFieldOfViewDegrees", "/controls/flySpeedMetersPerSecond", "/controls/orbitSensitivityDegPerPixel",
           "/render/renderScale", "/render/interactiveRenderScale", "/render/bloomStrength", "/pathTracer/aoMaxDistance",
           "/performanceMonitor/samplesPerSecond"}},
@@ -2172,9 +2183,7 @@ PT_CHECK(profile_config_denoiser, Fast, Exact) {
         int defaultAov;
         bool accepted;
     };
-    const std::filesystem::path shippedPath = std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json";
-    std::ifstream shippedFile(shippedPath);
-    nlohmann::json shipped = nlohmann::json::parse(shippedFile);
+    nlohmann::json shipped = shippedProfile();
     // Denoised rows need the square lattice, whatever the shipped profile authors.
     shipped["camera"]["pixelLattice"] = "square";
     const nlohmann::json block = shipped["denoiser"];

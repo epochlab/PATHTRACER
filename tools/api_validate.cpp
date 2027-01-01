@@ -988,7 +988,7 @@ PT_CHECK(disabled_denoiser_refuses_denoised_and_leaves_beauty, Fast, Exact) {
 PT_CHECK(open_takes_the_profile_and_scene_camera, Fast, Exact) {
     ctx.plan(1);
     nlohmann::json authored = cornellScene();
-    authored["camera"] = {{"position", {0.1F, -0.2F, 0.3F}}, {"rotation", {-24.0F, 33.0F, 5.0F}}, {"farClip", 10.0F}};
+    authored["camera"] = {{"position", {0.1F, -0.2F, 0.3F}}, {"rotation", {-24.0F, 33.0F, 5.0F}}, {"nearClip", 0.5F}, {"farClip", 10.0F}};
     const std::filesystem::path root = posedAssetRoot("engine_api_scene_camera_assets", authored);
     const std::optional<pathtracer::config::ProfileConfig> profile =
         pathtracer::config::loadProfileConfig((root / "config" / "profile.json").string());
@@ -996,13 +996,14 @@ PT_CHECK(open_takes_the_profile_and_scene_camera, Fast, Exact) {
         pathtracer::config::loadSceneConfig((root / "scenes" / "posed.json").string(), root.string());
     std::string error;
     const auto renderer = pathtracer::api::HeadlessRenderer::open(root.string(), "scenes/posed.json", error);
-    PT_EXPECT(ctx, profile && scene && scene->camera && renderer && renderer->defaultWidth() == profile->render.width &&
+    PT_EXPECT(ctx, profile && scene && renderer && renderer->defaultWidth() == profile->render.width &&
                        renderer->defaultHeight() == profile->render.height &&
                        renderer->defaultSamples() == profile->pathTracer.samplesPerPixel &&
-                       renderer->defaultCamera().position() == scene->camera->position &&
-                       renderer->defaultCamera().rotationDegrees() == scene->camera->rotation &&
-                       renderer->defaultCamera().farClip() == scene->camera->farClip,
-              "open() did not take profile.json's size and samples and the scene's pose: " + error);
+                       renderer->defaultCamera().position() == scene->camera.position &&
+                       renderer->defaultCamera().rotationDegrees() == scene->camera.rotation &&
+                       renderer->defaultCamera().nearClip() == scene->camera.nearClip &&
+                       renderer->defaultCamera().farClip() == scene->camera.farClip,
+              "open() did not take profile.json's size and samples and the scene's pose and clips: " + error);
     std::filesystem::remove_all(root);
 }
 

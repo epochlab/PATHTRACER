@@ -157,13 +157,13 @@ std::optional<RenderConfig> parseRenderOutput(const nlohmann::json& render, cons
 
 // The camera block in field order, then lens, lattice and acceptance. Ranges need the film back, so Camera::validate runs on the whole.
 std::optional<CameraConfig> parseCamera(const nlohmann::json& camera, const std::string& path) {
+    if (!onlyKnownKeys(camera, {"filmBackPreset", "focalLengthMm", "aperture", "shutterSeconds", "iso", "lens", "pixelLattice", "acceptanceAngleDegrees"},
+                       path, "loadProfileConfig", "camera")) {
+        return std::nullopt;
+    }
     CameraConfig config{
-        camera.at("position").get<glm::vec3>(),
-        camera.at("rotation").get<glm::vec3>(),
         camera.at("filmBackPreset").get<std::string>(),
         toFloat(camera.at("focalLengthMm")),
-        toFloat(camera.at("nearClip")),
-        toFloat(camera.at("farClip")),
         toFloat(camera.at("aperture")),
         toFloat(camera.at("shutterSeconds")),
         toFloat(camera.at("iso")),
@@ -403,6 +403,18 @@ std::optional<std::vector<pathtracer::scene::Camera::FilmBackPreset>> loadFilmBa
         std::cerr << "loadFilmBackPresets: " << path << ": " << e.what() << '\n';
         return std::nullopt;
     }
+}
+
+std::optional<std::size_t> defaultFilmBackIndex(const std::vector<pathtracer::scene::Camera::FilmBackPreset>& presets,
+                                                const CameraConfig& camera, std::string& error) {
+    const auto preset = std::find_if(presets.begin(), presets.end(), [&](const pathtracer::scene::Camera::FilmBackPreset& candidate) {
+        return candidate.name == camera.defaultFilmBackPresetName;
+    });
+    if (preset == presets.end()) {
+        error = "the profile's filmBackPreset \"" + camera.defaultFilmBackPresetName + "\" not found in sensor.json";
+        return std::nullopt;
+    }
+    return static_cast<std::size_t>(preset - presets.begin());
 }
 
 }  // namespace pathtracer::config

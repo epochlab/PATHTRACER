@@ -3,6 +3,17 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Camera pose and clips belong to the scene
+
+- feat!: a scene's `camera` block is required and gains `nearClip`, beside `position`, `rotation` and `farClip`. The shipped scenes
+  carry the profile's former 0.01. A scene without the block, or without either clip, is refused.
+- feat!: `profile.json`'s `camera` loses `position`, `rotation`, `nearClip` and `farClip`, and refuses any key it does not read, so a
+  leftover pose or a misspelt key is an error. It keeps the film back, lens, exposure, lattice and acceptance angle.
+- refactor: `applySceneCamera` is removed: the viewer and `HeadlessRenderer` build the camera from the scene's and profile's halves.
+- refactor: the viewer and `HeadlessRenderer` find the profile's film back by one shared `defaultFilmBackIndex`.
+- note: the pose sits in the scene file as in glTF 2.0 and pbrt-v4, and clips in the scene as in glTF. Both formats also put the field
+  of view there, where ours follows from the profile's lens and film.
+
 ## Many-light sampling
 
 - feat: next event estimation picks its light by a light tree (Conty Estevez and Kulla 2018), by brightness, distance and facing, where

@@ -27,6 +27,7 @@
     "camera": {
         "position": [0.0, 0.0, 2200.0],
         "rotation": [0.0, 0.0, 0.0],
+        "nearClip": 0.01,
         "farClip": 4000.0
     }
 }
