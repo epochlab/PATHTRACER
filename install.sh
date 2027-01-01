@@ -7,21 +7,24 @@ die() {
     exit 1
 }
 
-usage="usage: ./install.sh [--test]"
+usage="usage: ./install.sh [--test] [--minimal]"
 run_tests=false
-case "$#:${1-}" in
-    0:) ;;
-    1:--test) run_tests=true ;;
-    1:-h | 1:--help)
-        echo "${usage}"
-        exit 0
-        ;;
-    *) die "${usage}" ;;
-esac
+fetch_assets=ON
+for argument in "$@"; do
+    case "${argument}" in
+        --test) run_tests=true ;;
+        --minimal) fetch_assets=OFF ;;
+        -h | --help)
+            echo "${usage}"
+            exit 0
+            ;;
+        *) die "${usage}" ;;
+    esac
+done
 
 packages=(
     cmake glfw glew glm imath openexr opencolorio embree open-image-denoise openvdb boost
-    libpng libtiff jpeg-turbo freetype fmt robin-map
+    libpng libtiff jpeg-turbo freetype fmt robin-map cppcheck
 )
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -52,7 +55,8 @@ brew_prefix="$(brew --prefix)"
 jobs="$(sysctl -n hw.logicalcpu)"
 echo "==> Build on ${jobs} cores"
 # Homebrew's prefix first: CMake also searches PATH's prefixes, where an active Conda environment carries its own zlib and libjpeg.
-cmake -S . -B build -DPython3_EXECUTABLE="${python}" -DCMAKE_PREFIX_PATH="${brew_prefix}"
+cmake -S . -B build -DPython3_EXECUTABLE="${python}" -DCMAKE_PREFIX_PATH="${brew_prefix}" \
+    -DPATHTRACER_FETCH_ASSETS="${fetch_assets}"
 cmake --build build --parallel "${jobs}"
 
 if [[ "${run_tests}" == true ]]; then

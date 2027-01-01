@@ -10,9 +10,11 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -42,6 +44,7 @@
 #include "pathtracer/scene/gltf_loader.h"
 #include "pathtracer/scene/shading_scene.h"
 #include "tangent_mesh.h"
+#include "utah_mesh.h"
 
 namespace {
 
@@ -2106,6 +2109,56 @@ PT_CHECK(gltf_generated_tangents_agree_with_the_analytic_torus, Fast, Exact) {
     PT_EXPECT(ctx, rightHanded > 0 && rightHanded == leftHanded, "the torus does not carry both handednesses equally");
     PT_EXPECT(ctx, handednessMismatches == 0, "a generated tangent's handedness disagrees with the analytic frame");
     PT_EXPECT(ctx, outsideBound == 0, "a generated tangent is further from dP/du than the mesh's chords allow");
+}
+
+// The fetched teapot is a closed, outward-facing solid of the published height and topology, at whatever resolution profile.json asks.
+PT_CHECK(gltf_utah_teapot_is_a_closed_solid, Fast, Exact) {
+    const std::filesystem::path assets(ASSET_ROOT_DIR);
+    const std::filesystem::path mesh = assets / tools::utah::kMeshPath;
+    if (!std::filesystem::exists(mesh)) {
+        ctx.skip("built without PATHTRACER_FETCH_ASSETS");
+        return;
+    }
+    ctx.plan(5);
+    const std::optional<pathtracer::scene::LoadedModel> teapot = pathtracer::scene::loadGltf(mesh.string());
+    PT_EXPECT(ctx, teapot && !teapot->worldTriangles.empty(), "the Utah teapot did not load");
+    if (!teapot || teapot->worldTriangles.empty()) {
+        return;
+    }
+    using Point = std::array<float, 3>;
+    std::set<Point> points;
+    std::map<std::pair<Point, Point>, int> edges;
+    int inward = 0;
+    float low = std::numeric_limits<float>::max();
+    float high = std::numeric_limits<float>::lowest();
+    for (std::size_t i = 0; i < teapot->worldTriangles.size(); ++i) {
+        const pathtracer::scene::Triangle& face = teapot->worldTriangles[i];
+        const pathtracer::scene::ShadingTriangle& shading = teapot->shadingTriangles[i];
+        const glm::vec3 normals = shading.v0.normal + shading.v1.normal + shading.v2.normal;
+        inward += glm::dot(glm::cross(face.v1 - face.v0, face.v2 - face.v0), normals) > 0.0F ? 0 : 1;
+        const std::array<Point, 3> corners{Point{face.v0.x, face.v0.y, face.v0.z}, Point{face.v1.x, face.v1.y, face.v1.z},
+                                           Point{face.v2.x, face.v2.y, face.v2.z}};
+        for (std::size_t c = 0; c < corners.size(); ++c) {
+            points.insert(corners[c]);
+            ++edges[{corners[c], corners[(c + 1) % corners.size()]}];
+            low = std::min(low, corners[c][1]);
+            high = std::max(high, corners[c][1]);
+        }
+    }
+    PT_EXPECT(ctx, inward == 0, "a teapot face winds against its vertex normals");
+    const auto open = std::count_if(edges.begin(), edges.end(), [&edges](const auto& edge) {
+        const auto opposite = edges.find({edge.first.second, edge.first.first});
+        return edge.second != 1 || opposite == edges.end() || opposite->second != 1;
+    });
+    PT_EXPECT(ctx, open == 0, "the teapot's surface is open: " + std::to_string(open) + " edges lack one opposite partner");
+    // Euler-Poincare, V - E + F = 2 - 2g a part: the lid is a sphere (2); handle loop and spout bore make the body genus 2 (-2).
+    const auto euler = static_cast<std::ptrdiff_t>(points.size()) - static_cast<std::ptrdiff_t>(edges.size() / 2) +
+                       static_cast<std::ptrdiff_t>(teapot->worldTriangles.size());
+    PT_EXPECT(ctx, euler == 0, "the teapot's Euler characteristic is " + std::to_string(euler) + ", not a lid's 2 plus a body's -2");
+    // Crow 1987 tabulates the control points of Blinn's teapot, standing on 0 with its knob topping out at 3.15.
+    const float height = 3.15F * tools::utah::settings(assets / "config/profile.json").metresPerUnit;
+    PT_EXPECT(ctx, low == 0.0F && std::abs(high - height) <= height * 2.0F * std::numeric_limits<float>::epsilon(),
+              "the teapot spans y " + std::to_string(low) + " to " + std::to_string(high) + ", not 0 to " + std::to_string(height));
 }
 
 }  // namespace

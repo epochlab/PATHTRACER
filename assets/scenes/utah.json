@@ -1,0 +1,17 @@
+{
+    "model": {
+        "gltfPath": "geometry/utah/utah_2026.gltf",
+        "position": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0]
+    },
+    "environment": {
+        "hdriPath": "textures/republique.exr",
+        "lux": 405.6
+    },
+    "materialPath": "materials/clay.json",
+    "camera": {
+        "position": [1.1, 1.03, 1.7],
+        "rotation": [-24.0, 33.0, 0.0],
+        "farClip": 10.0
+    }
+}

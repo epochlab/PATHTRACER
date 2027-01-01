@@ -3,6 +3,25 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Utah teapot and WDAS cloud scenes
+
+- feat: `utah.json` and `cloud.json` return, and a fresh clone renders them: the build fetches their geometry, each file held to a
+  pinned SHA-256. No geometry is committed.
+- feat: `tools/fetch_asset.py` takes the cloud's quarter-resolution grid, 47 MB, out of Disney's 3 GB zip by HTTP range requests.
+- feat: `tools/utah_mesh.cpp` writes the 2026 Utah Teapot (Yuksel) as glTF. The model is published only as its page's WebAssembly
+  generator, which runs in macOS's own JavaScriptCore. `profile.json`'s `utahMesh` sets `resolution` and `metresPerUnit`; the source
+  states no unit, and 0.1 is the scale the scene's camera was authored for.
+- fix: vertices on the teapot's symmetry plane that differed by rounding, about 1e-7, are set to 0, which closes its surface.
+- feat: `./install.sh --minimal` (CMake `PATHTRACER_FETCH_ASSETS=OFF`) builds without the downloads; the checks that need them skip.
+- build: `install.sh` installs `cppcheck`.
+- build: Python 3.11 or later is required, no longer optional.
+- test: the teapot is a closed, outward-facing solid with the topology of a pot and lid and Crow's 1987 height; the cloud's centroid is
+  where `cloud.json` places it; both scenes render; the fetcher is tested against a loopback server.
+- change: `profile.json` renders 1024x512 at 64 samples by default, from 64x32 at 16.
+- docs: the README lists the scenes and installer options, credits both models, and covers remote viewing over SSH.
+- note: cornell and macbeth are bit-identical to before in Beauty and every AOV but Pixel Cost, which is wall time. At 1024x512 on an
+  M1, teapot passes take 0.12 s and cloud passes 0.59 s.
+
 ## One-command setup
 
 - feat: `./install.sh` takes a macOS clone to a built renderer: missing Homebrew packages, submodules, the `pt` Conda environment

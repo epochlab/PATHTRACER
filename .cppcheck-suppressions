@@ -23,3 +23,9 @@ useStlAlgorithm
 
 # spawnQuiet builds posix_spawn's argv (char* const[]), so the loop must hand out mutable data(); a const ref does not compile.
 constVariableReference:*/bench_compare.cpp
+
+# normals is null only when disc is false, and the same const disc guards its one use; cppcheck assumes the two reads differ.
+nullPointer:*/embree_accel.cpp
+
+# together[i].data() is each element's own buffer, later filled to the size it was given; cppcheck takes it for an address of together.
+objectIndex:*/api_validate.cpp
