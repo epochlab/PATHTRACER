@@ -3014,7 +3014,9 @@ PT_CHECK(shadow_matte, Slow, Statistical) {
         float beauty;
     };
     const auto read = [&](const TestScene& floor, const std::vector<pathtracer::scene::QuadLight>& quads, const Material* wall,
-                          std::uint32_t scramble = 7U) -> std::optional<Reading> {
+                          std::uint32_t scramble = 7U, int lightCandidates = 1) -> std::optional<Reading> {
+        PathTraceSettings settings = makeSettings(0, 999);
+        settings.lightCandidates = lightCandidates;
         TestScene scene = floor;
         std::vector<int> instanceLightIndex(scene.instances.size(), -1);
         for (std::size_t i = 0; i < quads.size(); ++i) {
@@ -3029,8 +3031,7 @@ PT_CHECK(shadow_matte, Slow, Statistical) {
         }
         const pathtracer::scene::PathTraceResult result =
             renderPassWithLights(scene, instanceLightIndex, std::vector<pathtracer::scene::AreaLight>(quads.begin(), quads.end()),
-                                 /*env=*/nullptr,
-                                 makeSettings(0, 999), *accel, pool, false, scramble);
+                                 /*env=*/nullptr, settings, *accel, pool, false, scramble);
         pathtracer::debug::FilterInput input{result.beauty};
         input.shadowLost = &result.shadowLost;
         input.shadowUnoccluded = &result.shadowUnoccluded;
@@ -3059,18 +3060,21 @@ PT_CHECK(shadow_matte, Slow, Statistical) {
     }};
     bool ok = true;
     for (const Row& row : rows) {
-        const std::optional<Reading> reading = read(*row.floor, row.quads, row.wall);
-        if (!reading.has_value()) {
-            PT_EXPECT(ctx, false, "failed to build the Embree shadow scene");
-            return;
-        }
-        std::cout << "  " << row.name << "   shadow " << reading->shadow << "   unoccluded " << reading->unoccluded << '\n';
-        const bool shadowOk = reading->shadow == row.shadow;
-        const bool unoccludedOk = row.lit ? reading->unoccluded > 0.0F : reading->unoccluded == 0.0F;
-        if (!shadowOk || !unoccludedOk) {
-            std::cerr << "integrator_validate: FAILED shadow matte, " << row.name << " -- shadow " << reading->shadow
-                      << ", unoccluded " << reading->unoccluded << '\n';
-            ok = false;
+        // The lanes share the kept candidate's scale, so their ratio is as exact resampled as drawn alone.
+        for (const int lightCandidates : {1, 4}) {
+            const std::optional<Reading> reading = read(*row.floor, row.quads, row.wall, 7U, lightCandidates);
+            if (!reading.has_value()) {
+                PT_EXPECT(ctx, false, "failed to build the Embree shadow scene");
+                return;
+            }
+            std::cout << "  " << row.name << ", of " << lightCandidates << "   shadow " << reading->shadow << "   unoccluded " << reading->unoccluded << '\n';
+            const bool shadowOk = reading->shadow == row.shadow;
+            const bool unoccludedOk = row.lit ? reading->unoccluded > 0.0F : reading->unoccluded == 0.0F;
+            if (!shadowOk || !unoccludedOk) {
+                std::cerr << "integrator_validate: FAILED shadow matte, " << row.name << ", of " << lightCandidates << " -- shadow "
+                          << reading->shadow << ", unoccluded " << reading->unoccluded << '\n';
+                ok = false;
+            }
         }
     }
 
@@ -3112,19 +3116,25 @@ PT_CHECK(shadow_matte_penumbra, Slow, Statistical) {
         float blockerHeight;
         float blockerNear;
         float blockerFar;
+        int lightCandidates;
     };
     // A small far light and a large near one: the ratio holds whatever solid angle the light subtends.
-    const std::array<Row, 2> rows{{
-        {"small far light", makeOverheadLight(), 1.45F, 0.4F, 1.0F},
-        {"large near light", {glm::vec3(0.4F, -1.5F, 0.5F), glm::vec3(0.0F, 3.0F, 0.0F), glm::vec3(3.0F, 0.0F, 0.0F), tools::fixtures::greyEmission(3.0F)},
-         0.45F, 0.35F, 1.4F},
+    const pathtracer::scene::QuadLight nearLight{glm::vec3(0.4F, -1.5F, 0.5F), glm::vec3(0.0F, 3.0F, 0.0F), glm::vec3(3.0F, 0.0F, 0.0F),
+                                                 tools::fixtures::greyEmission(3.0F)};
+    const std::array<Row, 4> rows{{
+        {"small far light", makeOverheadLight(), 1.45F, 0.4F, 1.0F, 1},
+        {"small far light, of 4", makeOverheadLight(), 1.45F, 0.4F, 1.0F, 4},
+        {"large near light", nearLight, 0.45F, 0.35F, 1.4F, 1},
+        {"large near light, of 4", nearLight, 0.45F, 0.35F, 1.4F, 4},
     }};
     const glm::vec3 normal(0.0F, 0.0F, 1.0F);
     const glm::vec4 tangent(1.0F, 0.0F, 0.0F, 1.0F);
     ctx.plan(static_cast<int>(rows.size()));
     const double t = tools::stats::studentTTwoSided(ctx.alpha(), tools::stats::kReplicates - 1);
     const Camera camera = makePointCamera();
+    PathTraceSettings settings = perReplicate(makeSettings(0, 999));
     for (const Row& row : rows) {
+        settings.lightCandidates = row.lightCandidates;
         const pathtracer::scene::QuadLight& light = row.light;
         TestScene scene = makeLambertianFloor();
         std::vector<int> instanceLightIndex(scene.instances.size(), -1);
@@ -3159,7 +3169,7 @@ PT_CHECK(shadow_matte_penumbra, Slow, Statistical) {
         const std::uint64_t seed = ctx.subSeed(row.name);
         for (int r = 0; r < tools::stats::kReplicates; ++r) {
             const pathtracer::scene::PathTraceResult result =
-                renderPassWithLights(scene, instanceLightIndex, quads, /*env=*/nullptr, perReplicate(makeSettings(0, 999)), *accel, pool,
+                renderPassWithLights(scene, instanceLightIndex, quads, /*env=*/nullptr, settings, *accel, pool,
                                      /*showSky=*/false, static_cast<std::uint32_t>(seed + static_cast<std::uint64_t>(r)), camera);
             lostReadings[static_cast<std::size_t>(r)] = centreMean(result.shadowLost).x;
             unoccludedReadings[static_cast<std::size_t>(r)] = centreMean(result.shadowUnoccluded).x;
@@ -4173,11 +4183,12 @@ PT_CHECK(drawn_emitters_match_bounces_alone, Slow, Statistical) {
     const Camera camera = makePointCamera();
     PathTraceSettings settings = makeSettings(1, 999);
     settings.samplesPerPass = 64;  // bounces alone are noisy: this holds each band under 3% of the reading
-    ctx.plan(static_cast<int>(rows.size()) * 2);
+    ctx.plan(static_cast<int>(rows.size()) * 3);
     for (const Row& row : rows) {
         const LitScene& lit = row.lit;
         std::optional<EmbreeAccel> accel = EmbreeAccel::build(lit.scene.worldTriangles, lit.shapes);
-        const auto read = [&](bool drawn, const char* label) {
+        const auto read = [&](bool drawn, const char* label, int lightCandidates = 1) {
+            settings.lightCandidates = lightCandidates;
             return replicatedScalar(ctx.subSeed(std::string(row.name) + label), [&](std::uint32_t scramble) {
                 return static_cast<double>(pathtracer::scene::luminance(
                     Rgb(centreMean(renderPassWithLights(lit.scene, lit.instanceLightIndex, row.lights, row.env, settings, *accel, pool,
@@ -4186,6 +4197,7 @@ PT_CHECK(drawn_emitters_match_bounces_alone, Slow, Statistical) {
             });
         };
         const tools::stats::Welford drawn = read(true, " drawn");
+        const tools::stats::Welford resampled = read(true, " resampled", 4);
         const tools::stats::Welford found = read(false, " found");
         const tools::stats::Band band = tools::stats::differenceBand(drawn, found, ctx.alpha());
         char detail[224];
@@ -4193,8 +4205,106 @@ PT_CHECK(drawn_emitters_match_bounces_alone, Slow, Statistical) {
                       drawn.standardError(), found.mean(), found.standardError(), band.halfWidth());
         std::cout << "  " << detail << '\n';
         PT_EXPECT(ctx, band.contains(drawn.mean() - found.mean()), detail);
+        const tools::stats::Band resampledBand = tools::stats::differenceBand(resampled, found, ctx.alpha());
+        std::snprintf(detail, sizeof(detail), "%s: one of 4 %.5f (SE %.1e), by bounces alone %.5f, band +/-%.1e", row.name, resampled.mean(),
+                      resampled.standardError(), found.mean(), resampledBand.halfWidth());
+        std::cout << "  " << detail << '\n';
+        PT_EXPECT(ctx, resampledBand.contains(resampled.mean() - found.mean()), detail);
         PT_EXPECT(ctx, drawn.standardError() < found.standardError(), std::string(row.name) + ": drawing the emitters is no better than finding them");
     }
+}
+
+// Resampling changes which light a shadow ray tests, never the image: one of 8 candidates against one of 1, over every lobe.
+PT_CHECK(resampled_lights_match_one_candidate, Slow, Statistical) {
+    constexpr int kCandidates = 8;
+    constexpr float kTilt = 0.6F;
+    constexpr int kWarmupPasses = 4;
+    const std::filesystem::path map = std::filesystem::temp_directory_path() / "engine_integrator_resampled_normal_map.exr";
+    const glm::vec3 texel = 0.5F * (glm::vec3(0.0F, std::sin(kTilt), std::cos(kTilt)) + 1.0F);
+    if (!pathtracer::gfx::writeExr(map.string(), {1, 1, pathtracer::gfx::kRgbChannels, {texel.x, texel.y, texel.z}},
+                                   pathtracer::gfx::ImageRole::Data)) {
+        ctx.recordFailure("writeExr", map.string(), __FILE__, __LINE__);
+        return;
+    }
+    TestScene normalMapped = makeQuadScene(0.4F);
+    normalMapped.instances[0].material.geometryNormal.map = pathtracer::gfx::openTexture(
+        map.string(), pathtracer::gfx::kRgbChannels, pathtracer::gfx::ImageRole::Data, pathtracer::gfx::TextureWrap::Repeat, std::nullopt, 0);
+    const auto coated = [](Material& material) { material.coatWeight = 1.0F; material.coatRoughness = 0.3F; };
+    const auto roughSheet = [](Material& material) { material.transmissionWeight = 1.0F; material.geometryThinWalled = true; };
+    // Above, beside and below, of unlike size and brightness: each vertex has dim, bright, near, far and hidden lights to pick among.
+    const std::vector<pathtracer::scene::AreaLight> lights = {
+        makeDiskLight(glm::vec3(1.5F, 0.0F, 2.0F), glm::vec3(0.0F, 0.0F, -1.0F), 0.2F, false),
+        makeDiskLight(glm::vec3(-2.0F, 0.5F, 1.5F), glm::vec3(1.0F, 0.0F, 0.0F), 0.6F, true),
+        pathtracer::scene::SphereLight{glm::vec3(0.0F, 2.0F, 1.2F), glm::mat3(1.0F), 0.3F, tools::fixtures::greyEmission(20.0F)},
+        pathtracer::scene::SphereLight{glm::vec3(0.5F, -0.5F, -2.5F), glm::mat3(1.0F), 0.5F, tools::fixtures::greyEmission(6.0F)},
+        // A mesh light's two faces, down at the floor and clear of the camera's axis.
+        pathtracer::scene::MeshLight({Triangle{glm::vec3(-1.6F, -1.8F, 1.8F), glm::vec3(-1.6F, -1.0F, 1.8F), glm::vec3(-0.8F, -1.8F, 1.8F)},
+                                      Triangle{glm::vec3(-0.8F, -1.0F, 1.8F), glm::vec3(-0.8F, -1.8F, 1.8F), glm::vec3(-1.6F, -1.0F, 1.8F)}},
+                                     tools::fixtures::greyEmission(3.0F), false)};
+    const EnvironmentMap sky = makeUniformEnvironment();
+    struct Row {
+        const char* name;
+        TestScene scene;
+        bool guided = false;
+    };
+    const std::vector<Row> rows = {
+        {"matte floor", makeLambertianFloor()},
+        {"rough metal", withSurface(makeQuadScene(0.3F), metallic(1.0F))},
+        {"rough coat over a glossy base", withSurface(makeQuadScene(0.5F), coated)},
+        {"rough glass sphere, lit through", withSurface(makeSphereScene(0.5F), transmissive)},
+        {"rough thin sheet, lit from behind", withSurface(makeQuadScene(0.4F), roughSheet)},
+        {"normal-mapped gloss", normalMapped},
+        {"glossy corner, guided", makeCornerScene(0.35F), true},
+    };
+    constexpr std::array<const char*, 3> kLanes{"beauty", "unoccluded", "lost"};
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    ctx.plan((4 * static_cast<int>(rows.size())) + 1);
+    for (const Row& row : rows) {
+        const LitScene lit = withLights(row.scene, lights);
+        std::optional<EmbreeAccel> accel = EmbreeAccel::build(lit.scene.worldTriangles, lit.shapes);
+        if (!accel.has_value()) {
+            ctx.recordFailure("EmbreeAccel::build", row.name, __FILE__, __LINE__);
+            return;
+        }
+        const std::string name = row.name;
+        const auto read = [&](int lightCandidates) {
+            PathTraceSettings settings = perReplicate(makeSettings(3, 999));
+            settings.lightCandidates = lightCandidates;
+            settings.guideProbability = row.guided ? 0.5F : 0.0F;
+            pathtracer::scene::PathGuide guide;
+            const auto render = [&](std::uint32_t scramble) {
+                return renderPassWithLights(lit.scene, lit.instanceLightIndex, lights, &sky, settings, *accel, pool,
+                                            /*showSky=*/false, scramble, makeCamera(), kImageSize, kImageSize, &guide);
+            };
+            const std::uint64_t seed = ctx.subSeed(name + " of " + std::to_string(lightCandidates));
+            for (int w = 0; row.guided && w < kWarmupPasses; ++w) {
+                static_cast<void>(render(static_cast<std::uint32_t>(seed - 1 - static_cast<std::uint64_t>(w))));
+            }
+            return replicatedChannels(seed, [&](std::uint32_t scramble) {
+                const pathtracer::scene::PathTraceResult result = render(scramble);
+                return glm::vec3(pathtracer::scene::luminance(Rgb(centreMean(result.beauty))), centreMean(result.shadowUnoccluded).x,
+                                 centreMean(result.shadowLost).x);
+            });
+        };
+        const std::array<tools::stats::Welford, 3> one = read(1);
+        const std::array<tools::stats::Welford, 3> resampled = read(kCandidates);
+        for (std::size_t lane = 0; lane < kLanes.size(); ++lane) {
+            const double difference = resampled[lane].mean() - one[lane].mean();
+            const tools::stats::Band band = tools::stats::differenceBand(resampled[lane], one[lane], ctx.alpha());
+            char detail[256];
+            std::snprintf(detail, sizeof(detail), "%s %s: %.5f - %.5f = %+.2e vs +/- %.2e (SE ratio %.2f)", row.name, kLanes[lane],
+                          resampled[lane].mean(), one[lane].mean(), difference, band.halfWidth(),
+                          resampled[lane].standardError() / one[lane].standardError());
+            std::cout << "  " << detail << '\n';
+            PT_EXPECT(ctx, band.contains(difference), detail);
+        }
+        PT_EXPECT(ctx, one[0].mean() > 0.0 && one[1].mean() > 0.0, name + ": nothing is lit, so the rows above compare zeros");
+        // Five unlike lights and a sky over a matte floor: picking by the light each would bring must cut the noise, or it does nothing.
+        if (&row == &rows.front()) {
+            PT_EXPECT(ctx, resampled[0].standardError() < one[0].standardError(), "resampling a matte floor's lights is no better than one draw");
+        }
+    }
+    std::filesystem::remove(map);
 }
 
 // Direct light from a quad glowing by a pattern, against the area integral of what the pattern holds at each point.

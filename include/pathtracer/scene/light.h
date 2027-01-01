@@ -132,7 +132,7 @@ struct EmittingScene {
 
 struct LightSample {
     glm::vec3 direction;  // unit, from the shading point toward the light
-    SampledSpectrum radiance;  // Le arriving from that direction at the path's lanes (0 if the light doesn't emit that way)
+    SampledSpectrum estimate;  // Le from there at the path's lanes, 0 on a dark face; the sky's only its texel's luminance as white
     float pdf;            // solid-angle density of `direction`, INCLUDING the light-selection probability; > 0
     float distance;       // Euclidean distance to the sampled point; FLT_MAX for the environment
 };
@@ -158,8 +158,15 @@ public:
     // The hero-wavelength density: the sensor's mixed with the area lights' spectral flux, so line spectra are drawn where they emit.
     [[nodiscard]] const WavelengthPdf& wavelengthPdf() const { return wavelengthPdf_; }
 
-    // nullopt where nothing can light the receiver, or the emitter picked subtends no solid angle there or meets the sample edge-on.
-    [[nodiscard]] std::optional<LightSample> sample(const LightReceiver& receiver, Sampler& sampler, const SampledWavelengths& lambda) const;
+    // How many lights a pick chooses between, the sky one of them: at 1 its draw decides nothing.
+    [[nodiscard]] int choices() const { return (environment_ != nullptr ? 1 : 0) + scene_.emitters.tree.size(); }
+
+    // A light by uPick in [0, 1), then a point on it by u; nullopt where there is none or the one picked cannot light the receiver.
+    [[nodiscard]] std::optional<LightSample> sample(const LightReceiver& receiver, float uPick, glm::vec2 u,
+                                                    const SampledWavelengths& lambda) const;
+
+    // Le arriving from a sample's direction: its estimate, but for the sky's, whose filtered lookup only the sample kept need pay for.
+    [[nodiscard]] SampledSpectrum radianceOf(const LightSample& sample, const SampledWavelengths& lambda) const;
 
     // An emitter picked by energy, then a point uniform by area over all its surface, or the sky by its luminance; nullopt iff empty.
     [[nodiscard]] std::optional<LightPoint> sampleSurface(Sampler& sampler) const;

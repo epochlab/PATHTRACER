@@ -322,15 +322,18 @@ struct WalkOrder {
     BsdfEval closed;  // the closed-form techniques' exits alone and their density: what a guided draw estimates
     SampledSpectrum weight;
     float diffusePdf = 0.0F;  // the part of closed.pdf from techniques a draw names diffuse, on wo's side
+    SampledSpectrum multi{0.0F};  // the interface walks' 2+ orders by energy over their MIS proxy's cosine lobe: a stand-in, no estimate
 };
-// evaluateBsdfSplit's value, appending each facet vertex's unweighted exits to orders: MIS weighs them after construction.
+// evaluateBsdfSplit's value, each facet vertex's unweighted exits appended to orders for MIS; facet returns on legs, interfaces on walk.
 [[nodiscard]] BsdfEval evaluateForLight(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit,
-                                        Sampler& walk, std::vector<WalkOrder>& orders);
+                                        Sampler legs, Sampler& walk, std::vector<WalkOrder>& orders);
 // Veach 1997 ch. 9 at every facet vertex: each order's exits by powerHeuristic(lightPdf, mix.density(its densities)); pdf zero.
 [[nodiscard]] BsdfEval weighOrders(std::span<const WalkOrder> orders, float lightPdf, const ContinuationMix& mix = {});
-// evaluateForLight's orders for a guided draw, which reads their closed exits and densities alone: no interface walk's 2+ orders.
-void guidedOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler& walk,
-                  std::vector<WalkOrder>& orders);
+// evaluateForLight's orders with no interface walked: its exits lack their 2+ orders, which multi stands in for.
+void closedFormOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler& legs,
+                      std::vector<WalkOrder>& orders);
+// weighOrders' value on one side from closedFormOrders, multi included: positive wherever evaluateForLight's is, as RIS's target must be.
+[[nodiscard]] SampledSpectrum expectedOrders(std::span<const WalkOrder> orders, bool farSide, float lightPdf, const ContinuationMix& mix);
 // A one-sample MIS guided draw per facet vertex: closed exits over mix.density(their density), by powerHeuristic against lightPdf.
 [[nodiscard]] BsdfEval weighGuidedOrders(std::span<const WalkOrder> orders, const ContinuationMix& mix, float lightPdf);
 // Herholz et al. 2025 eq. 24: the odds BSDF sampling names a reflected guided direction diffuse, its techniques' densities there.

@@ -172,6 +172,7 @@ bool appendTimingRecord(const Options& options, const pathtracer::scene::Camera&
                    {"aov", aovName},
                    {"env_light", envLightEnabled},
                    {"replicates", settings.replicates},
+                   {"light_candidates", settings.lightCandidates},
                    {"adaptive_threshold", settings.adaptive.threshold},
                    {"adaptive_confidence", settings.adaptive.confidence},
                    {"adaptive_min_samples", settings.adaptive.minSamples},

@@ -30,6 +30,7 @@ public:
     struct EnvSample {
         glm::vec3 direction;
         float pdf;  // solid-angle pdf, > 0
+        float luminance;  // the texel's in cd/m^2, read off the pdf: sampleDirection's to within its filter, without its lookup
     };
 
     // Importance-samples a direction from the map's luminance distribution, for NEE. u is two independent uniforms.
@@ -50,6 +51,7 @@ private:
     std::vector<float> conditionalCdf_;  // size height*(width+1), row-major, each row's slice sums to 1 at its last entry
     float upwardIlluminance_;
     float radianceScale_;  // authored lux over upwardIlluminance_, or 1 uncalibrated: the pdf is scale-invariant, so only Le takes it
+    float sphereIlluminance_;  // Le's luminance over the sphere, lux: the ratio of a texel's luminance to its pdf
 };
 
 }  // namespace pathtracer::scene

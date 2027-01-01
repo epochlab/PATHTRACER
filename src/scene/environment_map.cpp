@@ -118,6 +118,9 @@ EnvironmentMap::EnvironmentMap(std::shared_ptr<const pathtracer::gfx::ImageTextu
     }
     upwardIlluminance_ = static_cast<float>(upward);
     radianceScale_ = illuminanceLux ? *illuminanceLux / upwardIlluminance_ : 1.0F;
+    // total sums luminance sin(theta) over texels of 2 pi^2 / (W H) each in theta and phi.
+    const float texelArea = 2.0F * glm::pi<float>() * glm::pi<float>() / (static_cast<float>(width) * static_cast<float>(height));
+    sphereIlluminance_ = total * texelArea * radianceScale_;
 }
 
 Rgb EnvironmentMap::sampleDirection(const glm::vec3& direction, const glm::mat3& rotation) const {
@@ -147,7 +150,8 @@ EnvironmentMap::EnvSample EnvironmentMap::importanceSampleDirection(glm::vec2 u,
     const float uCoord = (static_cast<float>(colSample.index) + colSample.fraction) / static_cast<float>(width);
 
     const glm::vec3 direction = worldOfMapLocal(latLongDirection(glm::vec2(uCoord, v)), rotation);
-    return {direction, texelPdf(colSample.index, rowSample.index, std::sin(v * glm::pi<float>()))};
+    const float density = texelPdf(colSample.index, rowSample.index, std::sin(v * glm::pi<float>()));
+    return {direction, density, density * sphereIlluminance_};
 }
 
 float EnvironmentMap::pdf(const glm::vec3& direction, const glm::mat3& rotation) const {

@@ -3671,6 +3671,7 @@ PT_CHECK(normal_map_sampling_matches_evaluation, Slow, Statistical) {
         }
         std::vector<tools::stats::Welford> evaluated(kBins);
         double maxEvaluated = 0.0;
+        bool covered = true;  // RIS's target is positive wherever the value is, or resampling would lose that light
         std::vector<pathtracer::scene::WalkOrder> orders;
         for (int b = 0; b < kBins; ++b) {
             const double z0 = -1.0 + (2.0 * (b / kPhiBins) / kCosBins);
@@ -3686,10 +3687,17 @@ PT_CHECK(normal_map_sampling_matches_evaluation, Slow, Statistical) {
                 std::optional<pathtracer::scene::WalkVertex> revisit;
                 static_cast<void>(pathtracer::scene::sampleBsdf(bsdf, sampler, walk, revisit));
                 orders.clear();
-                static_cast<void>(pathtracer::scene::evaluateForLight(bsdf, wi, revisit, walk, orders));
+                // Every later draw is the kept candidate's: it replays the target's legs, then walks its interfaces on fresh dimensions.
+                const pathtracer::scene::Sampler legs = walk;
+                pathtracer::scene::closedFormOrders(bsdf, wi, revisit, walk, orders);
+                const bool targeted = pathtracer::scene::expectedOrders(orders, false, lightPdf, {})[0] +
+                                          pathtracer::scene::expectedOrders(orders, true, lightPdf, {})[0] > 0.0F;
+                orders.clear();
+                static_cast<void>(pathtracer::scene::evaluateForLight(bsdf, wi, revisit, legs, walk, orders));
                 const double value = area * static_cast<double>(pathtracer::scene::weighOrders(orders, lightPdf).total()[0]);
                 evaluated[static_cast<std::size_t>(b)].add(value);
                 maxEvaluated = std::max(maxEvaluated, value);
+                covered = covered && (targeted || !(value > 0.0));
             }
         }
         // The bins' evaluations are independent, so their total's variance is the sum of theirs.
@@ -3714,9 +3722,10 @@ PT_CHECK(normal_map_sampling_matches_evaluation, Slow, Statistical) {
         const double totalError = std::sqrt((drawnTotal.standardError() * drawnTotal.standardError()) + evaluatedVariance);
         const double totalHalf = tBin * totalError;
         const bool totalOk = std::abs(drawnTotal.mean() - evaluatedTotal) <= totalHalf;
-        ok = ok && totalOk && pdfShared;
+        ok = ok && totalOk && pdfShared && covered;
         std::cout << "  " << c.name << ": NEE's share drawn " << drawnTotal.mean() << ", evaluated " << evaluatedTotal << " +/- " << totalHalf
-                  << (totalOk ? "" : "  FAILED") << (pdfShared ? "" : "  FAILED: a first exit's pdf is not the first scattering's") << '\n';
+                  << (totalOk ? "" : "  FAILED") << (pdfShared ? "" : "  FAILED: a first exit's pdf is not the first scattering's")
+                  << (covered ? "" : "  FAILED: RIS's target is zero where the value is not") << '\n';
     }
     PT_EXPECT(ctx, ok, "the microsurface's walk and its per-vertex MIS evaluation disagree; see the rows above");
 }

@@ -574,22 +574,13 @@ float LightSet::pdfEmitter(int emitter, const LightReceiver& receiver, const glm
     return inversePdf > 0.0F ? selectionPdf / inversePdf : 0.0F;
 }
 
-std::optional<LightSample> LightSet::sample(const LightReceiver& receiver, Sampler& sampler, const SampledWavelengths& lambda) const {
-    const LightTree& tree = scene_.emitters.tree;
-    const int choices = (environment_ != nullptr ? 1 : 0) + tree.size();
-    if (choices == 0) {
-        return std::nullopt;
-    }
-    // Both drawn before the pick is resolved: a dimension only some picks consumed would shift every later one on the path.
-    const float uPick = choices > 1 ? sampler.next1D() : 0.0F;
-    const glm::vec2 u = sampler.next2D();
+std::optional<LightSample> LightSet::sample(const LightReceiver& receiver, float uPick, glm::vec2 u, const SampledWavelengths& lambda) const {
     if (uPick < environmentShare_) {
         const EnvironmentMap::EnvSample envSample = environment_->importanceSampleDirection(u, envRotation_);
-        // The miss path's lookup, not the nearest texel: MIS weights sum to 1 across strategies, so both must evaluate one Le.
-        return LightSample{envSample.direction, environmentRadiance(envSample.direction, lambda), envSample.pdf * environmentShare_,
+        return LightSample{envSample.direction, envSample.luminance * lambda.white, envSample.pdf * environmentShare_,
                            std::numeric_limits<float>::max()};
     }
-    const std::optional<LightTree::Pick> pick = tree.pick(receiver, (uPick - environmentShare_) / (1.0F - environmentShare_));
+    const std::optional<LightTree::Pick> pick = scene_.emitters.tree.pick(receiver, (uPick - environmentShare_) / (1.0F - environmentShare_));
     if (!pick) {
         return std::nullopt;
     }
@@ -627,6 +618,11 @@ std::optional<LightSample> LightSet::sample(const LightReceiver& receiver, Sampl
     }
     const glm::vec3 direction = toLight / distance;
     return LightSample{direction, radianceFrom(light, direction, lambda), ((1.0F - environmentShare_) * pick->probability) / inversePdf, distance};
+}
+
+SampledSpectrum LightSet::radianceOf(const LightSample& sample, const SampledWavelengths& lambda) const {
+    // The miss path's lookup, not the nearest texel: MIS weights sum to 1 across strategies, so both must evaluate one Le.
+    return sample.distance == std::numeric_limits<float>::max() ? environmentRadiance(sample.direction, lambda) : sample.estimate;
 }
 
 std::optional<LightPoint> LightSet::sampleSurface(Sampler& sampler) const {

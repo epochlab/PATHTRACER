@@ -89,6 +89,12 @@ struct LightsAlone {
     tools::fixtures::SceneLights drawn;
 };
 
+// One pick and point from the sampler's next two dimension sets, as the integrator draws a lone candidate.
+std::optional<LightSample> drawLight(const LightSet& set, const pathtracer::scene::LightReceiver& receiver, Sampler& sampler) {
+    const float uPick = sampler.next1D();
+    return set.sample(receiver, uPick, sampler.next2D(), pinnedWavelengths());
+}
+
 // Dim background with one bright patch: a uniform map gives linear CDFs, where a mis-scaled Jacobian or an off-by-one bin would pass.
 EnvironmentMap makeStructuredEnvironment() {
     constexpr int kWidth = 64;
@@ -355,6 +361,26 @@ PT_CHECK(omnidirectional_camera_reads_the_environment_texel_for_texel, Fast, Exa
     PT_EXPECT(ctx, mismatches == 0, std::to_string(mismatches) + " pixels read a texel other than their own");
 }
 
+// The luminance a draw reads off its density, which resampling weighs the sky by: of a uniform sky of 1, over the pdf, 4 pi everywhere.
+PT_CHECK(environment_sample_carries_its_texels_luminance, Fast, Exact) {
+    constexpr int kHeight = 32;
+    constexpr int kWidth = 2 * kHeight;
+    const EnvironmentMap env = tools::fixtures::makeEnvironment(
+        kWidth, kHeight, std::vector<float>(static_cast<std::size_t>(kWidth) * kHeight * pathtracer::gfx::kRgbChannels, 1.0F));
+    std::mt19937 rng(static_cast<std::mt19937::result_type>(ctx.subSeed("draws")));
+    std::uniform_real_distribution<float> unit(0.0F, 1.0F);
+    float worst = 0.0F;
+    for (int i = 0; i < 4096; ++i) {
+        const EnvironmentMap::EnvSample sample = env.importanceSampleDirection(glm::vec2(unit(rng), unit(rng)));
+        worst = std::max(worst, std::abs((sample.luminance / sample.pdf / (4.0F * glm::pi<float>())) - 1.0F));
+    }
+    // The midpoint rule over H rows integrates sin(theta) to a relative pi^2 / (24 H^2), rounding beside it.
+    const float step = glm::pi<float>() / static_cast<float>(kHeight);
+    const float tolerance = (step * step / 24.0F) + 1e-4F;
+    ctx.plan(1);
+    PT_EXPECT(ctx, worst <= tolerance, "luminance over pdf strays from 4 pi by " + std::to_string(worst) + ", tolerance " + std::to_string(tolerance));
+}
+
 // MIS weights sum to 1, so both strategies must evaluate ONE Le. Structured, not uniform: on a uniform map every lookup agrees.
 PT_CHECK(environment_nee_and_miss_share_one_radiance, Fast, Exact) {
     const EnvironmentMap env = makeStructuredEnvironment();
@@ -367,13 +393,13 @@ PT_CHECK(environment_nee_and_miss_share_one_radiance, Fast, Exact) {
     float worstRelative = 0.0F;
     for (int i = 0; i < kSamples; ++i) {
         Sampler sampler(i % 64, i / 64, i, kSamples, 0x9E3779B9U);
-        const std::optional<LightSample> sample = lights.sample({glm::vec3(0.0F)}, sampler, pinnedWavelengths());
+        const std::optional<LightSample> sample = drawLight(lights, {glm::vec3(0.0F)}, sampler);
         if (!sample.has_value()) {
             continue;
         }
         ++drawn;
         const SampledSpectrum miss = lights.environmentRadiance(sample->direction, pinnedWavelengths());
-        const SampledSpectrum difference = abs(miss - sample->radiance);
+        const SampledSpectrum difference = abs(miss - lights.radianceOf(*sample, pinnedWavelengths()));
         const float scale = std::max(pathtracer::scene::maxChannel(abs(miss)), 1e-6F);
         const float relative = pathtracer::scene::maxChannel(difference) / scale;
         if (relative > 0.0F) {
@@ -761,12 +787,12 @@ PT_CHECK(sphere_light_sampling_is_uniform_in_solid_angle, Slow, Statistical) {
         const double oracle = boost::math::quadrature::gauss_kronrod<double, 61>::integrate(ring, 0.0, thetaMax, 20, 1e-12) / capArea;
         // The pdf is 1/Omega exactly: the cap's solid angle, here in double from the oracle's own angle.
         Sampler pdfSampler(0, 0, 0, 1, 1U);
-        const std::optional<LightSample> one = set.sample({pose.p}, pdfSampler, pinnedWavelengths());
+        const std::optional<LightSample> one = drawLight(set, {pose.p}, pdfSampler);
         const double relative = one ? std::abs((1.0 / static_cast<double>(one->pdf)) - capArea) / capArea : 1.0;
         // Eight float roundings separate it from the exact cap: d^2 (3), r^2, the ratio, the root, the sum and the 2 pi product.
         PT_EXPECT(ctx, relative <= 8.0 * std::numeric_limits<float>::epsilon(),
                   std::string(pose.label) + ": pdf is not 1 / the cap's solid angle, relative error " + std::to_string(relative));
-        expectUniform(ctx, pose.label, oracle, [&](Sampler& sampler) { return set.sample({pose.p}, sampler, pinnedWavelengths())->direction; });
+        expectUniform(ctx, pose.label, oracle, [&](Sampler& sampler) { return drawLight(set, {pose.p}, sampler)->direction; });
     }
 }
 
@@ -809,7 +835,7 @@ PT_CHECK(area_light_sample_and_hit_pdfs_agree, Fast, Exact) {
             const auto seed = static_cast<std::uint32_t>(ctx.subSeed(label));
             for (int i = 0; i < kDraws; ++i) {
                 Sampler sampler(0, 0, i, kDraws, seed);
-                const std::optional<LightSample> drawn = set.sample({p}, sampler, pinnedWavelengths());
+                const std::optional<LightSample> drawn = drawLight(set, {p}, sampler);
                 if (!drawn) {
                     continue;
                 }
@@ -868,10 +894,10 @@ PT_CHECK(many_lights_bring_the_sum_of_each, Slow, Statistical) {
             double sum = 0.0;
             for (int i = 0; i < kSamples; ++i) {
                 Sampler sampler(0, 0, i, kSamples, seed);
-                if (const std::optional<LightSample> sample = set.sample(row.receiver, sampler, pinnedWavelengths())) {
+                if (const std::optional<LightSample> sample = drawLight(set, row.receiver, sampler)) {
                     const float cosine = glm::dot(normal, sample->direction);
                     const float weight = normal == glm::vec3(0.0F) ? 1.0F : row.receiver.transmits ? std::abs(cosine) : std::max(cosine, 0.0F);
-                    sum += static_cast<double>(weight * sample->radiance[0] / sample->pdf);
+                    sum += static_cast<double>(weight * set.radianceOf(*sample, pinnedWavelengths())[0] / sample->pdf);
                 }
             }
             return sum / kSamples;
@@ -953,14 +979,14 @@ float misCombinedLoArea(const OpenPbrInputs<Constant>& params, const glm::vec3& 
         Sampler sampler(0, 0, i, sampleCount, seed);
 
         // NEE.
-        const std::optional<LightSample> lightSample = set.sample({p}, sampler, pinnedWavelengths());
+        const std::optional<LightSample> lightSample = drawLight(set, {p}, sampler);
         if (lightSample.has_value() && lightSample->direction.z > 0.0F) {
             const SampledSpectrum bsdfValue = pathtracer::scene::evaluateBsdfSplit(closure, lightSample->direction, sampler).total();
             const float bsdfPdf = pathtracer::scene::pdfBsdf(closure, lightSample->direction);
             if (bsdfPdf > 0.0F && pathtracer::scene::maxChannel(bsdfValue) > 0.0F) {
                 const float lightPdf2 = lightSample->pdf * lightSample->pdf;
                 const float misWeight = lightPdf2 / (lightPdf2 + (bsdfPdf * bsdfPdf));
-                accum += bsdfValue * misWeight * lightSample->radiance / lightSample->pdf;
+                accum += bsdfValue * misWeight * set.radianceOf(*lightSample, pinnedWavelengths()) / lightSample->pdf;
             }
         }
 

@@ -1038,7 +1038,13 @@ PT_CHECK(profile_config_rejects_malformed_input, Fast, Exact) {
         edited["camera"][key] = value;
         return edited.dump();
     };
+    nlohmann::json noCandidates = shipped;
+    noCandidates["pathTracer"]["lightCandidates"] = 0;
+    nlohmann::json uncounted = shipped;
+    uncounted["pathTracer"].erase("lightCandidates");
     const std::vector<Case> cases = {
+        {"zero lightCandidates", "engine_io_profile_nocandidates.json", noCandidates.dump()},
+        {"no lightCandidates", "engine_io_profile_uncounted.json", uncounted.dump()},
         {"not JSON at all", "engine_io_profile_notjson.json", "{ nope"},
         {"empty file", "engine_io_profile_empty.json", ""},
         {"JSON array where an object is required", "engine_io_profile_array.json", "[]"},

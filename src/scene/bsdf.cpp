@@ -294,10 +294,16 @@ void addCoat(BsdfClosure& closure, const OpenPbrInputs<Spectral>& inputs, const 
 using LobePdfs = std::array<float, kTechniqueCount>;
 
 // A walk technique's MIS proxy at wi (Heitz et al. 2016 Sec. 9): order 1's VNDF density plus a diffuse lobe for the 2+ orders.
-float walkProxyPdf(const DielectricSlab& slab, const DielectricEval& single, const glm::vec3& wi) {
+struct WalkProxy {
+    float multi;  // the 2+ orders' energy over their lobe
+    float pdf;
+};
+
+WalkProxy walkProxy(const DielectricSlab& slab, const DielectricEval& single, const glm::vec3& wi) {
     const WalkEnergy energy = walkEnergy(slab);
     // |cos| / 2 pi over both sides as their Mitsuba plugin, never the tables' side split, which is 0 where none of its walks exited.
-    return ((energy.single * single.pdfSingle) + (energy.multi * std::abs(wi.z) / (2.0F * kPi))) / energy.total();
+    const float multi = energy.multi * std::abs(wi.z) / (2.0F * kPi);
+    return {multi, ((energy.single * single.pdfSingle) + multi) / energy.total()};
 }
 
 // What a walk exit carries out of the slab: specular_color on its side, the transmission weight and colour across.
@@ -310,6 +316,7 @@ struct SlabEval {
     BsdfEval eval;
     BsdfEval closedForm;
     float diffusePdf = 0.0F;  // closedForm.pdf's part from the techniques a draw names diffuse, on wo's side
+    SampledSpectrum multi{0.0F};  // the interface walks' 2+ orders by their proxy, whether or not eval holds them
 };
 
 // evaluateSlabs' running sums: the closed-form lobes, the walk-drawn interfaces and, where asked for, each technique's own density.
@@ -317,6 +324,7 @@ struct SlabSum {
     BsdfEval eval;
     BsdfEval walked;
     float diffusePdf = 0.0F;
+    SampledSpectrum multi{0.0F};
     LobePdfs* lobePdfs;
     Sampler* walk;
 
@@ -332,9 +340,10 @@ struct SlabSum {
         const DielectricEval single = evaluateDielectric(slab, slabWo, slabWi);
         walked.specular += scale * single.reflect;
         walked.transmission += scale * single.transmit;
-        const float lobe = walkProxyPdf(slab, single, slabWi);
-        walked.pdf += massOf(closure, technique) * lobe;
-        record(technique, lobe);
+        const WalkProxy proxy = walkProxy(slab, single, slabWi);
+        multi += scale * proxy.multi;
+        walked.pdf += massOf(closure, technique) * proxy.pdf;
+        record(technique, proxy.pdf);
         const bool reflected = slabWi.z > 0.0F;
         const SampledSpectrum tint = scale * exitTint(slab, reflected);
         if (walk != nullptr && channelMean(tint) > 0.0F) {
@@ -419,7 +428,7 @@ SlabEval evaluateSlabs(const BsdfClosure& closure, const glm::vec3& wi, LobePdfs
     total.specular += sum.walked.specular;
     total.transmission += sum.walked.transmission;
     total.pdf += sum.walked.pdf;
-    return {total, sum.eval, sum.diffusePdf};
+    return {total, sum.eval, sum.diffusePdf, sum.multi};
 }
 
 // One-sample MIS over the closed-form techniques (Veach 1997 9.2.4): their lobes over sum_closed c_i p_i, unbiased for those lobes alone.
@@ -943,6 +952,7 @@ void accumulate(SlabEval& eval, const SlabEval& lobes, float weight, bool atVert
     accumulate(eval.eval, lobes.eval, weight, atVertex, overall);
     accumulate(eval.closedForm, lobes.closedForm, weight, atVertex, overall);
     eval.diffusePdf += atVertex && overall ? weight * lobes.diffusePdf : 0.0F;
+    eval.multi += weight * lobes.multi;
 }
 
 // A facet vertex met in medium sigma, its exits toward w: directly, or off the wall after the facet's ray along w's mirror is masked.
@@ -1009,6 +1019,7 @@ SlabEval firstScattering(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal,
         addScaled(eval.eval, exits.eval, SampledSpectrum(lambda), lambda);
         addScaled(eval.closedForm, exits.closedForm, SampledSpectrum(lambda), lambda);
         eval.diffusePdf += lambda * exits.diffusePdf;
+        eval.multi += lambda * exits.multi;
     };
     if (bsdf.lambdaP > 0.0F) {
         add(exitsAt(bsdf, bsdf.facet, bsdf.side, wiLocal, walk), bsdf.lambdaP);
@@ -1093,12 +1104,12 @@ SampledSpectrum passThrough(const NormalMappedBsdf& bsdf) {
 namespace {
 
 // All orders toward wiLocal, later ones resumed from revisit, appended to orders if given; null lobes omits interface walks' 2+ orders.
-BsdfEval walkedOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler& walk,
+BsdfEval walkedOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler& legs,
                       Sampler* lobes, std::vector<WalkOrder>* orders) {
     const SlabEval first = firstScattering(bsdf, wiLocal, lobes);
     BsdfEval eval = first.eval;
     if (orders != nullptr) {
-        orders->push_back({first.eval, first.closedForm, SampledSpectrum(1.0F), first.diffusePdf});
+        orders->push_back({first.eval, first.closedForm, SampledSpectrum(1.0F), first.diffusePdf, first.multi});
     }
     if (!revisit) {
         return eval;
@@ -1112,9 +1123,9 @@ BsdfEval walkedOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, co
         const SlabEval exits = exitsAt(bsdf, vertex, sigma, wiLocal, lobes);
         addScaled(eval, exits.eval, weight, 0.0F);
         if (orders != nullptr) {
-            orders->push_back({exits.eval, exits.closedForm, weight, exits.diffusePdf});
+            orders->push_back({exits.eval, exits.closedForm, weight, exits.diffusePdf, exits.multi});
         }
-        const std::optional<Leg> leg = leave(bsdf, vertex, sigma, weight, walk, walk);
+        const std::optional<Leg> leg = leave(bsdf, vertex, sigma, weight, legs, legs);
         if (!leg || leg->escaped || weight == SampledSpectrum(0.0F)) {
             return eval;
         }
@@ -1129,14 +1140,23 @@ BsdfEval evaluateBsdfSplit(const NormalMappedBsdf& bsdf, const glm::vec3& wiLoca
     return walkedOrders(bsdf, wiLocal, revisit, walk, &walk, nullptr);
 }
 
-BsdfEval evaluateForLight(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler& walk,
-                          std::vector<WalkOrder>& orders) {
-    return walkedOrders(bsdf, wiLocal, revisit, walk, &walk, &orders);
+BsdfEval evaluateForLight(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler legs,
+                          Sampler& walk, std::vector<WalkOrder>& orders) {
+    return walkedOrders(bsdf, wiLocal, revisit, legs, &walk, &orders);
 }
 
-void guidedOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler& walk,
-                  std::vector<WalkOrder>& orders) {
-    static_cast<void>(walkedOrders(bsdf, wiLocal, revisit, walk, nullptr, &orders));
+void closedFormOrders(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal, const std::optional<WalkVertex>& revisit, Sampler& legs,
+                      std::vector<WalkOrder>& orders) {
+    static_cast<void>(walkedOrders(bsdf, wiLocal, revisit, legs, nullptr, &orders));
+}
+
+SampledSpectrum expectedOrders(std::span<const WalkOrder> orders, bool farSide, float lightPdf, const ContinuationMix& mix) {
+    SampledSpectrum expected(0.0F);
+    for (const WalkOrder& order : orders) {
+        const SampledSpectrum exits = farSide ? order.exits.transmission : order.exits.diffuse + order.exits.specular;
+        expected += order.weight * (exits + order.multi) * powerHeuristic(lightPdf, mix.density(order.exits.pdf, order.closed.pdf));
+    }
+    return expected;
 }
 
 BsdfEval weighOrders(std::span<const WalkOrder> orders, float lightPdf, const ContinuationMix& mix) {
@@ -1216,7 +1236,7 @@ float closedFormShare(const NormalMappedBsdf& bsdf) {
 
 WalkOrder firstOrder(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal) {
     const SlabEval first = firstScattering(bsdf, wiLocal, nullptr);
-    return {first.eval, first.closedForm, SampledSpectrum(1.0F), first.diffusePdf};
+    return {first.eval, first.closedForm, SampledSpectrum(1.0F), first.diffusePdf, first.multi};
 }
 
 std::optional<BsdfSample> sampleTechniqueGroup(const NormalMappedBsdf& bsdf, bool closedForm, Sampler& sampler, Sampler& walk) {

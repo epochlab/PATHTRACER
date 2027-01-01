@@ -225,6 +225,7 @@ PathTracerConfig parsePathTracer(const nlohmann::json& pathTracer) {
         pathTracer.at("russianRouletteStartBounce").get<int>(),
         toFloat(pathTracer.at("aoMaxDistance")),
         pathTracer.at("replicates").get<int>(),
+        pathTracer.at("lightCandidates").get<int>(),
         toFloat(pathTracer.at("guideProbability")),
         toFloat(adaptive.at("threshold")),
         toFloat(adaptive.at("confidence")),
@@ -287,6 +288,7 @@ bool validCounts(const RenderConfig& render, const PathTracerConfig& pathTracer,
     atLeast("samplesPerPixel", pathTracer.samplesPerPixel, 0);
     // One replicate is one sequence, a valid render whose SNR is undefined; zero would divide the pass index.
     atLeast("replicates", pathTracer.replicates, 1);
+    atLeast("lightCandidates", pathTracer.lightCandidates, 1);
     // Sample n feeds replicate n mod K, so a capped frame must end on a complete round or its replicates settle at unequal counts.
     if (pathTracer.replicates >= 1 && pathTracer.samplesPerPixel % pathTracer.replicates != 0) {
         std::cerr << "loadProfileConfig: " << source << ": samplesPerPixel " << pathTracer.samplesPerPixel
