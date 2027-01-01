@@ -37,7 +37,7 @@ constexpr float kLayerCoverage = 1.05F;  // centers spread slightly past the fru
 constexpr float kVertexAngleStep = 2.0943951F;  // 2*pi/3, the three vertices of an equilateral triangle
 
 struct Options {
-    int triangleCount = 20561;  // scene.json's rkswd_tier_2.gltf, the shipped default
+    int triangleCount = 20561;  // a single scanned prop's density; fixed, so logged runs stay comparable
     int width = 0;  // profile.json's render.width/height unless --width/--height override them
     int height = 0;
     int frames = 5;

@@ -5,7 +5,7 @@
         "rotation": [0.0, 0.0, 0.0]
     },
     "environment": {
-        "hdriPath": "textures/republiqueHDR_2k.exr",
+        "hdriPath": "textures/republique.exr",
         "lux": 405.6
     },
     "materialPath": "materials/clay.json",
@@ -15,5 +15,10 @@
     },
     "textures": {
         "grid01": { "emission_color": "textures/macbeth.exr" }
+    },
+    "camera": {
+        "position": [0.0, 0.0, 3.0],
+        "rotation": [0.0, 0.0, 0.0],
+        "farClip": 100.0
     }
 }

@@ -52,7 +52,7 @@ public:
     [[nodiscard]] float aperture() const { return aperture_; }
     [[nodiscard]] float shutterSeconds() const { return shutterSeconds_; }
     [[nodiscard]] float iso() const { return iso_; }
-    [[nodiscard]] Lens lens() const { return lens_; }
+    [[nodiscard]] const Lens& lens() const { return lens_; }
     [[nodiscard]] pathtracer::gfx::PixelLattice pixelLattice() const { return pixelLattice_; }
     // A compound-eye facet's angular sensitivity, its full width at half maximum in degrees; 0 is a camera, whose pixels filter on film.
     [[nodiscard]] float acceptanceAngleDegrees() const { return acceptanceAngleDegrees_; }

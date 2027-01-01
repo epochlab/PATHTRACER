@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 #include "eon.h"
 #include "fuzz.h"
@@ -311,18 +312,23 @@ struct SlabEval {
     float diffusePdf = 0.0F;  // closedForm.pdf's part from the techniques a draw names diffuse, on wo's side
 };
 
-// Every slab's continuous value at wi (wo on +z), the walks' 2+ orders only given a walk; the base's carry its weight under the coat.
-SlabEval evaluateSlabs(const BsdfClosure& closure, const glm::vec3& wi, LobePdfs* lobePdfs, Sampler* walk) {
-    BsdfEval eval{};
-    BsdfEval walked{};
-    const auto record = [lobePdfs](Technique technique, float pdf) {
+// evaluateSlabs' running sums: the closed-form lobes, the walk-drawn interfaces and, where asked for, each technique's own density.
+struct SlabSum {
+    BsdfEval eval;
+    BsdfEval walked;
+    float diffusePdf = 0.0F;
+    LobePdfs* lobePdfs;
+    Sampler* walk;
+
+    void record(Technique technique, float pdf) const {
         if (lobePdfs != nullptr) {
             (*lobePdfs)[static_cast<std::size_t>(technique)] = pdf;
         }
-    };
+    }
+
     // A walk-drawn interface in its own frame: its closed order 1, its walks' 2+ orders given a walk, and its technique's proxy density.
-    const auto addWalked = [&](const DielectricSlab& slab, const glm::vec3& slabWo, const glm::vec3& slabWi, const SampledSpectrum& scale,
-                               Technique technique) {
+    void addWalked(const BsdfClosure& closure, const DielectricSlab& slab, const glm::vec3& slabWo, const glm::vec3& slabWi,
+                   const SampledSpectrum& scale, Technique technique) {
         const DielectricEval single = evaluateDielectric(slab, slabWo, slabWi);
         walked.specular += scale * single.reflect;
         walked.transmission += scale * single.transmit;
@@ -334,72 +340,86 @@ SlabEval evaluateSlabs(const BsdfClosure& closure, const glm::vec3& wi, LobePdfs
         if (walk != nullptr && channelMean(tint) > 0.0F) {
             (reflected ? walked.specular : walked.transmission) += tint * evaluateInterfaceMulti(slab, slabWo, slabWi, *walk);
         }
-    };
+    }
+};
+
+// The opaque base at wi: metal, dielectric and diffuse, each at its weight under the coat and fuzz.
+void addBase(SlabSum& sum, const BsdfClosure& closure, const glm::vec3& wi, const SampledSpectrum& under) {
     const glm::vec3& wo = closure.wo;
-    const float beneath = underFuzz(closure, wi);
-    const SampledSpectrum under = beneath * underCoat(closure, wi);
     if (closure.metalWeight > 0.0F && wi.z > 0.0F) {
         const ConductorEval metal = evaluateConductor(closure.metal, wo, wi);
-        eval.specular += (closure.metalWeight * under) * metal.value;
-        eval.pdf += (massOf(closure, Technique::MetalSingle) * metal.pdfSingle) + (massOf(closure, Technique::MetalMulti) * metal.pdfMulti);
-        record(Technique::MetalSingle, metal.pdfSingle);
-        record(Technique::MetalMulti, metal.pdfMulti);
+        sum.eval.specular += (closure.metalWeight * under) * metal.value;
+        sum.eval.pdf += (massOf(closure, Technique::MetalSingle) * metal.pdfSingle) + (massOf(closure, Technique::MetalMulti) * metal.pdfMulti);
+        sum.record(Technique::MetalSingle, metal.pdfSingle);
+        sum.record(Technique::MetalMulti, metal.pdfMulti);
     }
     if (massOf(closure, Technique::DielectricWalk) > 0.0F) {
-        addWalked(closure.dielectric, wo, wi, closure.dielectricWeight * under, Technique::DielectricWalk);
+        sum.addWalked(closure, closure.dielectric, wo, wi, closure.dielectricWeight * under, Technique::DielectricWalk);
     } else if (closure.dielectricWeight > 0.0F) {
         const DielectricEval dielectric = evaluateDielectric(closure.dielectric, wo, wi);
-        eval.specular += (closure.dielectricWeight * under) * dielectric.reflect;
-        eval.transmission += (closure.dielectricWeight * under) * dielectric.transmit;
-        eval.pdf += massOf(closure, Technique::DielectricSingle) * dielectric.pdfSingle;
-        record(Technique::DielectricSingle, dielectric.lobePdfSingle);
+        sum.eval.specular += (closure.dielectricWeight * under) * dielectric.reflect;
+        sum.eval.transmission += (closure.dielectricWeight * under) * dielectric.transmit;
+        sum.eval.pdf += massOf(closure, Technique::DielectricSingle) * dielectric.pdfSingle;
+        sum.record(Technique::DielectricSingle, dielectric.lobePdfSingle);
     }
-    float diffusePdf = 0.0F;
     if (massOf(closure, Technique::Diffuse) > 0.0F) {
         const DiffuseEval diffuse = evaluateDiffuse(closure.diffuse, wo, wi);
-        eval.diffuse = (closure.diffuseWeight * under) * diffuse.value;
-        diffusePdf = massOf(closure, Technique::Diffuse) * diffuse.pdf;
-        eval.pdf += diffusePdf;
-        record(Technique::Diffuse, diffuse.pdf);
+        sum.eval.diffuse = (closure.diffuseWeight * under) * diffuse.value;
+        sum.diffusePdf = massOf(closure, Technique::Diffuse) * diffuse.pdf;
+        sum.eval.pdf += sum.diffusePdf;
+        sum.record(Technique::Diffuse, diffuse.pdf);
     }
-    // A thin wall's lobes transmit as their reflection mirrored through the wall: one lobe, evaluated at wi's mirror below.
+}
+
+// A thin wall's lobes transmit as their reflection mirrored through the wall: one lobe, evaluated at wi's mirror below.
+void addThinWall(SlabSum& sum, const BsdfClosure& closure, const glm::vec3& wi, const SampledSpectrum& under) {
+    const glm::vec3& wo = closure.wo;
     const bool reflected = wi.z > 0.0F;
     const glm::vec3 above(wi.x, wi.y, std::abs(wi.z));
     if (massOf(closure, Technique::SheetSingle) + massOf(closure, Technique::SheetMulti) > 0.0F) {
         const SheetSlab& sheet = closure.sheet;
         const ConductorEval lobe = evaluateConductor(sheet.lobe, wo, above);
-        (reflected ? eval.specular : eval.transmission) += (under * (reflected ? sheet.reflect : sheet.transmit)) * lobe.value;
-        eval.pdf += (reflected ? sheet.reflectShare : 1.0F - sheet.reflectShare) *
+        (reflected ? sum.eval.specular : sum.eval.transmission) += (under * (reflected ? sheet.reflect : sheet.transmit)) * lobe.value;
+        sum.eval.pdf += (reflected ? sheet.reflectShare : 1.0F - sheet.reflectShare) *
                     ((massOf(closure, Technique::SheetSingle) * lobe.pdfSingle) + (massOf(closure, Technique::SheetMulti) * lobe.pdfMulti));
-        record(Technique::SheetSingle, lobe.pdfSingle);
-        record(Technique::SheetMulti, lobe.pdfMulti);
+        sum.record(Technique::SheetSingle, lobe.pdfSingle);
+        sum.record(Technique::SheetMulti, lobe.pdfMulti);
     }
     if (massOf(closure, Technique::DiffuseSubsurface) > 0.0F) {
         const float share = reflected ? closure.subsurfaceReflectShare : 1.0F - closure.subsurfaceReflectShare;
         const DiffuseEval subsurface = evaluateDiffuse(closure.subsurface, wo, above);
-        (reflected ? eval.diffuse : eval.transmission) += (share * closure.subsurfaceWeight * under) * subsurface.value;
+        (reflected ? sum.eval.diffuse : sum.eval.transmission) += (share * closure.subsurfaceWeight * under) * subsurface.value;
         const float subsurfacePdf = massOf(closure, Technique::DiffuseSubsurface) * share * subsurface.pdf;
-        eval.pdf += subsurfacePdf;
-        diffusePdf += reflected ? subsurfacePdf : 0.0F;
-        record(Technique::DiffuseSubsurface, subsurface.pdf);
+        sum.eval.pdf += subsurfacePdf;
+        sum.diffusePdf += reflected ? subsurfacePdf : 0.0F;
+        sum.record(Technique::DiffuseSubsurface, subsurface.pdf);
     }
+}
+
+// Every slab's continuous value at wi (wo on +z), the walks' 2+ orders only given a walk; the base's carry its weight under the coat.
+SlabEval evaluateSlabs(const BsdfClosure& closure, const glm::vec3& wi, LobePdfs* lobePdfs, Sampler* walk) {
+    SlabSum sum{.eval = {}, .walked = {}, .lobePdfs = lobePdfs, .walk = walk};
+    const float beneath = underFuzz(closure, wi);
+    const SampledSpectrum under = beneath * underCoat(closure, wi);
+    addBase(sum, closure, wi, under);
+    addThinWall(sum, closure, wi, under);
     // The coat reflects in its own frame, its transmission the base's under albedo scaling; a smooth coat's mirror has no lobe here.
     if (massOf(closure, Technique::CoatWalk) > 0.0F) {
-        addWalked(closure.coat, closure.toCoat * wo, closure.toCoat * wi, SampledSpectrum(closure.coatWeight * beneath), Technique::CoatWalk);
+        sum.addWalked(closure, closure.coat, closure.toCoat * closure.wo, closure.toCoat * wi, SampledSpectrum(closure.coatWeight * beneath), Technique::CoatWalk);
     }
     // The fuzz reflects in its own frame, its color tinting its own lobe alone; a sheen is reflection, so it reports as specular.
     if (massOf(closure, Technique::Fuzz) > 0.0F) {
         const FuzzEval fuzz = evaluateFuzz(closure.fuzz, closure.toFuzz * wi);
-        eval.specular += closure.fuzzWeight * fuzz.value;
-        eval.pdf += massOf(closure, Technique::Fuzz) * fuzz.pdf;
-        record(Technique::Fuzz, fuzz.pdf);
+        sum.eval.specular += closure.fuzzWeight * fuzz.value;
+        sum.eval.pdf += massOf(closure, Technique::Fuzz) * fuzz.pdf;
+        sum.record(Technique::Fuzz, fuzz.pdf);
     }
-    BsdfEval total = eval;
-    total.diffuse += walked.diffuse;
-    total.specular += walked.specular;
-    total.transmission += walked.transmission;
-    total.pdf += walked.pdf;
-    return {total, eval, diffusePdf};
+    BsdfEval total = sum.eval;
+    total.diffuse += sum.walked.diffuse;
+    total.specular += sum.walked.specular;
+    total.transmission += sum.walked.transmission;
+    total.pdf += sum.walked.pdf;
+    return {total, sum.eval, sum.diffusePdf};
 }
 
 // One-sample MIS over the closed-form techniques (Veach 1997 9.2.4): their lobes over sum_closed c_i p_i, unbiased for those lobes alone.
@@ -505,6 +525,20 @@ SampledSpectrum dielectricMirrorValue(const BsdfClosure& closure, const glm::vec
     return (slab.tint * underFuzz(closure, mirror) * underCoat(closure, mirror)) * (closure.dielectricWeight * slab.reflectSingle);
 }
 
+// The thin wall's single-scattering draw, on the side uSplit picks.
+std::optional<BsdfSample> sampleSheetSingle(const BsdfClosure& closure, float uSplit, Sampler& sampler) {
+    const SheetSlab& sheet = closure.sheet;
+    if (isSmooth(sheet.lobe.alpha.x)) {
+        return sampleSmoothSheet(closure, uSplit);
+    }
+    const std::optional<glm::vec3> wi = sampleConductorSingle(sheet.lobe, closure.wo, sampler.next2D());
+    if (!wi) {
+        return std::nullopt;
+    }
+    const glm::vec3 side = throughWall(*wi, uSplit, sheet.reflectShare);
+    return weighSample(closure, side, side.z > 0.0F ? LobeType::SpecularReflection : LobeType::Transmission, Technique::SheetSingle);
+}
+
 std::optional<BsdfSample> sampleTechnique(const BsdfClosure& closure, Technique technique, float uSplit, Sampler& sampler, Sampler& walk) {
     const glm::vec3& wo = closure.wo;
     const glm::vec3 mirror(-wo.x, -wo.y, wo.z);
@@ -547,18 +581,8 @@ std::optional<BsdfSample> sampleTechnique(const BsdfClosure& closure, Technique 
             return walkInterface(closure, closure.dielectric, glm::mat3(1.0F), closure.dielectricWeight, true, technique, walk);
         case Technique::Diffuse:
             return weighSample(closure, sampleDiffuse(closure.diffuse, sampler.next2D()), LobeType::Diffuse, technique);
-        case Technique::SheetSingle: {
-            const SheetSlab& sheet = closure.sheet;
-            if (isSmooth(sheet.lobe.alpha.x)) {
-                return sampleSmoothSheet(closure, uSplit);
-            }
-            const std::optional<glm::vec3> wi = sampleConductorSingle(sheet.lobe, wo, sampler.next2D());
-            if (!wi) {
-                return std::nullopt;
-            }
-            const glm::vec3 side = throughWall(*wi, uSplit, sheet.reflectShare);
-            return weighSample(closure, side, side.z > 0.0F ? LobeType::SpecularReflection : LobeType::Transmission, technique);
-        }
+        case Technique::SheetSingle:
+            return sampleSheetSingle(closure, uSplit, sampler);
         case Technique::SheetMulti: {
             const glm::vec3 side = throughWall(sampleConductorMulti(closure.sheet.lobe, sampler.next2D()), uSplit, closure.sheet.reflectShare);
             return weighSample(closure, side, side.z > 0.0F ? LobeType::SpecularReflection : LobeType::Transmission, technique);
@@ -648,6 +672,42 @@ SampledSpectrum coatTransmittance(const SampledSpectrum& coatColor, float coatIo
     return pow(coatColor, SampledSpectrum(0.5F / muT));
 }
 
+namespace {
+
+// The coat's authored properties and its frame, before its slab is built.
+void setCoat(BsdfClosure& closure, const OpenPbrInputs<Spectral>& inputs, const glm::vec3& coatNormalLocal, const glm::vec3& coatTangentLocal,
+             float layerSign) {
+    closure.coatColor = inputs.coatColor;
+    closure.coatIor = inputs.coatIor;
+    closure.coatRoughness = inputs.coatRoughness;
+    closure.coatAnisotropy = inputs.coatRoughnessAnisotropy;
+    // The coat frame crosses wo's mirror, every coat cosine the unmirrored one; a thin wall's coat faces wo from either side.
+    const auto mirrored = [&](const glm::vec3& v) { return glm::vec3(v.x, v.y, v.z * layerSign); };
+    closure.toCoat = toFrameAlong(mirrored(coatNormalLocal), mirrored(coatTangentLocal));
+}
+
+// The fuzz's roughness and frame, before its slab is built.
+void setFuzz(BsdfClosure& closure, const OpenPbrInputs<Spectral>& inputs, const glm::vec3& coatNormalLocal, float layerSign) {
+    // OpenPBR's fuzz normal, lerp(base, coat, C), normalised, crossing the same mirror as the coat.
+    const glm::vec3 normal = glm::normalize(glm::vec3(0.0F, 0.0F, 1.0F) + (closure.coatWeight * (coatNormalLocal - glm::vec3(0.0F, 0.0F, 1.0F))));
+    closure.toFuzz = toFrameAbout(glm::vec3(normal.x, normal.y, normal.z * layerSign));
+    closure.fuzzRoughness = inputs.fuzzRoughness;
+}
+
+// Each technique's mass is its energy at wo over the total; a massless technique is never drawn, and a black vertex draws nothing.
+void normaliseMasses(BsdfClosure& closure) {
+    float total = 0.0F;
+    for (const float mass : closure.mass) {
+        total += mass;
+    }
+    const float inverseTotal = total > 0.0F ? 1.0F / total : 0.0F;
+    for (float& mass : closure.mass) {
+        mass *= inverseTotal;
+    }
+}
+
+}  // namespace
+
 BsdfClosure makeBsdfClosure(const OpenPbrInputs<Spectral>& authored, const glm::vec3& woLocal, const SampledSpectrum& wavelengthNm,
                             std::optional<int> heroLane, const glm::vec3& coatNormalLocal, const glm::vec3& coatTangentLocal,
                             float ambientIor) {
@@ -672,13 +732,7 @@ BsdfClosure makeBsdfClosure(const OpenPbrInputs<Spectral>& authored, const glm::
     // Coat and fuzz lie on the outside, past the base from within; a thin wall has no within, so they face wo on either side.
     const float layerSign = closure.thinWalled ? 1.0F : closure.sign;
     if (closure.coatWeight > 0.0F) {
-        closure.coatColor = inputs.coatColor;
-        closure.coatIor = inputs.coatIor;
-        closure.coatRoughness = inputs.coatRoughness;
-        closure.coatAnisotropy = inputs.coatRoughnessAnisotropy;
-        // The coat frame crosses wo's mirror, every coat cosine the unmirrored one; a thin wall's coat faces wo from either side.
-        const auto mirrored = [&](const glm::vec3& v) { return glm::vec3(v.x, v.y, v.z * layerSign); };
-        closure.toCoat = toFrameAlong(mirrored(coatNormalLocal), mirrored(coatTangentLocal));
+        setCoat(closure, inputs, coatNormalLocal, coatTangentLocal, layerSign);
         // OpenPBR's coat roughens the base, r' = lerp(r, min(1, r^4 + 2 r_c^4)^(1/4), C): the coat's blur crossed twice, in alpha^2.
         const float r2 = roughness * roughness;
         const float rc2 = inputs.coatRoughness * inputs.coatRoughness;
@@ -701,10 +755,7 @@ BsdfClosure makeBsdfClosure(const OpenPbrInputs<Spectral>& authored, const glm::
     }
     closure.fuzzWeight = inputs.fuzzWeight;
     if (closure.fuzzWeight > 0.0F) {
-        // OpenPBR's fuzz normal, lerp(base, coat, C), normalised, crossing the same mirror as the coat.
-        const glm::vec3 normal = glm::normalize(glm::vec3(0.0F, 0.0F, 1.0F) + (closure.coatWeight * (coatNormalLocal - glm::vec3(0.0F, 0.0F, 1.0F))));
-        closure.toFuzz = toFrameAbout(glm::vec3(normal.x, normal.y, normal.z * layerSign));
-        closure.fuzzRoughness = inputs.fuzzRoughness;
+        setFuzz(closure, inputs, coatNormalLocal, layerSign);
     }
     if (closure.coatWeight > 0.0F && !closure.exiting) {
         addCoat(closure, inputs, film, baseAlbedo, roughness, ior, fresnelIor, specularRatio);
@@ -717,15 +768,7 @@ BsdfClosure makeBsdfClosure(const OpenPbrInputs<Spectral>& authored, const glm::
     if (closure.fuzzWeight > 0.0F && !closure.exiting) {
         addFuzz(closure, inputs);
     }
-    float total = 0.0F;
-    for (const float mass : closure.mass) {
-        total += mass;
-    }
-    // Each technique's mass is its energy at wo over the total; a massless technique is never drawn, and a black vertex draws nothing.
-    const float inverseTotal = total > 0.0F ? 1.0F / total : 0.0F;
-    for (float& mass : closure.mass) {
-        mass *= inverseTotal;
-    }
+    normaliseMasses(closure);
     return closure;
 }
 
@@ -950,7 +993,10 @@ std::optional<Leg> leave(const NormalMappedBsdf& bsdf, const BsdfClosure& closur
 
 // The facet met again along the wall's ray: its closure toward the reversed ray.
 BsdfClosure returnedTo(const NormalMappedBsdf& bsdf, const glm::vec3& direction) {
-    return makeBsdfClosure(bsdf.inputs.value(), -direction, bsdf.wavelengthNm, bsdf.heroLane, bsdf.coatNormal, bsdf.coatTangent, bsdf.ambientIor);
+    if (!bsdf.inputs) {
+        throw std::logic_error("returnedTo: an unperturbed BSDF has no wall to return from");
+    }
+    return makeBsdfClosure(*bsdf.inputs, -direction, bsdf.wavelengthNm, bsdf.heroLane, bsdf.coatNormal, bsdf.coatTangent, bsdf.ambientIor);
 }
 
 // Eq. 23 and the t-p-t exit, every lobe and the closed-form techniques' alone, each facet's share of wo's projection its weight.
@@ -967,8 +1013,8 @@ SlabEval firstScattering(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal,
     if (bsdf.lambdaP > 0.0F) {
         add(exitsAt(bsdf, bsdf.facet, bsdf.side, wiLocal, walk), bsdf.lambdaP);
     }
-    if (bsdf.lambdaT > 0.0F) {
-        add(exitsAt(bsdf, bsdf.viaWall, bsdf.side, wiLocal, walk), bsdf.lambdaT);
+    if (bsdf.viaWall) {
+        add(exitsAt(bsdf, *bsdf.viaWall, bsdf.side, wiLocal, walk), bsdf.lambdaT);
     }
     return eval;
 }
@@ -982,14 +1028,13 @@ BsdfEval evaluateFirstScattering(const NormalMappedBsdf& bsdf, const glm::vec3& 
 NormalMappedBsdf makeNormalMappedBsdf(const OpenPbrInputs<Spectral>& inputs, const glm::vec3& woLocal, std::optional<glm::vec3> geometricLocal,
                                       const SampledSpectrum& wavelengthNm, std::optional<int> heroLane, const glm::vec3& coatNormalLocal,
                                       const glm::vec3& coatTangentLocal, float ambientIor) {
-    NormalMappedBsdf bsdf;
     const auto closureAt = [&](const glm::vec3& wo) {
         return makeBsdfClosure(inputs, wo, wavelengthNm, heroLane, coatNormalLocal, coatTangentLocal, ambientIor);
     };
     if (!geometricLocal) {
-        bsdf.facet = closureAt(woLocal);
-        return bsdf;
+        return {.facet = closureAt(woLocal)};  // built in place: a closure is 2 KB to clear and copy
     }
+    NormalMappedBsdf bsdf;
     bsdf.perturbed = true;
     bsdf.inputs = inputs;
     bsdf.wavelengthNm = wavelengthNm;
@@ -1024,12 +1069,12 @@ NormalMappedBsdf makeNormalMappedBsdf(const OpenPbrInputs<Spectral>& inputs, con
 }
 
 bool scatters(const NormalMappedBsdf& bsdf) {
-    return bsdf.perturbed ? (bsdf.lambdaP > 0.0F && scatters(bsdf.facet)) || (bsdf.lambdaT > 0.0F && scatters(bsdf.viaWall))
+    return bsdf.perturbed ? (bsdf.lambdaP > 0.0F && scatters(bsdf.facet)) || (bsdf.viaWall && scatters(*bsdf.viaWall))
                           : scatters(bsdf.facet);
 }
 
 bool transmits(const NormalMappedBsdf& bsdf) {
-    return bsdf.perturbed ? (bsdf.lambdaP > 0.0F && transmits(bsdf.facet)) || (bsdf.lambdaT > 0.0F && transmits(bsdf.viaWall))
+    return bsdf.perturbed ? (bsdf.lambdaP > 0.0F && transmits(bsdf.facet)) || (bsdf.viaWall && transmits(*bsdf.viaWall))
                           : transmits(bsdf.facet);
 }
 
@@ -1044,7 +1089,6 @@ SampledSpectrum passThrough(const NormalMappedBsdf& bsdf) {
     const glm::vec3 through = -bsdf.facet.wo * glm::vec3(1.0F, 1.0F, bsdf.facet.sign);
     return (bsdf.lambdaP * masking(bsdf, through, Facet::Perturbed, -bsdf.side)) * passThrough(bsdf.facet);
 }
-
 
 namespace {
 
@@ -1167,7 +1211,7 @@ float closedFormShare(const NormalMappedBsdf& bsdf) {
         return closedFormShare(bsdf.facet);
     }
     return (bsdf.lambdaP > 0.0F ? bsdf.lambdaP * closedFormShare(bsdf.facet) : 0.0F) +
-           (bsdf.lambdaT > 0.0F ? bsdf.lambdaT * closedFormShare(bsdf.viaWall) : 0.0F);
+           (bsdf.viaWall ? bsdf.lambdaT * closedFormShare(*bsdf.viaWall) : 0.0F);
 }
 
 WalkOrder firstOrder(const NormalMappedBsdf& bsdf, const glm::vec3& wiLocal) {
@@ -1195,12 +1239,12 @@ std::optional<BsdfSample> sampleBsdf(const NormalMappedBsdf& bsdf, Sampler& samp
     if (!(bsdf.lambdaP + bsdf.lambdaT > 0.0F)) {
         return std::nullopt;
     }
-    const bool facetFirst = bsdf.lambdaT == 0.0F || (bsdf.lambdaP > 0.0F && sampler.next1D() < bsdf.lambdaP);
+    const bool wallFirst = bsdf.viaWall && !(bsdf.lambdaP > 0.0F && sampler.next1D() < bsdf.lambdaP);
     float sigma = bsdf.side;
     SampledSpectrum weight(1.0F);
-    std::optional<Leg> leg = leave(bsdf, facetFirst ? bsdf.facet : bsdf.viaWall, sigma, weight, sampler, walk);
+    std::optional<Leg> leg = leave(bsdf, wallFirst ? *bsdf.viaWall : bsdf.facet, sigma, weight, sampler, walk);
     // Only the facet-first walk's direct escape along -wo is the null vertex passThrough counts; a later exit there is a plain delta.
-    const bool passesThrough = leg && leg->drawn.passThrough && facetFirst && leg->direct;
+    const bool passesThrough = leg && leg->drawn.passThrough && !wallFirst && leg->direct;
     if (leg && !leg->escaped && weight != SampledSpectrum(0.0F)) {
         revisit = WalkVertex{leg->direction, sigma, weight};
     }
@@ -1237,8 +1281,8 @@ SampledSpectrum fresnelAtMicrofacet(const NormalMappedBsdf& bsdf, glm::vec2 u) {
     if (bsdf.lambdaP > 0.0F) {
         fresnel += bsdf.lambdaP * fresnelAtMicrofacet(bsdf.facet, u);
     }
-    if (bsdf.lambdaT > 0.0F) {
-        fresnel += bsdf.lambdaT * fresnelAtMicrofacet(bsdf.viaWall, u);
+    if (bsdf.viaWall) {
+        fresnel += bsdf.lambdaT * fresnelAtMicrofacet(*bsdf.viaWall, u);
     }
     return fresnel;
 }

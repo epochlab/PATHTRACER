@@ -11,9 +11,9 @@ namespace pathtracer::scene {
 
 // A per-channel ACEScg quantity, apart from geometry so mixing fails to compile; ops are glm's per channel, so bits match glm::vec3.
 struct Rgb {
-    float r;
-    float g;
-    float b;
+    float r = 0.0F;
+    float g = 0.0F;
+    float b = 0.0F;
 
     Rgb() = default;
     constexpr Rgb(float red, float green, float blue) : r(red), g(green), b(blue) {}

@@ -224,7 +224,7 @@ ShadingFrame buildShadingFrame(const ShadingTriangle& triangle, const ShadingVer
 
     glm::vec3 mappedNormal = normal;
     if (geometryNormal.map) {
-        // Point-sampled like the bump below: a filtered normal shortens and shades flatter (Toksvig 2005), +13% on the minified stump.
+        // Point-sampled like the bump below: a filtered normal shortens and shades flatter (Toksvig 2005), +13% on a minified scan.
         const glm::vec3 normalSample = pathtracer::gfx::sampleTexture(*geometryNormal.map, shading.uv);
         const glm::vec3 local = glm::normalize((normalSample * 2.0F) - 1.0F);
         // A texel at or below its tangent plane is no height-field slope but a bake error, and Schussler's microsurface has none: n stands.

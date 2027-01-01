@@ -81,16 +81,19 @@ glm::mat4 placementTransform(const glm::vec3& position, const glm::vec3& rotatio
     return glm::translate(glm::mat4(1.0F), position) * glm::mat4(rotationXyz(rotationDegrees));
 }
 
-// The two normal inputs: each a tangent-space map, a bump, or both, rather than a texture replacing a constant.
-const std::map<std::string_view, NormalInput Material::*> kNormalInputs = {{"geometry_normal", &Material::geometryNormal},
-                                                                          {"geometry_coat_normal", &Material::geometryCoatNormal}};
+// The frame a normal input's map or bump bends: each a tangent-space map, a bump, or both, rather than a texture replacing a constant.
+constexpr NormalInput Material::*normalInputNamed(std::string_view name) {
+    return name == "geometry_normal"        ? &Material::geometryNormal
+           : name == "geometry_coat_normal" ? &Material::geometryCoatNormal
+                                            : nullptr;
+}
 
-// The two tangent inputs, each its frame's tangent map: RGB data like a normal map, giving the anisotropy's direction.
-const std::map<std::string_view, NormalInput Material::*> kTangentInputs = {{"geometry_tangent", &Material::geometryNormal},
-                                                                           {"geometry_coat_tangent", &Material::geometryCoatNormal}};
-
-// Every input at its specification default, the instance inputNamed reads specifications and types from.
-const OpenPbrInputs<Constant> kSpecificationDefaults{};
+// The frame a tangent input's map turns: RGB data like a normal map, giving the anisotropy's direction.
+constexpr NormalInput Material::*tangentInputNamed(std::string_view name) {
+    return name == "geometry_tangent"        ? &Material::geometryNormal
+           : name == "geometry_coat_tangent" ? &Material::geometryCoatNormal
+                                             : nullptr;
+}
 
 // A file opens once per (path, channel count, role, colour space, channel offset), however many inputs and nodes share it.
 using TextureKey = std::tuple<std::string, int, pathtracer::gfx::ImageRole, std::optional<std::string>, int>;
@@ -102,6 +105,7 @@ struct NamedInput {
 };
 
 std::optional<NamedInput> inputNamed(std::string_view name) {
+    const OpenPbrInputs<Constant> defaults{};  // every input at its specification default
     std::optional<NamedInput> found;
     forEachInput(
         [&](const InputSpec& spec, const auto& value) {
@@ -110,7 +114,7 @@ std::optional<NamedInput> inputNamed(std::string_view name) {
                                                                                                : pathtracer::gfx::kRgbChannels};
             }
         },
-        kSpecificationDefaults);
+        defaults);
     return found;
 }
 
@@ -133,7 +137,7 @@ std::variant<ResolvedBinding, std::string> resolveBinding(const std::string& nam
     if (name == "geometry_thin_walled") {
         return "is uniform: not textureable";
     }
-    if (kNormalInputs.contains(name)) {
+    if (normalInputNamed(name) != nullptr) {
         if (texture.channel != 0) {
             return "a normal map reads R, G and B, so it takes no channel";
         }
@@ -150,7 +154,7 @@ std::variant<ResolvedBinding, std::string> resolveBinding(const std::string& nam
         }
         return resolved;
     }
-    if (kTangentInputs.contains(name)) {
+    if (tangentInputNamed(name) != nullptr) {
         if (!texture.path) {
             return "binds no path";
         }
@@ -220,15 +224,15 @@ void assignBinding(Material& material, const std::string& name, const ResolvedBi
                    const std::map<TextureKey, OpenedTexture>& loaded) {
     const auto textureOf = [&](const std::optional<ImageKey>& image) { return image ? loaded.at(image->key).texture : nullptr; };
     // Field by field: a frame's normal and tangent inputs bind independently, in either order.
-    if (const auto normal = kNormalInputs.find(name); normal != kNormalInputs.end()) {
-        NormalInput& input = material.*(normal->second);
+    if (NormalInput Material::*const normal = normalInputNamed(name); normal != nullptr) {
+        NormalInput& input = material.*normal;
         input.map = textureOf(binding.image);
         input.height = textureOf(binding.bump);
         input.heightMetres = binding.bumpHeightMetres;
         return;
     }
-    if (const auto tangent = kTangentInputs.find(name); tangent != kTangentInputs.end()) {
-        (material.*(tangent->second)).tangent = textureOf(binding.image);
+    if (NormalInput Material::*const tangent = tangentInputNamed(name); tangent != nullptr) {
+        (material.*tangent).tangent = textureOf(binding.image);
         return;
     }
     forEachInput(

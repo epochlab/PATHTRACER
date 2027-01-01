@@ -29,8 +29,6 @@ public:
     // Any-hit query for shadow rays: true if anything blocks [tMin, tMax], without finding the closest -- all NEE needs, and cheaper.
     [[nodiscard]] bool occluded(const Ray& ray) const;
 
-    [[nodiscard]] int triangleCount() const { return triangleCount_; }
-
     // Indexed by Hit::shape.
     [[nodiscard]] const std::vector<AnalyticShape>& shapes() const { return shapes_; }
 
@@ -45,7 +43,6 @@ private:
     std::vector<AnalyticShape> shapes_;
     unsigned int triangleGeometry_;  // the triangles' geomID, RTC_INVALID_GEOMETRY_ID when there are none
     std::vector<std::vector<int>> shapeOfPrimitive_;  // [geomID][primID] -> index into shapes_ for the point geometries
-    int triangleCount_ = 0;
 };
 
 // Bytes Embree has allocated for BVH and geometry, through its own device memory monitor rather than an estimate from triangle count.

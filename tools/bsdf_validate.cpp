@@ -3314,7 +3314,7 @@ PT_CHECK(smith_walk_matches_tables, Slow, Statistical) {
         const bool coatRow = row.technique == Technique::CoatWalk;
         const pathtracer::scene::DielectricSlab& slab = coatRow ? closure.coat : closure.dielectric;
         const glm::vec3 slabWo = coatRow ? closure.toCoat * closure.wo : closure.wo;
-        const double crossed = slab.refractWeight * slab.etaSq;
+        const double crossed = static_cast<double>(slab.refractWeight) * slab.etaSq;
         const glm::dvec3 expected(slab.reflectSingle[0] + slab.multiReflect, (slab.transmitSingle[0] + slab.multiTransmit) * crossed, 0.0);
         // The split's local walk error on both sides (deficit less multiReflect), and on nodes two quadrature residuals of 0.000316536.
         const double tableError = pathtracer::scene::multiReflectError(slab, slabWo);
@@ -3488,9 +3488,9 @@ std::optional<pathtracer::scene::BsdfSample> drawFrom(const pathtracer::scene::N
 }
 
 // NEE's evaluation as the integrator makes it: the later orders resume from a fresh draw's revisit, on that draw's walk stream.
-pathtracer::scene::BsdfEval evaluateAfterDraw(const pathtracer::scene::NormalMappedBsdf& bsdf, const glm::vec3& wi, std::mt19937& rng) {
-    pathtracer::scene::Sampler sampler(0, 0, 0, 1, rng());
-    pathtracer::scene::Sampler walk(0, 0, 0, 1, rng());
+pathtracer::scene::BsdfEval evaluateAfterDraw(const pathtracer::scene::NormalMappedBsdf& bsdf, const glm::vec3& wi, std::uint32_t seed) {
+    pathtracer::scene::Sampler sampler(0, 0, 0, 1, seed);
+    pathtracer::scene::Sampler walk(0, 0, 0, 1, seed + 1U);
     std::optional<pathtracer::scene::WalkVertex> revisit;
     static_cast<void>(pathtracer::scene::sampleBsdf(bsdf, sampler, walk, revisit));
     return pathtracer::scene::evaluateBsdfSplit(bsdf, wi, revisit, walk);
@@ -3736,7 +3736,7 @@ PT_CHECK(normal_map_confines_lobes_to_their_side, Fast, Exact) {
                 for (const float muI : {0.9F, 0.4F, 0.05F, -0.05F, -0.4F, -0.9F}) {
                     for (const float phi : {0.0F, 1.6F, 3.2F, 4.8F}) {
                         const glm::vec3 wi = aboutGeometric(g, muI, phi);
-                        const pathtracer::scene::BsdfEval eval = evaluateAfterDraw(bsdf, wi, rng);
+                        const pathtracer::scene::BsdfEval eval = evaluateAfterDraw(bsdf, wi, rng());
                         const bool sameSide = (muI > 0.0F) == (muO > 0.0F);
                         ok = ok && (sameSide ? eval.transmission == SampledSpectrum(0.0F) : eval.diffuse + eval.specular == SampledSpectrum(0.0F));
                     }
@@ -3788,8 +3788,8 @@ PT_CHECK(normal_map_limits, Fast, Exact) {
     float worst = 0.0F;
     for (const float muI : {0.9F, 0.5F, 0.1F}) {
         const glm::vec3 wi = directionAt(muI, 2.0F);
-        const SampledSpectrum flat = evaluateAfterDraw(normalMapped(surface, wo, std::nullopt), wi, rng).total();
-        const SampledSpectrum nearly = evaluateAfterDraw(normalMapped(surface, wo, geometricAt(1e-4F)), wi, rng).total();
+        const SampledSpectrum flat = evaluateAfterDraw(normalMapped(surface, wo, std::nullopt), wi, rng()).total();
+        const SampledSpectrum nearly = evaluateAfterDraw(normalMapped(surface, wo, geometricAt(1e-4F)), wi, rng()).total();
         worst = std::max(worst, maxChannel(abs(flat - nearly)) / maxChannel(flat));
     }
     const pathtracer::scene::NormalMappedBsdf past = normalMapped(surface, wo, geometricAt(1.7F));
@@ -3797,7 +3797,7 @@ PT_CHECK(normal_map_limits, Fast, Exact) {
     ctx.plan(2);
     PT_EXPECT(ctx, worst <= 1e-3F, "a vanishing tilt moved the closure by more than first order");
     PT_EXPECT(ctx, !pathtracer::scene::scatters(past) && !drawFrom(past, sampler, walk) &&
-                       evaluateAfterDraw(past, directionAt(0.5F, 0.0F), rng).total() == SampledSpectrum(0.0F),
+                       evaluateAfterDraw(past, directionAt(0.5F, 0.0F), rng()).total() == SampledSpectrum(0.0F),
               "a facet tilted past 90 degrees still scattered");
 }
 
@@ -3888,7 +3888,7 @@ PT_CHECK(normal_map_white_furnace, Slow, Statistical) {
                 for (int i = 0; i < kEvaluations; ++i) {
                     glm::vec3 wi = sampleUniformHemisphere(rng);
                     wi.z = (rng() & 1U) != 0U ? -wi.z : wi.z;  // the lower hemisphere's mirror at equal odds: uniform over the sphere
-                    all.add(4.0 * kPiDouble * static_cast<double>(evaluateAfterDraw(bsdf, wi, rng).total()[0]));
+                    all.add(4.0 * kPiDouble * static_cast<double>(evaluateAfterDraw(bsdf, wi, rng()).total()[0]));
                     pathtracer::scene::Sampler walk(0, 0, 0, 1, rng());
                     first.add(4.0 * kPiDouble * static_cast<double>(pathtracer::scene::evaluateFirstScattering(bsdf, wi, &walk).total()[0]));
                 }

@@ -728,7 +728,7 @@ def test_light_kelvins_keep_each_lights_illuminant(tmp_path: Path) -> None:
     common: dict[str, Any] = {"aovs": ("beauty",), "width": 32, "height": 18, "samples": 1, "seed": 1}
     lamp = {"type": "sphere", "rotation": [0.0, 0.0, 0.0], "radius": 0.05, "illuminant": "LED-B5", "lumens": 500.0}
     lamps = {
-        "environment": {"hdriPath": "textures/republiqueHDR_2k.exr", "lightEnabled": False},
+        "environment": {"hdriPath": "textures/republique.exr", "lightEnabled": False},
         "lights": [lamp | {"position": [x, 0.0, 0.0]} for x in (-0.5, 0.5)],
         "camera": {"position": [0.0, 0.0, 4.0], "rotation": [0.0, 0.0, 0.0], "farClip": 100.0},
     }

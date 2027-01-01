@@ -79,7 +79,7 @@ struct CameraArgs {
     }
 };
 
-Camera makeCamera(float focalLengthMm, Lens lens) {
+Camera makeCamera(float focalLengthMm, const Lens& lens) {
     return CameraArgs{.focalLengthMm = focalLengthMm, .lens = lens}.build();
 }
 
@@ -1083,7 +1083,7 @@ PT_CHECK(hexagonal_lattice_is_regular_and_centred, Fast, Exact) {
     constexpr int kWidth = 64;
     constexpr int kHeight = 48;
     // Two centres near 64 differ by ulps of 64, so their distance carries a few of them relative to its unit length.
-    const double budget = kClosedFormUlps * kEps * kWidth;
+    const double budget = static_cast<double>(kClosedFormUlps) * kEps * kWidth;
     double worstDistance = 0.0;
     int wrongCount = 0;
     for (int y = 1; y < kHeight - 1; ++y) {

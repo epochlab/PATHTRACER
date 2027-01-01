@@ -14,7 +14,7 @@ struct Vector3f {
     float aInv;
     float bInv;
     float albedo;
-    constexpr Vector3f(float a, float b, float r) : aInv(a), bInv(b), albedo(r) {}
+    constexpr Vector3f(float a, float b, float r) noexcept : aInv(a), bInv(b), albedo(r) {}
 };
 
 struct SheenLTC {

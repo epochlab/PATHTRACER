@@ -254,21 +254,21 @@ struct BsdfClosure {
 // Schussler et al. 2017 to all orders (Algorithm 2) in the perturbed frame: facet +z and a mirror wall over the interpolated normal.
 struct NormalMappedBsdf {
     bool perturbed = false;  // no normal or bump input: facet alone is the BSDF and every call forwards to it unchanged
-    BsdfClosure facet;       // at wo, the walk meeting the perturbed facet first; built where lambdaP > 0
-    BsdfClosure viaWall;     // at wo mirrored by the wall, the walk meeting the wall first; built where lambdaT > 0
-    glm::vec3 geometric;     // omega_g
-    glm::vec3 wall;          // omega_t: perpendicular to omega_g, in the plane of omega_g and +z, against the facet's tilt
-    float cosP;              // <omega_p, omega_g>
-    float sinP;
-    float side;              // sign <wo, omega_g>: seen from below, the microsurface is the point reflection of the one above
+    BsdfClosure facet{};     // at wo, the walk meeting the perturbed facet first; built where lambdaP > 0
+    std::optional<BsdfClosure> viaWall{};  // at wo mirrored by the wall, the walk meeting the wall first; set exactly where lambdaT > 0
+    glm::vec3 geometric{};   // omega_g
+    glm::vec3 wall{};        // omega_t: perpendicular to omega_g, in the plane of omega_g and +z, against the facet's tilt
+    float cosP = 0.0F;       // <omega_p, omega_g>
+    float sinP = 0.0F;
+    float side = 0.0F;       // sign <wo, omega_g>: seen from below, the microsurface is the point reflection of the one above
     float lambdaP = 0.0F;    // the facets' shares of wo's projected area (eq. 9)
     float lambdaT = 0.0F;
     // What the walk builds each later facet vertex from, at the direction the wall returns it along; set where perturbed.
-    std::optional<OpenPbrInputs<Spectral>> inputs;
+    std::optional<OpenPbrInputs<Spectral>> inputs{};
     SampledSpectrum wavelengthNm{0.0F};
-    std::optional<int> heroLane;
-    glm::vec3 coatNormal;
-    glm::vec3 coatTangent;
+    std::optional<int> heroLane{};
+    glm::vec3 coatNormal{};
+    glm::vec3 coatTangent{};
     float ambientIor = 1.0F;
 };
 

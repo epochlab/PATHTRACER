@@ -27,6 +27,7 @@
 
 #include "check.h"
 #include "fixtures.h"
+#include "gltf_writer.h"
 #include "pathtracer/config/profile_config.h"
 #include "pathtracer/config/scene_config.h"
 #include "pathtracer/debug/aov.h"
@@ -40,6 +41,7 @@
 #include "pathtracer/scene/gbuffer_shading.h"
 #include "pathtracer/scene/gltf_loader.h"
 #include "pathtracer/scene/shading_scene.h"
+#include "tangent_mesh.h"
 
 namespace {
 
@@ -446,7 +448,7 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
         return std::string(
                    "{\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\","
                    "\"position\":[0,0,0],\"rotation\":[0,0,0]},"
-                   "\"environment\":{\"hdriPath\":\"textures/republiqueHDR_2k.exr\"},"
+                   "\"environment\":{\"hdriPath\":\"textures/republique.exr\"},"
                    "\"materialPath\":\"materials/clay.json\"") +
                lights + "}";
     };
@@ -515,15 +517,15 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
         // A uniform bool, as lightEnabled: a number is a type error, not a truthy switch.
         {"model.vertexColor as a number", "engine_io_scene_vertexcolor.json",
          "{\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"vertexColor\":0,"
-         "\"position\":[0,0,0],\"rotation\":[0,0,0]},\"environment\":{\"hdriPath\":\"textures/republiqueHDR_2k.exr\"},"
+         "\"position\":[0,0,0],\"rotation\":[0,0,0]},\"environment\":{\"hdriPath\":\"textures/republique.exr\"},"
          "\"materialPath\":\"materials/clay.json\"}"},
         {"the retired model.texturePath key", "engine_io_scene_texturepath.json",
          "{\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"texturePath\":\"\","
-         "\"position\":[0,0,0],\"rotation\":[0,0,0]},\"environment\":{\"hdriPath\":\"textures/republiqueHDR_2k.exr\"},"
+         "\"position\":[0,0,0],\"rotation\":[0,0,0]},\"environment\":{\"hdriPath\":\"textures/republique.exr\"},"
          "\"materialPath\":\"materials/clay.json\"}"},
         {"a misspelt environment key", "engine_io_scene_envtypo.json",
          "{\"model\":{\"gltfPath\":\"geometry/cornell/cornell_v001.gltf\",\"position\":[0,0,0],\"rotation\":[0,0,0]},"
-         "\"environment\":{\"hdriPath\":\"textures/republiqueHDR_2k.exr\",\"lightEnable\":false},"
+         "\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lightEnable\":false},"
          "\"materialPath\":\"materials/clay.json\"}"},
         {"negative light colour", "engine_io_scene_negcolor.json",
          scene(",\"lights\":[{\"type\":\"quad\",\"position\":[0,0,0],\"rotation\":[0,0,0],\"size\":[1,1],"
@@ -579,11 +581,11 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
                "\"color\":[1,1,1],\"nits\":5.0,\"intensity\":5.0}]")},
         // A calibration target in lux: zero would black the sky, which lightEnabled false already says.
         {"a zero environment lux", "engine_io_scene_zerolux.json",
-         "{\"environment\":{\"hdriPath\":\"textures/republiqueHDR_2k.exr\",\"lux\":0}}"},
+         "{\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":0}}"},
         {"a negative environment lux", "engine_io_scene_neglux.json",
-         "{\"environment\":{\"hdriPath\":\"textures/republiqueHDR_2k.exr\",\"lux\":-1}}"},
+         "{\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":-1}}"},
         {"a string environment lux", "engine_io_scene_strlux.json",
-         "{\"environment\":{\"hdriPath\":\"textures/republiqueHDR_2k.exr\",\"lux\":\"x\"}}"},
+         "{\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":\"x\"}}"},
         // At 10 K Planck's law underflows at every visible wavelength: no luminance to normalise the light by.
         {"a blackbody kelvin too cold for Planck's law to leave visible luminance", "engine_io_scene_coldtemp.json",
          scene(",\"lights\":[{\"type\":\"quad\",\"position\":[0,0,0],\"rotation\":[0,0,0],\"size\":[1,1],"
@@ -675,7 +677,7 @@ PT_CHECK(scene_config_rejects_malformed_input, Fast, Exact) {
 PT_CHECK(scene_config_reads_every_light_shape, Fast, Exact) {
     const std::filesystem::path path = writeJson(
         "engine_io_scene_shapes.json",
-        "{\"environment\":{\"hdriPath\":\"textures/republiqueHDR_2k.exr\",\"lux\":405.5},\"lights\":["
+        "{\"environment\":{\"hdriPath\":\"textures/republique.exr\",\"lux\":405.5},\"lights\":["
         "{\"type\":\"disk\",\"position\":[1,2,3],\"rotation\":[10,20,30],\"radius\":0.25,\"color\":[1,0.5,0.25],\"nits\":4.0,\"twoSided\":true},"
         "{\"type\":\"sphere\",\"position\":[0,1,0],\"rotation\":[0,0,0],\"radius\":0.5,\"kelvin\":6504,\"illuminant\":\"daylight\",\"nits\":2.0},"
         "{\"type\":\"mesh\",\"position\":[0,0,1],\"rotation\":[0,90,0],\"gltfPath\":\"mesh.gltf\","
@@ -720,7 +722,7 @@ std::string quadLight(const std::string& keys) {
 // A scene of lights alone, written beside its CSVs: the scratch directory is the asset root they resolve against.
 std::optional<pathtracer::config::SceneConfig> loadLightScene(const char* name, const std::string& lights) {
     const std::filesystem::path path =
-        writeJson(name, "{\"environment\":{\"hdriPath\":\"textures/republiqueHDR_2k.exr\"},\"lights\":[" + lights + "]}");
+        writeJson(name, "{\"environment\":{\"hdriPath\":\"textures/republique.exr\"},\"lights\":[" + lights + "]}");
     std::optional<pathtracer::config::SceneConfig> scene = pathtracer::config::loadSceneConfig(path.string(), scratchPath("").string());
     std::filesystem::remove(path);
     return scene;
@@ -810,8 +812,8 @@ PT_CHECK(scene_config_rejects_malformed_spectrum_csv, Fast, Exact) {
 
 // Anti-vacuity for the rejection rows below: every material the repo ships must still load once loadMaterialConfig validates.
 PT_CHECK(material_config_accepts_the_shipped_materials, Fast, Exact) {
-    const std::vector<const char*> shipped = {"checker.json",  "chrome.json", "clay.json",      "colorchecker.json",
-                                              "emission.json", "glass.json",  "gold.json", "principled.json"};
+    const std::vector<const char*> shipped = {"checker.json", "chrome.json", "clay.json", "colorchecker.json", "emission.json",
+                                              "glass.json", "gold.json", "principled.json", "sss.json"};
     ctx.plan(static_cast<int>(shipped.size()));
     for (const char* name : shipped) {
         const std::filesystem::path path = std::filesystem::path(ASSET_ROOT_DIR) / "materials" / name;
@@ -1701,7 +1703,7 @@ PT_CHECK(json_float_reads_refuse_float_overflow, Fast, Exact) {
                                   {"color", {1, 1, 1}}, {"nits", 5.0}};
     const nlohmann::json scene = {
         {"model", {{"gltfPath", "geometry/cornell/cornell_v001.gltf"}, {"position", {0, 0, 0}}, {"rotation", {0, 0, 0}}}},
-        {"environment", {{"hdriPath", "textures/republiqueHDR_2k.exr"}, {"lux", 405.6}}},
+        {"environment", {{"hdriPath", "textures/republique.exr"}, {"lux", 405.6}}},
         {"materialPath", "materials/clay.json"},
         {"lights", {light}}};
     // Every OpenPBR input present at its default, so a pointer into it overwrites a number rather than creating a malformed sibling.
@@ -1723,7 +1725,7 @@ PT_CHECK(json_float_reads_refuse_float_overflow, Fast, Exact) {
         kDefaultMaterial);
     const nlohmann::json texturedScene = {
         {"model", {{"gltfPath", "geometry/cornell/cornell_v001.gltf"}, {"position", {0, 0, 0}}, {"rotation", {0, 0, 0}}}},
-        {"environment", {{"hdriPath", "textures/republiqueHDR_2k.exr"}}},
+        {"environment", {{"hdriPath", "textures/republique.exr"}}},
         {"materialPath", "materials/clay.json"},
         {"textures", {{"node", {{"geometry_normal", {{"bump", {{"path", "height.exr"}, {"height", 0.005}}}}}}}}}};
     std::ifstream shippedProfile(std::filesystem::path(ASSET_ROOT_DIR) / "config" / "profile.json");
@@ -1843,72 +1845,12 @@ PT_CHECK(float_crc32_matches_reference, Fast, Exact) {
     PT_EXPECT(ctx, pathtracer::debug::floatCrc32(mixed) == 2706677804U, "CRC-32 of {1, -2.5, 0.1} disagrees with zlib.crc32");
 }
 
-// One glTF primitive's fixture data, written verbatim so each check states the exact attributes it exercises; empty means absent.
-struct GltfPrimitive {
-    std::vector<glm::vec3> positions;
-    std::vector<glm::vec3> normals;
-    std::vector<glm::vec2> uvs;
-    std::vector<glm::vec4> tangents;
-    std::vector<unsigned int> indices;
-    int mode = 4;  // glTF primitive.mode: 0 POINTS, 1 LINES, 4 TRIANGLES, 5 TRIANGLE_STRIP, 6 TRIANGLE_FAN
-    std::vector<glm::vec3> colours = {};  // COLOR_0
-};
+using tools::GltfPrimitive;
 
-// Writes a one-mesh .gltf and its .bin to scratch, the mesh instanced by one node per entry of nodeScales; returns the .gltf path.
-std::filesystem::path writeGltf(const std::string& stem, const std::vector<GltfPrimitive>& prims,
-                                const std::vector<glm::vec3>& nodeScales) {
-    std::vector<unsigned char> bin;
-    nlohmann::json bufferViews = nlohmann::json::array();
-    nlohmann::json accessors = nlohmann::json::array();
-    const auto addAccessor = [&](const auto& values, int componentType, const char* type) {
-        const auto* first = reinterpret_cast<const unsigned char*>(values.data());
-        const std::size_t bytes = values.size() * sizeof(values[0]);
-        bufferViews.push_back({{"buffer", 0}, {"byteOffset", bin.size()}, {"byteLength", bytes}});
-        bin.insert(bin.end(), first, first + bytes);
-        accessors.push_back({{"bufferView", bufferViews.size() - 1}, {"componentType", componentType}, {"count", values.size()}, {"type", type}});
-        return accessors.size() - 1;
-    };
-    constexpr int kFloat = 5126;
-    constexpr int kUnsignedInt = 5125;
-    nlohmann::json primitives = nlohmann::json::array();
-    for (const GltfPrimitive& prim : prims) {
-        nlohmann::json primitive = {{"mode", prim.mode}, {"attributes", {{"POSITION", addAccessor(prim.positions, kFloat, "VEC3")}}}};
-        if (!prim.normals.empty()) {
-            primitive["attributes"]["NORMAL"] = addAccessor(prim.normals, kFloat, "VEC3");
-        }
-        if (!prim.uvs.empty()) {
-            primitive["attributes"]["TEXCOORD_0"] = addAccessor(prim.uvs, kFloat, "VEC2");
-        }
-        if (!prim.tangents.empty()) {
-            primitive["attributes"]["TANGENT"] = addAccessor(prim.tangents, kFloat, "VEC4");
-        }
-        if (!prim.colours.empty()) {
-            primitive["attributes"]["COLOR_0"] = addAccessor(prim.colours, kFloat, "VEC3");
-        }
-        if (!prim.indices.empty()) {
-            primitive["indices"] = addAccessor(prim.indices, kUnsignedInt, "SCALAR");
-        }
-        primitives.push_back(primitive);
-    }
-    nlohmann::json nodes = nlohmann::json::array();
-    nlohmann::json sceneNodes = nlohmann::json::array();
-    for (const glm::vec3& scale : nodeScales) {
-        sceneNodes.push_back(nodes.size());
-        nodes.push_back({{"mesh", 0}, {"scale", {scale.x, scale.y, scale.z}}});
-    }
-    const std::string binName = stem + ".bin";
-    const nlohmann::json gltf = {{"asset", {{"version", "2.0"}}},
-                                 {"scene", 0},
-                                 {"scenes", {{{"nodes", sceneNodes}}}},
-                                 {"nodes", nodes},
-                                 {"meshes", {{{"primitives", primitives}}}},
-                                 {"accessors", accessors},
-                                 {"bufferViews", bufferViews},
-                                 {"buffers", {{{"uri", binName}, {"byteLength", bin.size()}}}}};
-    std::ofstream(scratchPath(binName.c_str()), std::ios::binary)
-        .write(reinterpret_cast<const char*>(bin.data()), static_cast<std::streamsize>(bin.size()));
-    const std::filesystem::path path = scratchPath((stem + ".gltf").c_str());
-    std::ofstream(path) << gltf.dump();
+// The shared writer into scratch; returns the .gltf path.
+std::filesystem::path writeGltf(const std::string& stem, const std::vector<GltfPrimitive>& prims, const std::vector<glm::vec3>& nodeScales) {
+    std::filesystem::path path = scratchPath((stem + ".gltf").c_str());
+    tools::writeGltf(path, prims, nodeScales);
     return path;
 }
 
@@ -2114,10 +2056,11 @@ PT_CHECK(gltf_generated_tangent_follows_the_gltf_convention, Fast, Exact) {
     }
 }
 
-// The stump's TANGENT came from its exporter's MikkTSpace; regenerating it from the same mesh must agree in handedness everywhere.
-PT_CHECK(gltf_generated_tangents_agree_with_authored_mikktspace, Fast, Exact) {
+// The torus's TANGENT is its analytic dP/du: regenerated, it must keep every handedness and stay within the mesh's chord angle.
+PT_CHECK(gltf_generated_tangents_agree_with_the_analytic_torus, Fast, Exact) {
     ctx.plan(4);
-    const std::filesystem::path source = std::filesystem::path(ASSET_ROOT_DIR) / "geometry/broken_stump_rkswd_raw/rkswd_tier_2.gltf";
+    const std::filesystem::path assets(ASSET_ROOT_DIR);
+    const std::filesystem::path source = assets / tools::torus::kMeshPath;
     nlohmann::json gltf = nlohmann::json::parse(std::ifstream(source));
     for (nlohmann::json& mesh : gltf.at("meshes")) {
         for (nlohmann::json& primitive : mesh.at("primitives")) {
@@ -2127,41 +2070,42 @@ PT_CHECK(gltf_generated_tangents_agree_with_authored_mikktspace, Fast, Exact) {
     // cgltf resolves a buffer uri against the .gltf's own directory, so the stripped copy sits beside a copy of the .bin.
     const std::string binName = gltf.at("buffers").at(0).at("uri").get<std::string>();
     std::filesystem::copy_file(source.parent_path() / binName, scratchPath(binName.c_str()), std::filesystem::copy_options::overwrite_existing);
-    const std::filesystem::path stripped = scratchPath("engine_io_validate_stump_untangented.gltf");
+    const std::filesystem::path stripped = scratchPath("engine_io_validate_torus_untangented.gltf");
     std::ofstream(stripped) << gltf.dump();
 
-    const std::optional<pathtracer::scene::LoadedModel> authored = pathtracer::scene::loadGltf(source.string());
+    const int segments = tools::torus::segments(assets / "config/profile.json");
+    const std::size_t triangles = 2 * static_cast<std::size_t>(segments) * static_cast<std::size_t>(segments);
+    const std::optional<pathtracer::scene::LoadedModel> analytic = pathtracer::scene::loadGltf(source.string());
     const std::optional<pathtracer::scene::LoadedModel> generated = pathtracer::scene::loadGltf(stripped.string());
-    PT_EXPECT(ctx, authored && generated && authored->shadingTriangles.size() == generated->shadingTriangles.size(),
-              "the authored and stripped stump did not load to the same triangle count");
-    if (!authored || !generated || authored->shadingTriangles.size() != generated->shadingTriangles.size()) {
+    const bool loaded = analytic && generated && analytic->shadingTriangles.size() == triangles && generated->shadingTriangles.size() == triangles;
+    PT_EXPECT(ctx, loaded, "the torus did not load to two triangles per segment pair, with and without its tangents");
+    if (!loaded) {
         return;
     }
-    // A zero-UV-area face has no tangent of its own; MikkTSpace hands it a neighbour's, so its corners are not compared.
-    int compared = 0;
     int handednessMismatches = 0;
-    int opposedTangents = 0;
+    int rightHanded = 0;
+    int leftHanded = 0;
+    int outsideBound = 0;
     float maxAngle = 0.0F;
-    for (std::size_t i = 0; i < authored->shadingTriangles.size(); ++i) {
-        const pathtracer::scene::ShadingTriangle& a = authored->shadingTriangles[i];
+    const float bound = tools::torus::tangentErrorBound(segments);
+    for (std::size_t i = 0; i < triangles; ++i) {
+        const pathtracer::scene::ShadingTriangle& a = analytic->shadingTriangles[i];
         const pathtracer::scene::ShadingTriangle& g = generated->shadingTriangles[i];
-        const glm::vec2 e1 = a.v1.uv - a.v0.uv;
-        const glm::vec2 e2 = a.v2.uv - a.v0.uv;
-        if ((e1.x * e2.y) - (e1.y * e2.x) == 0.0F) {
-            continue;
-        }
         for (const auto& [va, vg] : {std::pair{&a.v0, &g.v0}, std::pair{&a.v1, &g.v1}, std::pair{&a.v2, &g.v2}}) {
-            const float cosine = glm::dot(glm::vec3(va->tangent), glm::vec3(vg->tangent));
-            ++compared;
+            const glm::vec3 expected(va->tangent);
+            const glm::vec3 actual(vg->tangent);
             handednessMismatches += va->tangent.w != vg->tangent.w ? 1 : 0;
-            opposedTangents += cosine <= 0.0F ? 1 : 0;
-            maxAngle = std::max(maxAngle, std::acos(std::clamp(cosine, -1.0F, 1.0F)));
+            (va->tangent.w > 0.0F ? rightHanded : leftHanded) += 1;
+            // atan2, not acos: acos loses half the digits near zero angle.
+            const float angle = std::atan2(glm::length(glm::cross(expected, actual)), glm::dot(expected, actual));
+            outsideBound += angle <= bound ? 0 : 1;  // a NaN counts as outside
+            maxAngle = std::max(maxAngle, angle);
         }
     }
-    std::cout << "  stump: " << compared << " corners compared, max tangent angle " << glm::degrees(maxAngle) << " deg\n";
-    PT_EXPECT(ctx, compared > 0, "no stump corner had a non-degenerate UV face to compare");
-    PT_EXPECT(ctx, handednessMismatches == 0, "a generated tangent's handedness disagrees with the exporter's MikkTSpace");
-    PT_EXPECT(ctx, opposedTangents == 0, "a generated tangent points away from the exporter's MikkTSpace tangent");
+    std::cout << "  torus: max tangent angle " << glm::degrees(maxAngle) << " deg, bound " << glm::degrees(bound) << " deg\n";
+    PT_EXPECT(ctx, rightHanded > 0 && rightHanded == leftHanded, "the torus does not carry both handednesses equally");
+    PT_EXPECT(ctx, handednessMismatches == 0, "a generated tangent's handedness disagrees with the analytic frame");
+    PT_EXPECT(ctx, outsideBound == 0, "a generated tangent is further from dP/du than the mesh's chords allow");
 }
 
 }  // namespace

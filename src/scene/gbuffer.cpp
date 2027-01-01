@@ -27,7 +27,7 @@ constexpr std::size_t kBoxCornerCount = 8;
 // Fixed on-screen line thickness in pixel sides, constant regardless of triangle/box size or distance.
 constexpr float kLineThicknessPx = 1.0F;
 
-const glm::vec3 kWireframeColor(1.0F, 1.0F, 1.0F);
+constexpr glm::vec3 kWireframeColor(1.0F, 1.0F, 1.0F);
 
 // One lens's forward model, chosen once per call: a pinhole stays an inline matrix product, any other lens goes through Camera::project.
 struct Projector {

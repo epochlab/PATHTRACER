@@ -3,6 +3,28 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## One-command setup
+
+- feat: `./install.sh` takes a macOS clone to a built renderer: missing Homebrew packages, submodules, the `pt` Conda environment
+  from `environment.yml`, configure and a parallel build; `--test` runs `ctest`. Safe to re-run.
+- build: a missing submodule stops the configure with the command that fetches it. The build generates `macbeth.exr`, so
+  `macbeth.json` opens on a fresh clone, and the tangent test mesh. `cppcheck` runs on every core.
+- build: Open PGL and OpenVDB's find module configure under current CMake policies, which clears their deprecation notices.
+- remove: the `ocean`, `utah`, `cloud` and `stump` scenes and `fluid.json`.
+- change: `cornell.json` and `macbeth.json` carry a camera that frames them; the environment map is `textures/republique.exr`. The
+  profile's lens is rectilinear on square pixels.
+- test: the generated-tangent check reads a torus with radii sqrt(2) to 1 (Marques and Neves 2014) whose tangents are known in closed
+  form, half of it with mirrored UVs. Each error is held to pi over `profile.json`'s `tangentMesh.segments` plus vertex rounding.
+- test: the scene-camera check poses Cornell, and each posed asset root has its own directory, so parallel checks cannot collide.
+- refactor: `tracePath` is `PathTrace`, one path's state with a method per stage; every function is within clang-tidy's 60 lines.
+  Static tables cannot throw and optionals are read where they are known to be set. Beauty and every other lane are bit-identical.
+- perf: an unperturbed vertex's closure is built in the object returned, not cleared and copied in: 2 KB a vertex. Pass time B/A against
+  main at 480x270, paired rounds, median [quartiles]: cornell 0.979 [0.975, 0.986], macbeth 0.974 [0.951, 1.000]. Bit-identical.
+- fix: `Rgb`, `SampledSpectrum` and `NormalMappedBsdf` start at zero, not unset. Alone that cost 1%, which the in-place closure repays.
+- fix: `replicates` 0 in `profile.json` is rejected by its message alone; the `minSamples` check no longer divides by it.
+- remove: `EmbreeAccel::triangleCount`, which nothing read. `sss.json` joins the check that every shipped surface material loads.
+- docs: the roadmap gains polarised light and spectral sun and sky.
+
 ## Finite spectra for every colour
 
 - fix: the RGB-to-spectrum fit takes no step past float's range. Saturated colours on or outside the object-colour solid are fitted

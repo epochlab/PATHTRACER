@@ -144,6 +144,33 @@ void hexagonalPass(const HdrImage& source, HdrImage& target, bool up, const std:
     });
 }
 
+// levels[k] is octave k + 1: the down chain, then each up octave summed into the down octave of its size, so octave 1 ends as up_1.
+std::vector<HdrImage> bloomLevels(const HdrImage& image, PixelLattice lattice, int octaves, const std::array<std::vector<HexBloomTap>, 4>& cosets,
+                                  bool wrapsHorizontally, pathtracer::scene::ThreadPool& threadPool) {
+    const bool hexagonal = lattice == PixelLattice::Hexagonal;
+    std::vector<HdrImage> levels;
+    levels.reserve(static_cast<std::size_t>(octaves));
+    const HdrImage* source = &image;
+    for (int octave = 1; octave <= octaves; ++octave) {
+        const glm::ivec2 size = bloomLevelSize(lattice, image.width, image.height, octave, wrapsHorizontally);
+        levels.push_back(makeImage(size.x, size.y, kLanes));
+        if (hexagonal) {
+            hexagonalPass(*source, levels.back(), false, cosets, wrapsHorizontally, threadPool);
+        } else {
+            filterPass(*source, levels.back(), kBloomDownTaps, false, wrapsHorizontally, threadPool);
+        }
+        source = &levels.back();
+    }
+    for (std::size_t k = levels.size() - 1; k > 0; --k) {
+        if (hexagonal) {
+            hexagonalPass(levels[k], levels[k - 1], true, cosets, wrapsHorizontally, threadPool);
+        } else {
+            filterPass(levels[k], levels[k - 1], kBloomUpTaps, true, wrapsHorizontally, threadPool);
+        }
+    }
+    return levels;
+}
+
 }  // namespace
 
 std::vector<HexBloomTap> hexBloomCoset(int qParity, int rParity) {
@@ -168,29 +195,8 @@ void applyDisplayOptics(HdrImage& image, PixelLattice lattice, bool wrapsHorizon
     if (blooms && hexagonal) {
         cosets = {hexBloomCoset(0, 0), hexBloomCoset(1, 0), hexBloomCoset(0, 1), hexBloomCoset(1, 1)};
     }
-    // levels[k] is octave k + 1: the down chain, then each up octave summed into the down octave of its size, so octave 1 ends as up_1.
-    std::vector<HdrImage> levels;
-    if (blooms) {
-        levels.reserve(static_cast<std::size_t>(octaves));
-        const HdrImage* source = &image;
-        for (int octave = 1; octave <= octaves; ++octave) {
-            const glm::ivec2 size = bloomLevelSize(lattice, image.width, image.height, octave, wrapsHorizontally);
-            levels.push_back(makeImage(size.x, size.y, kLanes));
-            if (hexagonal) {
-                hexagonalPass(*source, levels.back(), false, cosets, wrapsHorizontally, threadPool);
-            } else {
-                filterPass(*source, levels.back(), kBloomDownTaps, false, wrapsHorizontally, threadPool);
-            }
-            source = &levels.back();
-        }
-        for (std::size_t k = levels.size() - 1; k > 0; --k) {
-            if (hexagonal) {
-                hexagonalPass(levels[k], levels[k - 1], true, cosets, wrapsHorizontally, threadPool);
-            } else {
-                filterPass(levels[k], levels[k - 1], kBloomUpTaps, true, wrapsHorizontally, threadPool);
-            }
-        }
-    }
+    const std::vector<HdrImage> levels =
+        blooms ? bloomLevels(image, lattice, octaves, cosets, wrapsHorizontally, threadPool) : std::vector<HdrImage>{};
     // The display shader's composite fused with the last up pass, whose 1/L weights every octave equally: mix(A(I), up_0, k).
     using UpFetches = PassFetches<kBloomUpTaps.size()>;
     const UpFetches finest =

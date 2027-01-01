@@ -553,6 +553,62 @@ std::optional<MaterialConfig> parseMaterialConfig(const nlohmann::json& j, const
     }
 }
 
+// No model is a scene of lights and volumes alone; the surface keys all name the model's nodes, so they come with it.
+std::optional<ModelConfig> parseModel(const nlohmann::json& j, const std::string& path) {
+    ModelConfig model{std::nullopt, glm::vec3(0.0F), glm::vec3(0.0F)};
+    if (const auto it = j.find("model"); it != j.end()) {
+        if (!onlyKnownKeys(*it, {"gltfPath", "position", "rotation", "vertexColor"}, path, "model")) {
+            return std::nullopt;
+        }
+        model = ModelConfig{it->at("gltfPath").get<std::string>(), it->at("position").get<glm::vec3>(),
+                            it->at("rotation").get<glm::vec3>(), it->value("vertexColor", true)};
+    } else if (j.contains("materialPath") || j.contains("materialOverrides") || j.contains("textures") || j.contains("casters")) {
+        std::cerr << "loadSceneConfig: " << path << ": materialPath, materialOverrides, textures and casters need a model\n";
+        return std::nullopt;
+    }
+    return model;
+}
+
+// Each node's replacement material: a path to a material file, or the material itself.
+std::optional<std::map<std::string, MaterialSource>> parseMaterialOverrides(const nlohmann::json& j, const std::string& path,
+                                                                            const std::string& assetRoot) {
+    std::map<std::string, MaterialSource> materialOverrides;
+    if (const auto it = j.find("materialOverrides"); it != j.end()) {
+        for (const auto& [node, source] : it->items()) {
+            if (source.is_string()) {
+                materialOverrides.emplace(node, source.get<std::string>());
+                continue;
+            }
+            if (!source.is_object()) {
+                std::cerr << "loadSceneConfig: " << path << ": materialOverrides." << node
+                          << " is neither a material path nor a material\n";
+                return std::nullopt;
+            }
+            std::optional<MaterialConfig> material = parseMaterialConfig(source, path + ": materialOverrides." + node, assetRoot);
+            if (!material) {
+                return std::nullopt;
+            }
+            materialOverrides.emplace(node, std::move(*material));
+        }
+    }
+    return materialOverrides;
+}
+
+std::optional<EnvironmentConfig> parseEnvironment(const nlohmann::json& environment, const std::string& path) {
+    // A calibration target: zero would scale the sky to black, which lightEnabled false already expresses.
+    std::optional<float> illuminanceLux;
+    if (const auto it = environment.find("lux"); it != environment.end()) {
+        illuminanceLux = toFloat(*it);
+        if (!(*illuminanceLux > 0.0F)) {
+            std::cerr << "loadSceneConfig: " << path << ": environment lux " << *illuminanceLux
+                      << " lx is not positive\n";
+            return std::nullopt;
+        }
+    }
+    return EnvironmentConfig{environment.at("hdriPath").get<std::string>(), environment.value("lightEnabled", true),
+                             optionalString(environment, "colorSpace"), illuminanceLux};
+}
+
 }  // namespace
 
 std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::string& assetRoot) {
@@ -569,37 +625,10 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
             !onlyKnownKeys(environment, {"hdriPath", "lightEnabled", "colorSpace", "lux"}, path, "environment")) {
             return std::nullopt;
         }
-        // No model is a scene of lights and volumes alone; the surface keys all name the model's nodes, so they come with it.
-        ModelConfig model{std::nullopt, glm::vec3(0.0F), glm::vec3(0.0F)};
-        if (const auto it = j.find("model"); it != j.end()) {
-            if (!onlyKnownKeys(*it, {"gltfPath", "position", "rotation", "vertexColor"}, path, "model")) {
-                return std::nullopt;
-            }
-            model = ModelConfig{it->at("gltfPath").get<std::string>(), it->at("position").get<glm::vec3>(),
-                                it->at("rotation").get<glm::vec3>(), it->value("vertexColor", true)};
-        } else if (j.contains("materialPath") || j.contains("materialOverrides") || j.contains("textures") || j.contains("casters")) {
-            std::cerr << "loadSceneConfig: " << path << ": materialPath, materialOverrides, textures and casters need a model\n";
+        std::optional<ModelConfig> model = parseModel(j, path);
+        std::optional<std::map<std::string, MaterialSource>> materialOverrides = parseMaterialOverrides(j, path, assetRoot);
+        if (!model || !materialOverrides) {
             return std::nullopt;
-        }
-
-        std::map<std::string, MaterialSource> materialOverrides;
-        if (const auto it = j.find("materialOverrides"); it != j.end()) {
-            for (const auto& [node, source] : it->items()) {
-                if (source.is_string()) {
-                    materialOverrides.emplace(node, source.get<std::string>());
-                    continue;
-                }
-                if (!source.is_object()) {
-                    std::cerr << "loadSceneConfig: " << path << ": materialOverrides." << node
-                              << " is neither a material path nor a material\n";
-                    return std::nullopt;
-                }
-                std::optional<MaterialConfig> material = parseMaterialConfig(source, path + ": materialOverrides." + node, assetRoot);
-                if (!material) {
-                    return std::nullopt;
-                }
-                materialOverrides.emplace(node, std::move(*material));
-            }
         }
         const std::set<std::string> casters = j.value("casters", std::set<std::string>{});
         std::optional<std::map<std::string, std::map<std::string, TextureConfig>>> textures = parseTextures(j, path);
@@ -609,15 +638,9 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
             return std::nullopt;
         }
 
-        // A calibration target: zero would scale the sky to black, which lightEnabled false already expresses.
-        std::optional<float> illuminanceLux;
-        if (const auto it = environment.find("lux"); it != environment.end()) {
-            illuminanceLux = toFloat(*it);
-            if (!(*illuminanceLux > 0.0F)) {
-                std::cerr << "loadSceneConfig: " << path << ": environment lux " << *illuminanceLux
-                          << " lx is not positive\n";
-                return std::nullopt;
-            }
+        std::optional<EnvironmentConfig> environmentConfig = parseEnvironment(environment, path);
+        if (!environmentConfig) {
+            return std::nullopt;
         }
 
         std::optional<SceneCameraConfig> camera;
@@ -628,17 +651,12 @@ std::optional<SceneConfig> loadSceneConfig(const std::string& path, const std::s
             camera = SceneCameraConfig{it->at("position").get<glm::vec3>(), it->at("rotation").get<glm::vec3>(), toFloat(it->at("farClip"))};
         }
 
-        const bool hasModel = model.gltfPath.has_value();
+        const bool hasModel = model->gltfPath.has_value();
         return SceneConfig{
-            std::move(model),
-            EnvironmentConfig{
-                environment.at("hdriPath").get<std::string>(),
-                environment.value("lightEnabled", true),
-                optionalString(environment, "colorSpace"),
-                illuminanceLux,
-            },
+            std::move(*model),
+            std::move(*environmentConfig),
             hasModel ? std::optional(j.at("materialPath").get<std::string>()) : std::nullopt,
-            std::move(materialOverrides),
+            std::move(*materialOverrides),
             std::move(*textures),
             casters,
             std::move(*lights),

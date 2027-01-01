@@ -19,7 +19,7 @@ using SpectrumLanes = float __attribute__((ext_vector_type(4)));
 
 // A quantity at a path's sampled wavelengths, one lane each; every op is one IEEE op per lane, as glm's per-lane ops were.
 struct SampledSpectrum {
-    SpectrumLanes lanes;
+    SpectrumLanes lanes{};
 
     SampledSpectrum() = default;
     constexpr explicit SampledSpectrum(float value) : lanes(value) {}

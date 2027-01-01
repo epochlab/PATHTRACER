@@ -8,9 +8,8 @@ namespace pathtracer::scene {
 
 namespace {
 
-// F82's second point, mu-bar = 1/7 (~82 deg), where OpenPBR's specular_color is defined, and Schlick's (1 - mu-bar)^5 there.
+// F82's second point, mu-bar = 1/7 (~82 deg), where OpenPBR's specular_color is defined.
 constexpr double kMuBar = 1.0 / 7.0;
-const double kSchlickWeightAtMuBar = std::pow(1.0 - kMuBar, 5.0);
 
 }  // namespace
 
@@ -78,11 +77,12 @@ double conductorFresnel(double n, double k, double cosTheta) {
 }
 
 ConductorColours conductorColours(const cie::Spectrum& n, const cie::Spectrum& k) {
+    const double schlickWeightAtMuBar = std::pow(1.0 - kMuBar, 5.0);
     ConductorColours colours{};
     for (std::size_t i = 0; i < n.size(); ++i) {
         const double f0 = conductorFresnel(n[i], k[i], 1.0);
         colours.f0[i] = f0;
-        colours.tint[i] = std::min(conductorFresnel(n[i], k[i], kMuBar) / (f0 + ((1.0 - f0) * kSchlickWeightAtMuBar)), 1.0);
+        colours.tint[i] = std::min(conductorFresnel(n[i], k[i], kMuBar) / (f0 + ((1.0 - f0) * schlickWeightAtMuBar)), 1.0);
     }
     return colours;
 }
