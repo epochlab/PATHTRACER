@@ -261,6 +261,7 @@ std::unique_ptr<HeadlessRenderer> HeadlessRenderer::open(const std::string& asse
         error = "failed to bind scene materials";
         return nullptr;
     }
+    pathtracer::scene::bindCheckerCells(surfaces, geometry->model.triangles);
     pathtracer::scene::bindEmitters(*geometry);
     // World-space media, independent of the pose a request may change, so loaded once here rather than with the geometry.
     std::optional<pathtracer::scene::VolumeSet> volumes = pathtracer::scene::VolumeSet::load(scene.volumes, assetRoot, error);

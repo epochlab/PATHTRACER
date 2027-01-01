@@ -522,7 +522,7 @@ set_tests_properties(image.scene_primitives PROPERTIES LABELS "image;fast;exact"
 
 # The fetched geometry end to end through each scene that ships it.
 if(PATHTRACER_FETCH_ASSETS)
-    foreach(scene utah utah_lights cloud)
+    foreach(scene utah cloud)
         add_test(NAME image.scene_${scene}
                  COMMAND render_beauty --scene scenes/${scene}.json --width 48 --height 27 --passes 4 --out scene_${scene}.png)
         set_tests_properties(image.scene_${scene} PROPERTIES LABELS "image;fast;exact" TIMEOUT 300)

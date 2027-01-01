@@ -366,6 +366,79 @@ bool bindSceneTextures(std::span<MeshInstance> instances,
     return true;
 }
 
+namespace {
+
+// A checker's pattern, whatever its levels: inputs sharing one share its cells.
+using CheckerPattern = std::pair<float, std::uint32_t>;
+
+// The pattern's bits over every cell that bounds touch, one texel each; null, logged, where the tile cache could not hold them.
+std::shared_ptr<const CheckerCells> cellsOver(const CheckerPattern& pattern, const glm::vec2& lo, const glm::vec2& hi) {
+    const auto& [cellSize, seed] = pattern;
+    const glm::dvec2 first = glm::floor(glm::dvec2(lo) / static_cast<double>(cellSize));
+    const glm::dvec2 count = glm::floor(glm::dvec2(hi) / static_cast<double>(cellSize)) - first + 1.0;
+    if (!(count.x * count.y * sizeof(float) <= static_cast<double>(pathtracer::gfx::textureCacheBytes()))) {
+        std::cerr << "bindCheckerCells: a randomChecker spans " << count.x << " x " << count.y
+                  << " cells, past the texture cache: it stays point-sampled, noisy where minified\n";
+        return nullptr;
+    }
+    pathtracer::gfx::HdrImage bits =
+        pathtracer::gfx::makeImage(static_cast<int>(count.x), static_cast<int>(count.y), pathtracer::gfx::kScalarChannels);
+    for (int y = 0; y < bits.height; ++y) {
+        for (int x = 0; x < bits.width; ++x) {
+            pathtracer::gfx::writeTexel(bits, x, y, checkerBit(first + glm::dvec2(x, y), seed) ? 1.0F : 0.0F);
+        }
+    }
+    TextureHandle texture = pathtracer::gfx::makeTexture(bits, pathtracer::gfx::TextureWrap::Repeat);
+    return texture ? std::make_shared<const CheckerCells>(CheckerCells{std::move(texture), first, count}) : nullptr;
+}
+
+// visit(checker) over each random checker among the material's inputs.
+template <typename Visit>
+void forEachChecker(Material& material, Visit visit) {
+    forEachInput(
+        [&](const InputSpec&, auto& input) {
+            if (auto* checker = std::get_if<RandomChecker>(&input)) {
+                visit(*checker);
+            }
+        },
+        material);
+}
+
+}  // namespace
+
+void bindCheckerCells(std::span<MeshInstance> instances, const SceneTriangles& triangles) {
+    struct Extent {
+        glm::vec2 lo{std::numeric_limits<float>::infinity()};
+        glm::vec2 hi{-std::numeric_limits<float>::infinity()};
+        std::shared_ptr<const CheckerCells> cells;
+    };
+    std::vector<std::vector<Extent*>> patternsOf(instances.size());
+    std::map<CheckerPattern, Extent> extents;
+    for (std::size_t i = 0; i < instances.size(); ++i) {
+        forEachChecker(instances[i].material,
+                       [&](const RandomChecker& checker) { patternsOf[i].push_back(&extents[{checker.cellSize, checker.seed}]); });
+    }
+    if (extents.empty()) {
+        return;
+    }
+    // Lights' instances follow the surfaces' and carry no material input of their own.
+    const auto checkered = [&](int instance) {
+        return static_cast<std::size_t>(instance) < instances.size() && !patternsOf[static_cast<std::size_t>(instance)].empty();
+    };
+    triangles.forEach(checkered, [&](TriangleRef, const SurfaceTriangle& triangle) {
+        for (Extent* covered : patternsOf[static_cast<std::size_t>(triangle.instanceIndex)]) {
+            covered->lo = glm::min(covered->lo, glm::min(triangle.v0.uv, glm::min(triangle.v1.uv, triangle.v2.uv)));
+            covered->hi = glm::max(covered->hi, glm::max(triangle.v0.uv, glm::max(triangle.v1.uv, triangle.v2.uv)));
+        }
+    });
+    for (auto& [pattern, covered] : extents) {
+        covered.cells = cellsOver(pattern, covered.lo, covered.hi);
+    }
+    for (MeshInstance& instance : instances) {
+        forEachChecker(instance.material, [&](RandomChecker& checker) { checker.cells = extents.at({checker.cellSize, checker.seed}).cells; });
+    }
+}
+
 std::optional<std::vector<AreaLight>> buildLights(const std::vector<pathtracer::config::LightConfig>& lights, const glm::mat4& sceneTransform,
                                                   const std::string& assetRoot) {
     std::vector<AreaLight> placed;

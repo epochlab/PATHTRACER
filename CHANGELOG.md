@@ -3,6 +3,20 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Filtered random checker
+
+- feat: a `randomChecker` reads its mean over the ray's footprint, so distant cells fade to their average where they sparkled. Its bits are
+  laid out at load, one texel a cell over the UVs its surfaces cover, and filtered like any other texture.
+- feat: a cell larger than the footprint still reads the hash itself, so its edges stay sharp and the published pattern is unchanged.
+- feat: a pattern too large for the texture cache is reported at load and stays point-sampled.
+- note: lobe-shaping inputs, normal maps and bumps stay point-sampled. LEAN mapping (Olano & Baker 2010) and one MIP-mapped stochastic
+  texel (Pharr et al. 2024) were built, measured against point sampling and removed, because both change how bright a surface is.
+- note: Beauty is bit-identical to before in every shipped scene, and so is every other AOV.
+
+## One teapot scene
+
+- remove!: the sky-lit `utah.json`. `utah_lights.json` takes its name, so `utah` in the entries below is the removed scene.
+
 ## Scene graph and instancing
 
 - feat: a mesh that is placed more than once is stored once, with one BVH, and each copy is a transform Embree carries rays through

@@ -346,6 +346,13 @@ std::shared_ptr<const ImageTexture> makeTexture(const HdrImage& image, TextureWr
     return textureOf(derived.string(), 0, image.channels, wrap);
 }
 
+std::size_t textureCacheBytes() {
+    constexpr std::size_t kBytesPerMegabyte = std::size_t{1} << 20U;
+    float megabytes = 0.0F;
+    textureSystem().getattribute("max_memory_MB", megabytes);
+    return static_cast<std::size_t>(megabytes) * kBytesPerMegabyte;
+}
+
 std::optional<HdrImage> readTexels(const ImageTexture& texture) {
     // The file's level 0 is what lookups filter: ImageInput decodes it on OIIO's threads, where the cache would fetch tile by tile.
     const std::unique_ptr<OIIO::ImageInput> input = OIIO::ImageInput::open(texture.path);
@@ -356,11 +363,29 @@ std::optional<HdrImage> readTexels(const ImageTexture& texture) {
     return readChannels(*input, texture.path, texture.level0.chbegin, texture.level0.nchannels());
 }
 
+float footprintMajorAxis(const TextureFootprint& footprint, glm::vec2 resolution) {
+    const glm::vec2 dx = footprint.dx * resolution;
+    const glm::vec2 dy = footprint.dy * resolution;
+    const float sum = glm::dot(dx, dx) + glm::dot(dy, dy);
+    const float twiceArea = 2.0F * std::abs((dx.x * dy.y) - (dx.y * dy.x));
+    // The discriminant as two factors, each exact to rounding where the axes near one length.
+    return std::sqrt(0.5F * (sum + (std::sqrt(std::max(0.0F, sum - twiceArea)) * std::sqrt(sum + twiceArea))));
+}
+
 glm::vec3 sampleTexture(const ImageTexture& texture, glm::vec2 st, const TextureFootprint& footprint) {
     OIIO::TextureOpt options = texture.options;
     glm::vec3 result(0.0F);
     textureSystem().texture(texture.handle, nullptr, options, st.x, st.y, footprint.dx.x, footprint.dx.y, footprint.dy.x,
                             footprint.dy.y, texture.level0.nchannels(), &result[0]);
+    return result;
+}
+
+float sampleCells(const ImageTexture& texture, glm::vec2 st, const TextureFootprint& footprint) {
+    OIIO::TextureOpt options = texture.options;
+    options.interpmode = OIIO::Tex::InterpMode::Closest;
+    float result = 0.0F;
+    textureSystem().texture(texture.handle, nullptr, options, st.x, st.y, footprint.dx.x, footprint.dx.y, footprint.dy.x, footprint.dy.y, 1,
+                            &result);
     return result;
 }
 

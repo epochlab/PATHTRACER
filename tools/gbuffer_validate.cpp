@@ -26,6 +26,7 @@
 #include "pathtracer/scene/gbuffer.h"
 #include "pathtracer/scene/gbuffer_shading.h"
 #include "pathtracer/scene/gltf_loader.h"
+#include "pathtracer/scene/material_binding.h"
 #include "pathtracer/scene/random_checker.h"
 #include "check.h"
 #include "fixtures.h"
@@ -1053,7 +1054,7 @@ PT_CHECK(random_checker_pcg3d_reference, Fast, Exact) {
     }
 }
 
-// One bit per cell, pcg3d of floor(uv / cellSize) wrapped to uint32, negative cells too; shading reads it with the footprint ignored.
+// One bit per cell, pcg3d of floor(uv / cellSize) wrapped to uint32, negative cells too; unbound, every footprint reads the point.
 PT_CHECK(random_checker_is_cellwise, Fast, Exact) {
     constexpr int kCases = 4096;
     std::mt19937 rng(static_cast<std::mt19937::result_type>(ctx.seed()));
@@ -1095,8 +1096,76 @@ PT_CHECK(random_checker_is_cellwise, Fast, Exact) {
     ctx.plan(4);
     PT_EXPECT(ctx, definitionMismatches == 0, "a random checker cell did not read its index's pcg3d bit, negative cells wrapped to uint32");
     PT_EXPECT(ctx, cellMismatches == 0, "a random checker varied within one cell");
-    PT_EXPECT(ctx, shadingMismatches == 0, "resolveInputs did not read the checker's bit, or a footprint changed it");
+    PT_EXPECT(ctx, shadingMismatches == 0, "resolveInputs did not read an unbound checker's bit at the point");
     PT_EXPECT(ctx, levelMismatches == 0, "a levelled random checker did not read high on a 1 bit and low on a 0 bit");
+}
+
+// Bound cells: a footprint of n x n cells reads their mean, one within a cell the hash's bit, and a lobe-shaping input always the bit.
+PT_CHECK(random_checker_filters_over_its_footprint, Fast, Exact) {
+    constexpr int kCells = 64;
+    constexpr int kCases = 1024;
+    constexpr float kCellSize = 0.01F;
+    // Off the origin and into negative cells, so a pattern laid from the wrong corner reads other bits.
+    constexpr glm::ivec2 kFirst(-20, 7);
+    const RandomChecker authored{kCellSize, static_cast<std::uint32_t>(ctx.subSeed("filtered-checker")), 0.2F, 0.8F};
+    const auto bound = [&](const glm::vec2& lo, const glm::vec2& hi) {
+        ShadingVertex v0;
+        ShadingVertex v1;
+        ShadingVertex v2;
+        v0.uv = lo;
+        v1.uv = glm::vec2(hi.x, lo.y);
+        v2.uv = hi;
+        SceneTriangles triangles;
+        triangles.world = {ShadingTriangle{v0, v1, v2, 0}};
+        Material material;
+        material.baseColor = authored;
+        material.specularRoughness = authored;
+        std::vector<MeshInstance> instances = {MeshInstance{material, glm::mat4(1.0F), ""}};
+        bindCheckerCells(instances, triangles);
+        return instances[0].material;
+    };
+    // Half a cell in from each side covers exactly kCells a side.
+    const Material material = bound((glm::vec2(kFirst) + 0.5F) * kCellSize, (glm::vec2(kFirst + kCells) - 0.5F) * kCellSize);
+    std::mt19937 rng(static_cast<std::mt19937::result_type>(ctx.seed()));
+    std::uniform_real_distribution<float> inside(0.0F, static_cast<float>(kCells));
+    std::uniform_real_distribution<float> turn(0.0F, 2.0F * std::numbers::pi_v<float>);
+    int magnified = 0;
+    int shaping = 0;
+    for (int i = 0; i < kCases; ++i) {
+        const glm::vec2 uv = (glm::vec2(kFirst) + glm::vec2(inside(rng), inside(rng))) * kCellSize;
+        const float phi = turn(rng);
+        const glm::vec2 axis = kCellSize * glm::vec2(std::cos(phi), std::sin(phi));
+        const glm::vec2 across(-axis.y, axis.x);
+        const float bit = randomCheckerAt(authored, uv);
+        magnified += resolveInputs(material, uv, {0.99F * axis, 0.99F * across}, Rgb(1.0F)).baseColor == Rgb(bit) ? 0 : 1;
+        shaping += resolveInputs(material, uv, {8.0F * axis, 8.0F * across}, Rgb(1.0F)).specularRoughness == bit ? 0 : 1;
+    }
+    // A block of n x n cells at its centre is one texel of MIP level log2(n), whose box filter is the block's own mean.
+    float worst = 0.0F;
+    for (int n = 2; n <= kCells; n *= 2) {
+        for (int y = 0; y < kCells; y += n) {
+            for (int x = 0; x < kCells; x += n) {
+                float sum = 0.0F;
+                for (int cell = 0; cell < n * n; ++cell) {
+                    sum += randomCheckerAt(authored, (glm::vec2(kFirst + glm::ivec2(x + (cell % n), y + (cell / n))) + 0.5F) * kCellSize);
+                }
+                const auto side = static_cast<float>(n);
+                const glm::vec2 centre = (glm::vec2(kFirst + glm::ivec2(x, y)) + (0.5F * side)) * kCellSize;
+                const pathtracer::gfx::TextureFootprint block{glm::vec2(side * kCellSize, 0.0F), glm::vec2(0.0F, side * kCellSize)};
+                worst = std::max(worst, std::abs(resolveInputs(material, centre, block, Rgb(1.0F)).baseColor.r - (sum / (side * side))));
+            }
+        }
+    }
+    // The reference sums up to kCells^2 values of at most 0.8, each addition rounding by at most half an ulp of the running sum.
+    const float tolerance = 0.5F * std::numeric_limits<float>::epsilon() * static_cast<float>(kCells * kCells);
+    const Material vast = bound(glm::vec2(0.0F), glm::vec2(1.0e6F * kCellSize));
+    std::cout << "gbuffer_validate: bound checker -- " << magnified << " magnified, " << shaping << " lobe-shaping mismatches, block means within "
+              << worst << " of " << tolerance << '\n';
+    ctx.plan(4);
+    PT_EXPECT(ctx, magnified == 0, "a footprint within one cell did not read the hash's own bit");
+    PT_EXPECT(ctx, shaping == 0, "a lobe-shaping checker was averaged before shading");
+    PT_EXPECT(ctx, worst <= tolerance, "a block of cells did not read its mean");
+    PT_EXPECT(ctx, !std::get<RandomChecker>(vast.baseColor).cells, "a pattern past the texture cache was laid out in full");
 }
 
 // Fair, independent bits: fill, horizontal and vertical neighbour agreement, and next-seed agreement are each Binomial(n, 1/2).

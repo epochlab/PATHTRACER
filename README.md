@@ -39,28 +39,6 @@ C++20, built with CMake. Currently developed against macOS only. Needs [Xcode](h
 | `Cmd` + `-` / `=` | Zoom the image out / in |
 | `Esc` | Quit |
 
-## Instances
-
-A scene's `instances` place copies of its model's glTF nodes. Each mesh is stored once, however many copies there are.
-
-```json
-"model": { "gltfPath": "geometry/primitives/primitives_v001.gltf", "position": [0, 0, 0], "rotation": [0, 0, 0] },
-"instances": [
-    { "name": "balls", "position": [-1, 0, 0], "children": [
-        { "name": "ball", "node": "sphere", "scale": [0.5, 0.5, 0.5], "material": { "base_color": [0.8, 0.2, 0.04] } }
-    ] }
-]
-```
-
-| Key | Meaning |
-| --- | --- |
-| `node` | glTF node to copy, with everything under it; without one the entry only groups its `children` |
-| `name` | Unique name `materialOverrides`, `textures` and `casters` find the copy by |
-| `position`, `rotation`, `scale` | Transform applied to the entry and its `children`; degrees, and a negative scale mirrors |
-| `material` | Material file or inline material |
-
-[primitives.json](assets/scenes/primitives.json) copies the `sphere`, `cube`, `cylinder`, `cone`, `torus`, `disk` and `plane` that the build makes to the resolutions in `geometry.json`.
-
 ## Python
 
 ```python
@@ -77,7 +55,7 @@ frame["depth"]
 
 | Area | Item | Detail | Complexity | ETA | Status |
 | --- | --- | --- | --- | --- | --- |
-| Performance | Minification filtering | Distant textures sparkle and show moiré. Mipmaps picked by ray footprint, EWA filtered after shading by one stochastic texel (Pharr et al. 2024), LEAN normal maps, filtered checker. | high | 3 h | ready |
+| Performance | Minified roughness and normals | Distant roughness, normal and bump maps sparkle at low sample counts. Averaging them before shading is biased: LEAN (Olano and Baker 2010) with GGX missed by up to a third in brightness, and MIP-mapped roughness is biased too. Needs a lobe that fits the filtered slopes. | high | 3 h | ready |
 | Performance | Majorant grid | Regular tracking steps through every voxel, 76% of time on the cloud. Delta and ratio tracking over a coarse grid of density bounds (Novák et al. 2014; Kutz et al. 2017) skip empty space, unbiased. | medium | 3 h | ready |
 | Volume | Rayleigh scattering | Haze scatters all colours equally. Rayleigh scattering makes blue scatter far more than red, for clear air and thin haze. | medium | 1 h | ready |
 | Performance | Equi-angular sampling | Fog near small lights is noisy. Equi-angular sampling (Kulla and Fajardo 2011) puts samples where the ray passes the light. | medium | 2 h | ready |

@@ -70,6 +70,9 @@ struct TextureFootprint {
     glm::vec2 dy{0.0F};
 };
 
+// The footprint ellipse's major axis in texels of a resolution-sized image: its Jacobian's larger singular value (Heckbert 1989 app. B).
+[[nodiscard]] float footprintMajorAxis(const TextureFootprint& footprint, glm::vec2 resolution);
+
 // A filtered scalar lookup with its derivatives per unit s and t, the rates a bump map's surface gradient is built from.
 struct TextureGradient {
     float value;
@@ -87,11 +90,17 @@ struct ImageTexture;
 // A generated working-space image as a texture: what a procedural source or a fixture has in place of a file.
 [[nodiscard]] std::shared_ptr<const ImageTexture> makeTexture(const HdrImage& image, TextureWrap wrap);
 
+// The tile cache's budget: a texture past it cannot be held whole.
+[[nodiscard]] std::size_t textureCacheBytes();
+
 // The texture's finest level as float, every texel exactly as lookups filter it; nullopt, logged, if its file cannot be read.
 [[nodiscard]] std::optional<HdrImage> readTexels(const ImageTexture& texture);
 
 // Bilinear within a MIP level, anisotropic across levels by footprint: interpolating, so a point lookup at a texel centre is the texel.
 [[nodiscard]] glm::vec3 sampleTexture(const ImageTexture& texture, glm::vec2 st, const TextureFootprint& footprint = {});
+
+// Channel 0 averaged over the footprint with no blend between texels, each a cell of one value.
+[[nodiscard]] float sampleCells(const ImageTexture& texture, glm::vec2 st, const TextureFootprint& footprint);
 
 // Channel 0 by smart-bicubic B-spline with its analytic d/ds, d/dt: C1, so a bump's slope does not facet at texel boundaries.
 [[nodiscard]] TextureGradient sampleTextureGradient(const ImageTexture& texture, glm::vec2 st, const TextureFootprint& footprint = {});
