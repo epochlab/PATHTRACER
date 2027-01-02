@@ -231,6 +231,7 @@ float bendRatio(const NormalMappedBsdf& bsdf) {
 struct TraceResult {
     Rgb radiance{0.0F};
     int terminationBounce = 0;  // bounce index the path stopped at (== maxBounces + 1 if depth-capped)
+    int walkLength = 0;  // scatterings inside subsurface interiors, over the whole path
     float shadowLost = 0.0F;        // bounce-0 direct luminance the occluders remove, light-sampled without MIS; 0 with no shadow ray
     float shadowUnoccluded = 0.0F;  // the same estimate with visibility 1: Shadow is the ratio of their means
     float ao = 0.0F;  // 1.0 = unoccluded, 0.0 = occluded within aoMaxDistance; 0 with no ray at all
@@ -258,6 +259,7 @@ struct TraceResult {
 constexpr std::tuple kTraceLanes{
     std::pair{&TraceResult::radiance, &PathTraceResult::beauty},
     std::pair{&TraceResult::terminationBounce, &PathTraceResult::bounceHeatmap},
+    std::pair{&TraceResult::walkLength, &PathTraceResult::walkLength},
     std::pair{&TraceResult::shadowLost, &PathTraceResult::shadowLost},
     std::pair{&TraceResult::shadowUnoccluded, &PathTraceResult::shadowUnoccluded},
     std::pair{&TraceResult::ao, &PathTraceResult::ao},
@@ -573,7 +575,6 @@ struct Segment {
     std::optional<Hit> hit;
     const HomogeneousMedium* medium;  // the interior it ran through, nullptr outside every one
     bool inWalk;                      // that interior scatters
-    SampledSpectrum odds{0.0F};       // a walk's lane selection odds
     SegmentEnd end = SegmentEnd::Surface;
     float t = std::numeric_limits<float>::infinity();  // the end's ray parameter, unbounded at a miss
     float g = 0.0F;                                    // a VDB scattering's asymmetry
@@ -734,6 +735,32 @@ private:
         segmentStart_ = 0.0F;
     }
 
+    // The path is no longer inside this instance's interior; out of the one bounce 0 entered, its light is direct subsurface.
+    void leaveInterior(int instance) {
+        std::erase_if(mediumStack_, [&](const MediumEntry& entry) { return entry.instance == instance; });
+        if (primaryWalk_ == instance) {
+            primaryWalk_ = -1;
+            leftPrimaryWalk_ = true;
+        }
+    }
+
+    [[nodiscard]] bool isInside(int instance) const {
+        return std::any_of(mediumStack_.begin(), mediumStack_.end(), [&](const MediumEntry& entry) { return entry.instance == instance; });
+    }
+
+    // An open mesh lets a path out through its holes: a ray that meets nothing, or an interior's front face, had already left it.
+    void leaveThroughHoles(const std::optional<Hit>& hit) {
+        if (!hit) {
+            while (!mediumStack_.empty()) {
+                leaveInterior(mediumStack_.back().instance);
+            }
+            return;
+        }
+        if (hit->front) {
+            leaveInterior(pass_.scene.triangles.instanceOf(hit->triangle()));
+        }
+    }
+
     // A hit ending a segment is direct when its segment leaves bounce 0's vertex, or for Subsurface the primary walk.
     [[nodiscard]] bool directHit() const { return pathBucket_ == PathBucket::Subsurface ? leftPrimaryWalk_ : bounce_ == 1; }
 
@@ -830,6 +857,9 @@ private:
         if (training_) {
             graph_.end = segment.hit ? std::optional(ray_.origin + (segment.hit->t * ray_.dir)) : std::nullopt;
         }
+        if (!mediumStack_.empty()) {
+            leaveThroughHoles(segment.hit);
+        }
         // The interior this segment ran through: a scattering one draws its first collision in closed form, a clear one attenuates.
         segment.medium = mediumStack_.empty() ? nullptr : &mediumStack_.back().medium;
         segment.inWalk = segment.medium != nullptr && scatters(*segment.medium);
@@ -839,8 +869,7 @@ private:
             flightEnd = segment.hit->t;
         }
         if (segment.inWalk) {
-            segment.odds = channelOdds(*segment.medium, throughput_);
-            const float t = segmentStart_ + sampleCollision(*segment.medium, segment.odds, streams_.volume.next2D());
+            const float t = segmentStart_ + sampleCollision(*segment.medium, heroLane_.value_or(0), streams_.volume.next1D());
             if (t < flightEnd) {
                 segment.end = SegmentEnd::Walk;
                 segment.t = t;
@@ -878,10 +907,15 @@ private:
     // The interior's weight to the event that ended the flight, or its own collision's; a miss is unbounded, t = inf.
     void attenuate(const Segment& segment, const HomogeneousMedium& medium) {
         const SampledSpectrum surviving = transmittance(medium, segment.t - segmentStart_);
-        const SampledSpectrum weight =
-            !segment.inWalk                   ? surviving
-            : segment.end == SegmentEnd::Walk ? collisionWeight(segment.odds, surviving, medium.scattering, medium.absorption + medium.scattering)
-                                              : passWeight(segment.odds, surviving);
+        SampledSpectrum weight = surviving;
+        if (segment.inWalk) {
+            // The balance heuristic over every lane that could have been the hero, for the whole path so far.
+            const bool collided = segment.end == SegmentEnd::Walk;
+            const SampledSpectrum drawn = laneOdds_ * flightDensity(medium, surviving, collided);
+            const float density = channelSum(drawn);
+            weight = (collided ? surviving * medium.scattering : surviving) / density;
+            laneOdds_ = drawn / density;
+        }
         throughput_ *= weight;
         // A walk's weights are its albedo estimate, so the feature chain carries them; a clear interior's colour it never did.
         if (featurePending_ && segment.inWalk) {
@@ -1050,6 +1084,7 @@ private:
         if (bounce_ > pass_.settings.maxBounces) {
             return false;
         }
+        ++result_.walkLength;
         const float anisotropy = segment.medium->anisotropy;
         const glm::vec3 position = ray_.origin + (segment.t * ray_.dir);
         // The phase sample weighs f/pdf = 1; with no NEE beside it, its miss or emitter hit takes full weight.
@@ -1210,8 +1245,12 @@ private:
         }
         // A bulk boundary leaves the interior the path is inside, or enters its own; the medium on each side follows.
         const bool bulk = hasInterior(inputs);
-        const bool inside = std::any_of(mediumStack_.begin(), mediumStack_.end(),
-                                        [&](const MediumEntry& entry) { return entry.instance == triangle.instanceIndex; });
+        bool inside = isInside(triangle.instanceIndex);
+        // Meeting a back face from outside, the path came in through a hole.
+        if (bulk && !inside && glm::dot(wo, at.geoNormal) < 0.0F) {
+            mediumStack_.push_back({triangle.instanceIndex, interiorMedium(inputs), bulkIndexOf(inputs)});
+            inside = true;
+        }
         return scatterAtSurface(segment, SurfaceVertex{at, inputs, ambient, ambientIor, frame, closure, wo, glm::dot(wo, at.geoNormal) > 0.0F,
                                                        bulk, bulk && !inside ? std::optional(interiorMedium(inputs)) : std::nullopt});
     }
@@ -1231,6 +1270,8 @@ private:
         }
         throughput_ = SampledSpectrum(0.0F);
         throughput_.lanes[lane] = sum;
+        laneOdds_ = SampledSpectrum(0.0F);
+        laneOdds_.lanes[lane] = 1.0F;
         heroLane_ = lane;
         heroNm_ = lambda_.nm[lane];
     }
@@ -1685,11 +1726,7 @@ private:
         if (surface.interior) {
             mediumStack_.push_back({instance, *surface.interior, bulkIndexOf(surface.inputs)});
         } else {
-            std::erase_if(mediumStack_, [&](const MediumEntry& entry) { return entry.instance == instance; });
-            if (primaryWalk_ == instance) {
-                primaryWalk_ = -1;
-                leftPrimaryWalk_ = true;
-            }
+            leaveInterior(instance);
         }
         // The (etaI/etaT)^2 the crossing's lobe weighed by, undone for roulette: a change of units, not light lost.
         etaScale_ /= bend * bend;
@@ -1727,6 +1764,8 @@ private:
     int bounce_ = 0;
     // Radiance per lane at the path's wavelengths; every lane is projected onto scene RGB through the sensor as it is recorded.
     SampledSpectrum throughput_{1.0F};
+    // Each lane's odds of being the hero, given the walks so far (Wilkie et al. 2014): lane 0 draws them all, so its stratification lasts.
+    SampledSpectrum laneOdds_{1.0F / kSpectrumSamples};
     // Herholz et al. 2025 eq. 18: BSDF sampling's weight over the drawn one at each guided vertex, so roulette reads its albedo product.
     SampledSpectrum rouletteCorrection_{1.0F};
     // (n_here / n_camera)^2: the inverse of the radiance compression the throughput carries across bulk boundaries (Veach 1997 5.2).

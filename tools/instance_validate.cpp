@@ -13,6 +13,7 @@
 #include <numbers>
 #include <optional>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -175,7 +176,8 @@ PT_CHECK(copies_trace_as_their_triangles, Fast, Exact) {
         if (agree && hit) {
             const TriangleRef ref = hit->triangle();
             agree = ref.index == reference.triangle.index && ref.copy == reference.triangle.copy &&
-                    std::abs(hit->t - reference.t) <= kRelative * reference.t;
+                    std::abs(hit->t - reference.t) <= kRelative * reference.t &&
+                    hit->front == (glm::dot(ray.dir, pathtracer::scene::geometricNormalOf(scene.at(ref))) < 0.0F);
             // u and v must name the same point in world space, mirrored copies' included.
             const glm::vec3 position = pathtracer::scene::interpolateShading(scene.at(ref), hit->u, hit->v).position;
             worstPlace = std::max(worstPlace, static_cast<double>(glm::length(position - (ray.origin + (hit->t * ray.dir)))) / reference.t);
@@ -447,6 +449,10 @@ public:
                                       {{"name", "left"}, {"mesh", 0}},
                                       {{"name", "right"}, {"mesh", 1}, {"scale", {1.0, 2.0, 1.0}}}};
         tools::writeGltf(root_ / "shapes.gltf", meshes, nodes, 3);
+        tools::writeGltf(root_ / "ball.gltf", {meshes.front()});
+        nlohmann::json box = nodes.at(1);
+        box["mesh"] = 0;
+        tools::writeGltf(root_ / "box.gltf", {meshes.back()}, nlohmann::json::array({box}), 1);
     }
     ~ScratchAssets() {
         std::error_code ignored;
@@ -534,6 +540,43 @@ PT_CHECK(scene_tree_places_shared_meshes, Fast, Exact) {
     PT_EXPECT(ctx, own->model.triangles.meshes.size() == 3 && own->model.triangles.copies.size() == 6 && own->model.triangles.world.empty(),
               "a glTF whose nodes repeat a mesh did not share it");
     PT_EXPECT(ctx, !assets.build({{{"name", "x"}, {"node", "absent"}}}), "a copy of a node the glTF lacks was accepted");
+}
+
+// Copies from several files make the triangles one file holding every node makes; a file or node that is not there is refused.
+PT_CHECK(scene_places_nodes_of_several_files, Fast, Exact) {
+    const ScratchAssets assets("files");
+    const auto scene = [&](const nlohmann::json& ballFile, const nlohmann::json& boxFile) {
+        nlohmann::json copies = {{{"name", "a"}, {"node", "ball"}, {"position", {1, 0, 0}}},
+                                 {{"name", "b"}, {"node", "ball"}, {"scale", {1, -2, 3}}},
+                                 {{"name", "c"}, {"node", "box"}, {"rotation", {0, 30, 0}}}};
+        for (nlohmann::json& copy : copies) {
+            if (const nlohmann::json& file = copy["node"] == "ball" ? ballFile : boxFile; !file.is_null()) {
+                copy["gltfPath"] = file;
+            }
+        }
+        return assets.build(copies);
+    };
+    // Each triangle's corners under its copy's name, as the order files load in is no part of the scene.
+    const auto placed = [](const SceneGeometry& geometry) {
+        std::multiset<std::pair<std::string, std::array<float, 9>>> faces;
+        geometry.model.triangles.forEach(kEveryInstance, [&](TriangleRef, const SurfaceTriangle& tri) {
+            std::array<float, 9> corners{};
+            const std::array<glm::vec3, 3> positions{tri.v0.position, tri.v1.position, tri.v2.position};
+            for (std::size_t i = 0; i < corners.size(); ++i) {
+                corners[i] = positions[i / 3][static_cast<int>(i % 3)];
+            }
+            faces.emplace(geometry.model.instances[static_cast<std::size_t>(tri.instanceIndex)].name, corners);
+        });
+        return faces;
+    };
+    const std::optional<SceneGeometry> one = scene(nullptr, nullptr);
+    const std::optional<SceneGeometry> two = scene("ball.gltf", "box.gltf");
+    ctx.plan(4);
+    PT_EXPECT(ctx, one && two && placed(*one) == placed(*two), "two files' nodes did not make the one file's scene");
+    PT_EXPECT(ctx, two && two->model.triangles.meshes.size() == 1 && two->model.triangles.copies.size() == 2,
+              "a file's repeated ball was not shared");
+    PT_EXPECT(ctx, !scene("absent.gltf", nullptr), "a copy from a file that is not there was accepted");
+    PT_EXPECT(ctx, !scene("box.gltf", nullptr), "a copy of a node its own file lacks was accepted");
 }
 
 // The shipped test scene: every shape stored once and used, all but the floor's repeated, and no object touching or inside another.

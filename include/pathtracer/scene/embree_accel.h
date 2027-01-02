@@ -37,10 +37,11 @@ public:
     [[nodiscard]] const std::vector<AnalyticShape>& shapes() const { return shapes_; }
 
 private:
-    // What a hit inside one instance geometry reports: the copy, and whether its mirror swaps the barycentrics.
+    // What a hit inside one instance geometry reports: the copy, whether its mirror swaps the barycentrics, and its normals' transform.
     struct CopyHit {
         int copy = -1;
         bool mirrors = false;
+        glm::mat3 normalMatrix{1.0F};
     };
 
     EmbreeAccel(RTCDeviceTy* device, RTCSceneTy* scene, std::vector<Triangle> triangles, std::vector<AnalyticShape> shapes,

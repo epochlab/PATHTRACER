@@ -39,8 +39,11 @@ struct HomogeneousMedium {
 // The lane whose cumulative odds first exceed u; past the float sum, the last with positive odds.
 [[nodiscard]] int sampleLane(const SampledSpectrum& odds, float u);
 
-// A collision distance from the odds' mixture of per-channel exponentials (Wilkie et al. 2014); infinite in a clear channel.
-[[nodiscard]] float sampleCollision(const HomogeneousMedium& medium, const SampledSpectrum& odds, glm::vec2 u);
+// A collision distance from one lane's exponential; infinite in a clear lane.
+[[nodiscard]] float sampleCollision(const HomogeneousMedium& medium, int lane, float u);
+
+// Each lane's density of a flight this long where T survives, had the lane drawn it: ending in a collision, or passing on.
+[[nodiscard]] SampledSpectrum flightDensity(const HomogeneousMedium& medium, const SampledSpectrum& surviving, bool collided);
 
 // A scattering where T survives weighs T sigma_s / sum_c p_c T_c sigma_t,c: the event's one-sample estimate over the mixture.
 [[nodiscard]] SampledSpectrum collisionWeight(const SampledSpectrum& odds, const SampledSpectrum& surviving,

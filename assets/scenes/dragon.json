@@ -1,0 +1,26 @@
+{
+    "model": {
+        "gltfPath": "geometry/primitives/primitives_v001.gltf",
+        "position": [0.0, 0.0, 0.0],
+        "rotation": [0.0, 0.0, 0.0]
+    },
+    "instances": [
+        {"name": "floor", "node": "plane", "scale": [20.0, 1.0, 20.0], "material": {"base_color": [0.72, 0.7, 0.66], "specular_weight": 0.0}},
+        {"name": "dragon", "node": "dragon", "gltfPath": "geometry/dragon/dragon.gltf", "position": [0.0, -0.0527, 0.0]}
+    ],
+    "environment": {
+        "hdriPath": "textures/republique.exr",
+        "lightEnabled": false
+    },
+    "materialPath": "materials/sss.json",
+    "lights": [
+        {"type": "quad", "position": [-0.5, 0.7, -1.1], "rotation": [-27.5, -155.6, 0.0], "size": [1.4, 1.4], "color": [1.0, 0.96, 0.9], "nits": 1100.0, "visible": false},
+        {"type": "quad", "position": [0.6, 0.9, 1.0], "rotation": [-35.4, 31.0, 0.0], "size": [2.0, 2.0], "color": [0.86, 0.93, 1.0], "nits": 220.0, "visible": false}
+    ],
+    "camera": {
+        "position": [-0.23, 0.3, 1.02],
+        "rotation": [-12.6, -12.4, 0.0],
+        "nearClip": 0.01,
+        "farClip": 10.0
+    }
+}

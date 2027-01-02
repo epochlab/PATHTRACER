@@ -82,13 +82,18 @@ glm::mat4 placementTransform(const glm::vec3& position, const glm::vec3& rotatio
 }
 
 // NOLINTNEXTLINE(misc-no-recursion): the scene file's tree as one matrix per copy, so a ray crosses one level however deep the tree.
-void flattenInstances(const std::vector<pathtracer::config::InstanceConfig>& entries, const glm::mat4& parent, std::vector<NodeCopy>& copies) {
+void flattenInstances(const std::vector<pathtracer::config::InstanceConfig>& entries, const glm::mat4& parent, const std::string& modelPath,
+                      std::map<std::string, std::optional<std::vector<NodeCopy>>>& files) {
     for (const pathtracer::config::InstanceConfig& entry : entries) {
         const glm::mat4 transform = parent * placementTransform(entry.position, entry.rotation) * glm::scale(glm::mat4(1.0F), entry.scale);
         if (entry.node) {
-            copies.push_back({*entry.node, entry.name, transform});
+            std::optional<std::vector<NodeCopy>>& copies = files[entry.gltfPath.value_or(modelPath)];
+            if (!copies) {
+                copies.emplace();
+            }
+            copies->push_back({*entry.node, entry.name, transform});
         }
-        flattenInstances(entry.children, transform, copies);
+        flattenInstances(entry.children, transform, modelPath, files);
     }
 }
 
@@ -512,40 +517,46 @@ float emittedLuminance(const pathtracer::config::LightConfig& light, const AreaL
 std::optional<SceneGeometry> buildSceneGeometry(const std::string& assetRoot, const pathtracer::config::ModelConfig& model,
                                                 const std::vector<pathtracer::config::LightConfig>& lights, std::string& error) {
     const glm::mat4 rootTransform = placementTransform(model.position, model.rotation);
-    std::optional<std::vector<NodeCopy>> copies;
+    // Each file the scene draws from, read once, and the copies it places of that file's nodes; nullopt draws the file's own scene.
+    std::map<std::string, std::optional<std::vector<NodeCopy>>> files;
     if (model.instances) {
-        flattenInstances(*model.instances, glm::mat4(1.0F), copies.emplace());
+        flattenInstances(*model.instances, glm::mat4(1.0F), *model.gltfPath, files);
+    } else if (model.gltfPath) {
+        files.emplace(*model.gltfPath, std::nullopt);
     }
-    std::optional<LoadedModel> loaded =
-        model.gltfPath ? loadGltf(assetRoot + "/" + *model.gltfPath, rootTransform, model.vertexColor, copies) : LoadedModel{};
-    if (!loaded) {
-        error = "failed to load glTF " + assetRoot + "/" + *model.gltfPath;
-        return std::nullopt;
+    LoadedModel loaded;
+    for (const auto& [file, copies] : files) {
+        std::optional<LoadedModel> read = loadGltf(assetRoot + "/" + file, rootTransform, model.vertexColor, copies);
+        if (!read) {
+            error = "failed to load glTF " + assetRoot + "/" + file;
+            return std::nullopt;
+        }
+        appendModel(loaded, std::move(*read));
     }
-    std::vector<int> instanceLightIndex(loaded->instances.size(), -1);
+    std::vector<int> instanceLightIndex(loaded.instances.size(), -1);
     std::optional<std::vector<AreaLight>> areaLights = buildLights(lights, rootTransform, assetRoot);
     if (!areaLights) {
         error = "failed to build the scene's lights";
         return std::nullopt;
     }
-    appendLightGeometry(*loaded, *areaLights, instanceLightIndex);
-    for (std::size_t i = 0; i < loaded->instances.size(); ++i) {
+    appendLightGeometry(loaded, *areaLights, instanceLightIndex);
+    for (std::size_t i = 0; i < loaded.instances.size(); ++i) {
         if (const int light = instanceLightIndex[i]; light >= 0) {
-            loaded->instances[i].visible = lights[static_cast<std::size_t>(light)].visible;
+            loaded.instances[i].visible = lights[static_cast<std::size_t>(light)].visible;
         }
     }
     // After appendLightGeometry, so the lights' own instances are bounded too, and before the shapes move into the accel.
     std::vector<AabbBounds> instanceBounds =
-        computeInstanceBounds(loaded->triangles, static_cast<int>(loaded->instances.size()), loaded->shapes);
+        computeInstanceBounds(loaded.triangles, static_cast<int>(loaded.instances.size()), loaded.shapes);
     const auto accelStart = std::chrono::steady_clock::now();
-    std::optional<EmbreeAccel> accel = EmbreeAccel::build(std::move(loaded->worldTriangles), std::move(loaded->shapes),
-                                                          loaded->triangles.meshes, loaded->triangles.copies);
+    std::optional<EmbreeAccel> accel = EmbreeAccel::build(std::move(loaded.worldTriangles), std::move(loaded.shapes),
+                                                          loaded.triangles.meshes, loaded.triangles.copies);
     if (!accel) {
         error = "Embree scene build failed";
         return std::nullopt;
     }
     const double accelBuildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - accelStart).count();
-    return SceneGeometry{std::move(*loaded), std::move(*areaLights), std::move(instanceLightIndex), EmitterSet{}, std::move(instanceBounds),
+    return SceneGeometry{std::move(loaded), std::move(*areaLights), std::move(instanceLightIndex), EmitterSet{}, std::move(instanceBounds),
                          std::move(*accel), accelBuildMs};
 }
 

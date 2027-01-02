@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <string>
@@ -145,6 +146,27 @@ void appendSlab(TestScene& scene, float top, float bottom, const Material& mater
 TestScene makeSlabScene(float roughness, float thickness) {
     TestScene scene;
     appendSlab(scene, 0.0F, -thickness, makeMaterial(roughness));
+    return scene;
+}
+
+// A closed cube of the slab's extent with its front at z = 0: three slabs, each turned to face the next axis.
+TestScene makeCubeScene(float roughness) {
+    const glm::vec3 centre(0.0F, 0.0F, -kQuadExtent);
+    const TestScene slab = makeSlabScene(roughness, 2.0F * kQuadExtent);
+    TestScene scene;
+    scene.instances = slab.instances;
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto turn = [axis](const glm::vec3& v) { return glm::vec3(v[axis], v[(axis + 1) % 3], v[(axis + 2) % 3]); };
+        for (const ShadingTriangle& face : slab.triangles.world) {
+            ShadingTriangle turned = face;
+            for (ShadingVertex* v : {&turned.v0, &turned.v1, &turned.v2}) {
+                *v = ShadingVertex{centre + turn(v->position - centre), turn(v->normal), v->uv,
+                                   glm::vec4(turn(glm::vec3(v->tangent)), v->tangent.w)};
+            }
+            scene.worldTriangles.push_back(Triangle{turned.v0.position, turned.v1.position, turned.v2.position});
+            scene.triangles.world.push_back(turned);
+        }
+    }
     return scene;
 }
 
@@ -832,6 +854,48 @@ PT_CHECK(subsurface_white_furnace, Slow, Statistical) {
     }
 }
 
+// Blanco and Fournier 2003: in a white body lit evenly from every side, scattering leaves the mean path inside at 4V/S, a chord's.
+PT_CHECK(walk_length_is_the_mean_chord_in_mean_free_paths, Slow, Statistical) {
+    constexpr float kMeanFreePath = 0.3F;
+    // From this far the rays are parallel to (radius / distance)^2, and every parallel beam meets a sphere alike.
+    constexpr float kDistance = 300.0F;
+    const TestScene scene = withSurface(makeSphereScene(0.0F), [](Material& material) {
+        indexMatched(material);
+        subsurface(glm::vec3(1.0F), kMeanFreePath, glm::vec3(1.0F), 0.0F)(material);
+    });
+    double volume = 0.0;
+    double surface = 0.0;
+    double silhouette = 0.0;
+    for (const Triangle& tri : scene.worldTriangles) {
+        const glm::dvec3 area = 0.5 * glm::cross(glm::dvec3(tri.v1 - tri.v0), glm::dvec3(tri.v2 - tri.v0));
+        volume += glm::dot(glm::dvec3(tri.v0), area) / 3.0;
+        surface += glm::length(area);
+        silhouette += std::max(area.z, 0.0);
+    }
+    const double expected = 4.0 * volume / surface / kMeanFreePath;
+    // The facets' departure from a sphere, as the chord this one beam meets against the mean over all beams, and the beam's own spread.
+    const double departure = std::abs((volume / silhouette / kMeanFreePath) - expected) +
+                             (expected * std::pow(kSphereRadius / kDistance, 2.0));
+    const Camera telephoto = telephotoCamera();
+    const Camera camera(glm::vec3(0.0F, 0.0F, kDistance), telephoto.rotationDegrees(), telephoto.filmBack(), telephoto.focalLengthMm(),
+                        telephoto.nearClip(), 2.0F * kDistance, telephoto.aperture(), telephoto.shutterSeconds(), telephoto.iso());
+    std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
+    const EnvironmentMap env = makeUniformEnvironment();
+    const PathTraceSettings settings = perReplicate(makeSettings(/*maxBounces=*/1, 999));
+    const tools::stats::Welford reading = replicatedScalar(ctx.seed(), [&](std::uint32_t scramble) {
+        const auto result = renderPass(scene, env, settings, *accel, sharedPool(ctx.threads()), false, scramble, camera);
+        // Over the silhouette alone: a miss walks nowhere and covers nothing.
+        return std::accumulate(result.walkLength.texels.begin(), result.walkLength.texels.end(), 0.0) /
+               std::accumulate(result.alpha.texels.begin(), result.alpha.texels.end(), 0.0);
+    });
+    ctx.plan(1);
+    const double half = (tools::stats::studentTTwoSided(ctx.alpha(), tools::stats::kReplicates - 1) * reading.standardError()) + departure;
+    char detail[160];
+    std::snprintf(detail, sizeof(detail), "mean walk %.5f +/- %.2e scatterings, expected %.5f", reading.mean(), half, expected);
+    std::cout << "  " << detail << '\n';
+    PT_EXPECT(ctx, std::abs(reading.mean() - expected) <= half, detail);
+}
+
 // Chandrasekhar's H for isotropic scattering at albedo alpha: 1/H(mu) = sqrt(1 - alpha) + (alpha/2) int_0^1 mu' H(mu') / (mu + mu') dmu'.
 double chandrasekharH(double albedo, double mu) {
     // Simpson's nodes on [0, 1]; the contraction is iterated until its largest step stops shrinking, which is its rounding floor.
@@ -870,11 +934,11 @@ PT_CHECK(subsurface_half_space_albedo, Slow, Statistical) {
         const double s = std::sqrt(1.0 - albedo[c]);
         colour[c] = static_cast<float>((1.0 - s) * (1.0 - (0.139 * s)) / (1.0 + (1.17 * s)));
     }
-    // 50 MFPs deep at the reddest channel: light from the far face is attenuated past float resolution.
-    constexpr float kThickness = 50.0F;
-    const TestScene scene = withSurface(makeSlabScene(0.0F, kThickness), [&](Material& material) {
+    // A cube so many of the longest MFPs across stands in for the half-space: light from its other faces is lost in float resolution.
+    constexpr float kMeanFreePaths = 50.0F;
+    const TestScene scene = withSurface(makeCubeScene(0.0F), [&](Material& material) {
         indexMatched(material);
-        subsurface(colour, 1.0F, scale, 0.0F)(material);
+        subsurface(colour, 2.0F * kQuadExtent / kMeanFreePaths, scale, 0.0F)(material);
     });
     std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
     const Camera camera = telephotoCamera();
@@ -948,6 +1012,93 @@ PT_CHECK(nested_media_attenuate_in_turn, Slow, Statistical) {
                       through(1.0), half);
         std::cout << "  " << detail << '\n';
         PT_EXPECT(ctx, readings[c].mean() >= through(1.0 / cosine) - half && readings[c].mean() <= through(1.0) + half, detail);
+    }
+}
+
+// Index-matched absorbers with faces missing: light is absorbed only from a face met from outside to the next met from inside.
+PT_CHECK(open_mesh_is_inside_only_between_its_faces, Slow, Statistical) {
+    const glm::vec3 colour(0.5F, 0.7F, 0.9F);
+    Material absorber = makeMaterial(0.0F);
+    transmissive(absorber);
+    indexMatched(absorber);
+    absorber.transmissionColor = Rgb(colour);
+    absorber.transmissionDepth = 1.0F;
+    // Of a slab's four triangles the first two are its front.
+    const auto faces = [&](std::initializer_list<std::tuple<float, float, bool>> slabs) {
+        TestScene scene;
+        for (const auto& [top, bottom, front] : slabs) {
+            TestScene slab;
+            appendSlab(slab, top, bottom, absorber);
+            const std::ptrdiff_t first = front ? 0 : 2;
+            scene.worldTriangles.insert(scene.worldTriangles.end(), slab.worldTriangles.begin() + first,
+                                        slab.worldTriangles.begin() + first + 2);
+            scene.triangles.world.insert(scene.triangles.world.end(), slab.triangles.world.begin() + first,
+                                         slab.triangles.world.begin() + first + 2);
+            scene.instances = slab.instances;
+        }
+        return scene;
+    };
+    struct Case {
+        const char* name;
+        TestScene scene;
+        double length;  // of interior along the axis
+    };
+    const std::array<Case, 3> cases{{
+        {"no back: out through the hole", faces({{0.0F, -1.0F, true}}), 0.0},
+        {"no front: in through the hole", faces({{0.0F, -1.0F, false}}), 0.0},
+        {"front, front, back: out and in again", faces({{0.0F, -3.0F, true}, {-1.0F, -2.0F, true}, {0.0F, -3.0F, false}}), 2.0},
+    }};
+    const Camera camera = telephotoCamera();
+    const double cosine = centreReach(camera).cosine;
+    const EnvironmentMap env = makeUniformEnvironment();
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    const PathTraceSettings settings = perReplicate(makeSettings(/*maxBounces=*/8, 999));
+    ctx.plan(static_cast<int>(cases.size()) * 3);
+    const double t = tools::stats::studentTTwoSided(ctx.alpha(), tools::stats::kReplicates - 1);
+    for (const Case& testCase : cases) {
+        std::optional<EmbreeAccel> accel = EmbreeAccel::build(testCase.scene.worldTriangles);
+        const std::array<tools::stats::Welford, 3> readings = replicatedChannels(ctx.subSeed(testCase.name), [&](std::uint32_t scramble) {
+            return centreMean(renderPass(testCase.scene, env, settings, *accel, pool, true, scramble, camera).beauty);
+        });
+        const glm::dvec3 axial = expectedTransmission({{colour, testCase.length}});
+        const glm::dvec3 oblique = expectedTransmission({{colour, testCase.length / cosine}});
+        for (int c = 0; c < 3; ++c) {
+            const double half = (t * readings[c].standardError()) + (2.0 * std::numeric_limits<float>::epsilon() * readings[c].mean());
+            char detail[256];
+            std::snprintf(detail, sizeof(detail), "%s, channel %d: %.6f vs [%.6f, %.6f] +/- %.2e", testCase.name, c, readings[c].mean(),
+                          oblique[c], axial[c], half);
+            std::cout << "  " << detail << '\n';
+            PT_EXPECT(ctx, readings[c].mean() >= oblique[c] - half && readings[c].mean() <= axial[c] + half, detail);
+        }
+    }
+}
+
+// Index-matched white wax open at the back, under a uniform sky: nothing absorbs, so it reads 1, and every path that leaks out ends.
+PT_CHECK(open_subsurface_shell_conserves_energy, Slow, Statistical) {
+    // The sphere without the cap past half its radius from the camera: paths enter by its faces and by the hole alike.
+    TestScene scene = withSurface(makeSphereScene(0.0F), [](Material& material) {
+        indexMatched(material);
+        subsurface(glm::vec3(1.0F), 0.3F, glm::vec3(1.0F, 0.5F, 0.25F), 0.0F)(material);
+    });
+    const auto behind = [](const glm::vec3& a, const glm::vec3& b, const glm::vec3& c) { return a.z + b.z + c.z < -1.5F * kSphereRadius; };
+    std::erase_if(scene.worldTriangles, [&](const Triangle& tri) { return behind(tri.v0, tri.v1, tri.v2); });
+    std::erase_if(scene.triangles.world,
+                  [&](const ShadingTriangle& tri) { return behind(tri.v0.position, tri.v1.position, tri.v2.position); });
+    std::optional<EmbreeAccel> accel = EmbreeAccel::build(scene.worldTriangles);
+    const EnvironmentMap env = makeUniformEnvironment();
+    pathtracer::scene::ThreadPool& pool = sharedPool(ctx.threads());
+    const PathTraceSettings settings = perReplicate(makeSettings(/*maxBounces=*/64, 999));
+    const std::array<tools::stats::Welford, 3> readings = replicatedChannels(ctx.seed(), [&](std::uint32_t scramble) {
+        return centreMean(renderPass(scene, env, settings, *accel, pool, true, scramble).beauty);
+    });
+    ctx.plan(3);
+    const double t = tools::stats::studentTTwoSided(ctx.alpha(), tools::stats::kReplicates - 1);
+    for (int c = 0; c < 3; ++c) {
+        const double half = t * readings[c].standardError();
+        char detail[160];
+        std::snprintf(detail, sizeof(detail), "channel %d: Lo %.5f +/- %.2e, expected 1", c, readings[c].mean(), half);
+        std::cout << "  " << detail << '\n';
+        PT_EXPECT(ctx, std::abs(readings[c].mean() - 1.0) <= half, detail);
     }
 }
 

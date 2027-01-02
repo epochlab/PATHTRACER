@@ -608,10 +608,12 @@ bool parseInstances(const nlohmann::json& entries, const std::string& path, cons
         return false;
     }
     for (const nlohmann::json& entry : entries) {
-        if (!onlyKnownKeys(entry, {"name", "node", "position", "rotation", "scale", "material", "children"}, path, "loadSceneConfig", "instance")) {
+        if (!onlyKnownKeys(entry, {"name", "node", "gltfPath", "position", "rotation", "scale", "material", "children"}, path,
+                           "loadSceneConfig", "instance")) {
             return false;
         }
-        InstanceConfig instance{.name = entry.value("name", ""), .node = optionalString(entry, "node")};
+        InstanceConfig instance{.name = entry.value("name", ""), .node = optionalString(entry, "node"),
+                                .gltfPath = optionalString(entry, "gltfPath")};
         instance.position = entry.value("position", instance.position);
         instance.rotation = entry.value("rotation", instance.rotation);
         instance.scale = entry.value("scale", instance.scale);
@@ -621,6 +623,9 @@ bool parseInstances(const nlohmann::json& entries, const std::string& path, cons
         }
         if (!instance.node && !entry.contains("children")) {
             return rejectInstance(path, instance.name, "has neither a node nor children");
+        }
+        if (!instance.node && instance.gltfPath) {
+            return rejectInstance(path, instance.name, "is a group, so it takes no gltfPath");
         }
         if (instance.node && (instance.name.empty() || !placedNames.insert(instance.name).second)) {
             return rejectInstance(path, instance.name, "places a node, so it needs a name no other copy has");

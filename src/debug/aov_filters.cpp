@@ -165,6 +165,7 @@ HdrImage evaluateFilterAov(AovId aov, const FilterInput& input, ThreadPool& thre
         case AovId::Fresnel:
         case AovId::IOR:
         case AovId::BounceCount:
+        case AovId::WalkLength:
         case AovId::DirectDiffuse:
         case AovId::IndirectDiffuse:
         case AovId::DirectSpecular:

@@ -264,24 +264,23 @@ PT_CHECK(bounded_medium_free_flight_is_unbiased, Slow, Statistical) {
         {"clear lane", {SampledSpectrum(glm::vec4(0.02F, 0.0F, 0.0F, 0.01F)), SampledSpectrum(glm::vec4(0.05F, 0.08F, 0.0F, 0.04F)), 0.0F}},
     }};
     constexpr float kLength = 40.0F;
-    const SampledSpectrum throughput(glm::vec4(0.7F, 1.0F, 0.4F, 0.85F));  // a coloured history, which the odds follow and the weights undo
     constexpr int kTrials = 1 << 15;
     ctx.plan(static_cast<int>(cases.size()) * 2 * kSpectrumSamples);
     const double t = tools::stats::studentTTwoSided(ctx.alpha(), static_cast<double>(kTrials - 1));
     for (const Case& testCase : cases) {
         const pathtracer::scene::HomogeneousMedium& medium = testCase.medium;
-        const SampledSpectrum odds = pathtracer::scene::channelOdds(medium, throughput);
         std::array<tools::stats::Welford, kSpectrumSamples> escaped;
         std::array<tools::stats::Welford, kSpectrumSamples> scattered;
         const auto seed = static_cast<std::uint32_t>(ctx.subSeed(testCase.name));
         for (int i = 0; i < kTrials; ++i) {
             Sampler sampler(0, 0, i, kTrials, seed);
-            const float d = pathtracer::scene::sampleCollision(medium, odds, sampler.next2D());
-            const SampledSpectrum escape =
-                d < kLength ? SampledSpectrum(0.0F) : pathtracer::scene::passWeight(odds, pathtracer::scene::transmittance(medium, kLength));
-            const SampledSpectrum scatter = d < kLength ? pathtracer::scene::collisionWeight(odds, pathtracer::scene::transmittance(medium, d),
-                                                                                             medium.scattering, medium.absorption + medium.scattering)
-                                                        : SampledSpectrum(0.0F);
+            const int hero = std::min(static_cast<int>(sampler.next1D() * kSpectrumSamples), kSpectrumSamples - 1);
+            const float d = pathtracer::scene::sampleCollision(medium, hero, sampler.next1D());
+            const bool collided = d < kLength;
+            const SampledSpectrum surviving = pathtracer::scene::transmittance(medium, std::min(d, kLength));
+            const float density = channelSum(pathtracer::scene::flightDensity(medium, surviving, collided)) / kSpectrumSamples;
+            const SampledSpectrum escape = collided ? SampledSpectrum(0.0F) : surviving / density;
+            const SampledSpectrum scatter = collided ? surviving * medium.scattering / density : SampledSpectrum(0.0F);
             for (int c = 0; c < kSpectrumSamples; ++c) {
                 escaped[c].add(escape[c]);
                 scattered[c].add(scatter[c]);

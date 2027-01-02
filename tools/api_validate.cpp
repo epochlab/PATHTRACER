@@ -243,6 +243,15 @@ PT_CHECK(bounce_count_display_matches_the_turbo_colormap, Fast, Exact) {
     expectTurbo(ctx, display, counts, static_cast<float>(kMaxBounces) + 1.0F, "bounce depth");
 }
 
+// Walk Length has no bound, so its ceiling is the frame's: equal lengths read as the colormap's top, and no walk leaves no range.
+PT_CHECK(walk_length_display_ranges_to_the_frame, Fast, Exact) {
+    const std::vector<float> counts{0.0F, 32.0F, 64.0F, 64.0F};
+    ctx.plan(static_cast<int>(counts.size()) + 1);
+    expectTurbo(ctx, pathtracer::debug::aovDisplay(AovId::WalkLength, frame(1, counts), {64, 8}), counts, 64.0F, "walk length");
+    PT_EXPECT(ctx, pathtracer::debug::aovDisplay(AovId::WalkLength, frame(1, {0.0F, 0.0F}), {64, 8}).mapped.texels.empty(),
+              "Walk Length pre-mapped a frame without a walk");
+}
+
 // Sample Count's domain is the published pass count, so a texel traced every pass is the colormap's top and a stopped one sits below.
 PT_CHECK(sample_count_display_matches_the_turbo_colormap, Fast, Exact) {
     constexpr int kSamples = 64;
@@ -310,12 +319,12 @@ PT_CHECK(the_exposure_reaches_only_radiance_lanes, Fast, Exact) {
 }
 
 // A nonlinear pre-map costs a full frame copy, so it must apply only where the affine map genuinely cannot express the display.
-PT_CHECK(display_premap_applies_to_exactly_three_aovs, Fast, Exact) {
+PT_CHECK(display_premap_applies_to_exactly_four_aovs, Fast, Exact) {
     ctx.plan(kAovCount);
     for (int i = 0; i < kAovCount; ++i) {
         const auto aov = static_cast<AovId>(i);
         const bool premapped =
-            aov == AovId::SNR || aov == AovId::BounceCount || aov == AovId::SampleCount;
+            aov == AovId::SNR || aov == AovId::BounceCount || aov == AovId::WalkLength || aov == AovId::SampleCount;
         PT_EXPECT(ctx, pathtracer::debug::aovDisplay(aov, aovFrame(aov), {1024, 8, kAovFrameMax}).mapped.texels.empty() != premapped,
                       std::string(pathtracer::debug::kAovNames[i]) +
                           (premapped ? " lost its pre-map" : " gained a pre-map it does not need"));

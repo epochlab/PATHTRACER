@@ -14,10 +14,11 @@ namespace pathtracer::debug {
 
 AovSource aovSource(AovId aov) {
     switch (aov) {
-        // Accumulated by renderPathTraced into PathTraceResult's 14 AOV lanes.
+        // Accumulated by renderPathTraced into PathTraceResult's 15 AOV lanes.
         case AovId::Beauty:
         case AovId::Alpha:
         case AovId::BounceCount:
+        case AovId::WalkLength:
         case AovId::AO:
         case AovId::DirectDiffuse:
         case AovId::IndirectDiffuse:
@@ -71,6 +72,7 @@ int aovChannels(AovId aov) {
         case AovId::AO:
         case AovId::Shadow:
         case AovId::BounceCount:
+        case AovId::WalkLength:
         case AovId::SNR:
         case AovId::SampleCount:
         case AovId::Luminance:
@@ -144,6 +146,7 @@ bool aovCarriesRadiance(AovId aov) {
         case AovId::Fresnel:
         case AovId::IOR:
         case AovId::BounceCount:
+        case AovId::WalkLength:
         case AovId::SNR:
         case AovId::SampleCount:
         case AovId::Shadow:
@@ -193,6 +196,7 @@ bool aovIsColour(AovId aov) {
         case AovId::AO:
         case AovId::IOR:
         case AovId::BounceCount:
+        case AovId::WalkLength:
         case AovId::SNR:
         case AovId::SampleCount:
         case AovId::Shadow:
@@ -248,7 +252,7 @@ void mapSnrForDisplay(const pathtracer::gfx::HdrImage& snr, int samples, pathtra
     }
 }
 
-// A count over its real bound, maxBounces + 1 terminations or the passes run, so the colormap's argument is exact and frame-stable.
+// A count over its ceiling: a real bound where it has one, maxBounces + 1 terminations or the passes run, so those are frame-stable.
 void mapCountForDisplay(const pathtracer::gfx::HdrImage& counts, float ceiling, pathtracer::gfx::HdrImage& out) {
     out = pathtracer::gfx::makeImage(counts.width, counts.height, pathtracer::gfx::kRgbChannels);
     for (std::size_t pixel = 0; pixel < counts.texels.size(); ++pixel) {
@@ -278,6 +282,12 @@ AovDisplay aovDisplay(AovId aov, const pathtracer::gfx::HdrImage& image, const A
         case AovId::BounceCount:
             mapCountForDisplay(image, static_cast<float>(context.maxBounces) + 1.0F, display.mapped);
             return display;
+        // A walk has no longest length, so the frame's own range is the ceiling; a frame without walks has none.
+        case AovId::WalkLength:
+            if (const float range = pooledRange(image, std::array{0}); range > 0.0F) {
+                mapCountForDisplay(image, range, display.mapped);
+            }
+            return display;
         // Full red is a texel traced every pass; no pass yet leaves nothing to scale by.
         case AovId::SampleCount:
             if (context.samples >= 1) {
@@ -303,6 +313,7 @@ PathTracedLane pathTracedLane(AovId aov) {
     switch (aov) {
         case AovId::Beauty:           return &Result::beauty;
         case AovId::BounceCount:      return &Result::bounceHeatmap;
+        case AovId::WalkLength:       return &Result::walkLength;
         case AovId::AO:               return &Result::ao;
         case AovId::DirectDiffuse:    return &Result::directDiffuse;
         case AovId::IndirectDiffuse:  return &Result::indirectDiffuse;
@@ -400,6 +411,7 @@ bool aovSupportsLattice(AovId aov, pathtracer::gfx::PixelLattice lattice) {
         case AovId::Fresnel:
         case AovId::IOR:
         case AovId::BounceCount:
+        case AovId::WalkLength:
         case AovId::SNR:
         case AovId::SampleCount:
         case AovId::DirectDiffuse:
