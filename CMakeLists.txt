@@ -315,6 +315,16 @@ set(PATHTRACER_MACBETH_TEXTURE ${CMAKE_SOURCE_DIR}/assets/textures/macbeth.exr)
 add_custom_command(OUTPUT ${PATHTRACER_MACBETH_TEXTURE} COMMAND colorchecker_texture --out ${PATHTRACER_MACBETH_TEXTURE}
                    DEPENDS colorchecker_texture ${CMAKE_SOURCE_DIR}/assets/spectra/colorchecker_babelcolor_average.csv VERBATIM)
 
+# Generator for assets/spectra/metamers.csv, the chart metamers.json lights twice: regenerable and gitignored likewise.
+add_executable(metamer_chart tools/metamer_chart.cpp)
+target_include_directories(metamer_chart PRIVATE tools)
+target_compile_definitions(metamer_chart PRIVATE ASSET_ROOT_DIR="${CMAKE_SOURCE_DIR}/assets")
+pathtracer_target_defaults(metamer_chart)
+target_link_libraries(metamer_chart PRIVATE pathtracer_core)
+set(PATHTRACER_METAMERS ${CMAKE_SOURCE_DIR}/assets/spectra/metamers.csv)
+add_custom_command(OUTPUT ${PATHTRACER_METAMERS} COMMAND metamer_chart --out ${PATHTRACER_METAMERS}
+                   DEPENDS metamer_chart ${CMAKE_SOURCE_DIR}/assets/spectra/colorchecker_babelcolor_average.csv VERBATIM)
+
 # Generator for the torus io_validate measures generated tangents against, sized by geometry.json's tangentMesh; gitignored likewise.
 add_executable(tangent_mesh tools/tangent_mesh.cpp)
 target_include_directories(tangent_mesh PRIVATE tools ${JSON_DIR})
@@ -376,8 +386,8 @@ if(PATHTRACER_FETCH_ASSETS)
                        DEPENDS dragon_mesh ${PATHTRACER_DRAGON_SCAN} VERBATIM)
     set(PATHTRACER_FETCHED_GEOMETRY ${PATHTRACER_CLOUD} ${PATHTRACER_UTAH_MESH}.gltf ${PATHTRACER_DRAGON_MESH}.gltf)
 endif()
-add_custom_target(generated_assets ALL DEPENDS ${PATHTRACER_MACBETH_TEXTURE} ${PATHTRACER_TANGENT_MESH}.gltf ${PATHTRACER_PRIMITIVES_MESH}.gltf
-                                               ${PATHTRACER_FETCHED_GEOMETRY})
+add_custom_target(generated_assets ALL DEPENDS ${PATHTRACER_MACBETH_TEXTURE} ${PATHTRACER_METAMERS} ${PATHTRACER_TANGENT_MESH}.gltf
+                                               ${PATHTRACER_PRIMITIVES_MESH}.gltf ${PATHTRACER_FETCHED_GEOMETRY})
 
 # Offline generator for albedo_table.inc. Built without -march=native or IPO: its output is committed source and must reproduce exactly.
 add_executable(albedo_table tools/albedo_table.cpp)
@@ -451,6 +461,7 @@ target_link_libraries(openpbr_reference_report PRIVATE pathtracer_core)
 
 # CIE 1931 module and measured spectral data, checked end to end against the Fresnel and spectra the renderer shades with.
 pathtracer_add_check(colour_validate LINK pathtracer_core ASSETS)
+add_dependencies(colour_validate generated_assets)
 
 # The headless render path through HeadlessRenderer: producer dispatch, per-AOV channel counts, agreement with renderPathTraced.
 pathtracer_add_check(api_validate LINK pathtracer_core ASSETS)
@@ -530,19 +541,16 @@ add_test(NAME image.convergence
 set_tests_properties(image.convergence PROPERTIES LABELS "image;slow;statistical" TIMEOUT 900
                      PROCESSORS ${PATHTRACER_TEST_THREADS})
 
-# The generated shapes end to end through the scene that copies them.
-add_test(NAME image.scene_primitives
-         COMMAND render_beauty --scene scenes/primitives.json --width 48 --height 27 --passes 4 --out scene_primitives.png)
-set_tests_properties(image.scene_primitives PROPERTIES LABELS "image;fast;exact" TIMEOUT 300)
-
-# The fetched geometry end to end through each scene that ships it.
+# The generated assets end to end through the scenes that use them, and the fetched ones where they ship.
+set(PATHTRACER_GENERATED_SCENES primitives metamers)
 if(PATHTRACER_FETCH_ASSETS)
-    foreach(scene utah cloud dragon)
-        add_test(NAME image.scene_${scene}
-                 COMMAND render_beauty --scene scenes/${scene}.json --width 48 --height 27 --passes 4 --out scene_${scene}.png)
-        set_tests_properties(image.scene_${scene} PROPERTIES LABELS "image;fast;exact" TIMEOUT 300)
-    endforeach()
+    list(APPEND PATHTRACER_GENERATED_SCENES utah cloud dragon)
 endif()
+foreach(scene IN LISTS PATHTRACER_GENERATED_SCENES)
+    add_test(NAME image.scene_${scene}
+             COMMAND render_beauty --scene scenes/${scene}.json --width 48 --height 27 --passes 4 --out scene_${scene}.png)
+    set_tests_properties(image.scene_${scene} PROPERTIES LABELS "image;fast;exact" TIMEOUT 300)
+endforeach()
 
 # The comment budget is a gate, not a report, so it runs with the rest; its own lexer is tested separately.
 add_test(NAME style.comment_budget

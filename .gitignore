@@ -4,6 +4,7 @@
 *.vdb
 *.bin
 *.exr
+/assets/spectra/metamers.csv
 
 /build
 /docs

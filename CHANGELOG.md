@@ -3,6 +3,17 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Metameric pairs
+
+- feat: `materials/metamers.json`, a chart of ten metameric pairs side by side. A pair is one colour under D65 and, under CIE A, 1.2 to 9.7
+  CIEDE2000 apart. One half is a measured ColorChecker patch, the other a mix of four other patches with the same CIE 1931 XYZ.
+- feat: `metamer_chart` writes the pairs to `spectra/metamers.csv` on every build. It solves every mix of four patches and keeps the one
+  furthest from its patch under A. A mix of measured reflectances is one a surface can have; 14 patches have no such mix and no pair.
+- feat: `scenes/metamers.json` lights the chart twice, in a D65 booth and an incandescent one of equal lumens.
+- note: the chart is Lambertian, so what it reflects is linear in its reflectance and the match survives shading. A pair's RGB colours are
+  equal, so the Albedo AOV shows no pairs; only its spectra tell them apart.
+- note: no renderer source changes, and every AOV of the six scenes before it is bit-identical.
+
 ## Subsurface walks and the dragon scene
 
 - feat: `scenes/dragon.json`, the Stanford dragon in wax. The build fetches the scan by checksum and converts it to glTF with every vertex and
