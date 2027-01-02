@@ -1,0 +1,5 @@
+{
+    "base_color": { "chart": { "spectra": "spectra/metamers.csv", "columns": 10, "rows": 2 } },
+    "base_diffuse_roughness": 0.0,
+    "specular_weight": 0.0
+}

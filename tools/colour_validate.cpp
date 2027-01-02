@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <utility>
@@ -19,6 +20,7 @@
 #include <OpenColorIO/OpenColorIO.h>
 
 #include "check.h"
+#include "colour_difference.h"
 #include "conductor_reference.h"
 #include "fixtures.h"
 #include "pathtracer/config/scene_config.h"
@@ -34,9 +36,13 @@ namespace {
 
 namespace cie = pathtracer::scene::cie;
 using pathtracer::config::ChartPatch;
+using tools::colour::deltaE2000;
+using tools::colour::lab;
+using tools::colour::reflectedXyz;
 
 const std::string kSpectra = std::string(ASSET_ROOT_DIR) + "/spectra/";
 const std::string kColorCheckerTable = kSpectra + "colorchecker_babelcolor_average.csv";
+const std::string kMetamerTable = kSpectra + "metamers.csv";
 
 // The Classic chart's patch count, 6 x 4.
 constexpr std::size_t kPatchCount = 24;
@@ -154,12 +160,11 @@ glm::dvec3 spectrumXyz(const cie::Spectrum& power) {
     return xyz;
 }
 
-// CIE A is Planck at c2/T = 1.435e-2/2848 (CIE 015:2018); the summation interval moves its 5th decimal, so 4 are asserted.
+// CIE A is Planck at tools::colour::kIlluminantAKelvin; the summation interval moves its 5th decimal, so 4 are asserted.
 PT_CHECK(blackbody_reproduces_illuminant_a, Fast, Exact) {
     ctx.plan(1);
-    constexpr double kKelvin = 2848.0 * 1.4388e-2 / 1.435e-2;
     constexpr glm::dvec2 kPublished(0.44757, 0.40745);
-    const std::optional<cie::Spectrum> power = cie::illuminantSpectrum(cie::Illuminant::Blackbody, kKelvin);
+    const std::optional<cie::Spectrum> power = cie::illuminantSpectrum(cie::Illuminant::Blackbody, tools::colour::kIlluminantAKelvin);
     const glm::dvec2 xy = power ? chromaticity(spectrumXyz(*power)) : glm::dvec2(0.0);
     const double error = std::max(std::abs(xy.x - kPublished.x), std::abs(xy.y - kPublished.y));
     char detail[160];
@@ -341,53 +346,6 @@ PT_CHECK(resample_is_linear_inside_and_zero_outside, Fast, Exact) {
     PT_EXPECT(ctx, at(401) == 1.5 && at(402) == 2.5 && at(403) == 5.0, "a wavelength inside is not the linear interpolant or the knot");
 }
 
-// CIELAB of XYZ against a white, CIE 015:2018.
-glm::dvec3 lab(const glm::dvec3& xyz, const glm::dvec3& white) {
-    constexpr double kDelta = 6.0 / 29.0;
-    const auto f = [](double t) { return t > kDelta * kDelta * kDelta ? std::cbrt(t) : (t / (3.0 * kDelta * kDelta)) + (4.0 / 29.0); };
-    const glm::dvec3 t = xyz / white;
-    return {(116.0 * f(t.y)) - 16.0, 500.0 * (f(t.x) - f(t.y)), 200.0 * (f(t.y) - f(t.z))};
-}
-
-// CIEDE2000 (CIE 142:2001), in Sharma, Wu and Dalal's (2005) tested formulation.
-double deltaE2000(const glm::dvec3& lab1, const glm::dvec3& lab2) {
-    constexpr double kPi = 3.14159265358979323846;
-    const auto degrees = [&](double r) { return r * 180.0 / kPi; };
-    const auto radians = [&](double d) { return d * kPi / 180.0; };
-    const double cBar = 0.5 * (std::hypot(lab1.y, lab1.z) + std::hypot(lab2.y, lab2.z));
-    const double g = 0.5 * (1.0 - std::sqrt(std::pow(cBar, 7.0) / (std::pow(cBar, 7.0) + std::pow(25.0, 7.0))));
-    const double a1 = (1.0 + g) * lab1.y;
-    const double a2 = (1.0 + g) * lab2.y;
-    const double c1 = std::hypot(a1, lab1.z);
-    const double c2 = std::hypot(a2, lab2.z);
-    const auto hue = [&](double a, double b) { return a == 0.0 && b == 0.0 ? 0.0 : std::fmod(degrees(std::atan2(b, a)) + 360.0, 360.0); };
-    const double h1 = hue(a1, lab1.z);
-    const double h2 = hue(a2, lab2.z);
-    double dh = 0.0;
-    if (c1 * c2 != 0.0) {
-        dh = h2 - h1;
-        dh = dh > 180.0 ? dh - 360.0 : (dh < -180.0 ? dh + 360.0 : dh);
-    }
-    const double dL = lab2.x - lab1.x;
-    const double dC = c2 - c1;
-    const double dH = 2.0 * std::sqrt(c1 * c2) * std::sin(radians(dh / 2.0));
-    const double lBar = 0.5 * (lab1.x + lab2.x);
-    const double cBarPrime = 0.5 * (c1 + c2);
-    double hBar = h1 + h2;
-    if (c1 * c2 != 0.0) {
-        hBar = std::abs(h1 - h2) <= 180.0 ? 0.5 * (h1 + h2) : (h1 + h2 < 360.0 ? 0.5 * (h1 + h2 + 360.0) : 0.5 * (h1 + h2 - 360.0));
-    }
-    const double t = 1.0 - (0.17 * std::cos(radians(hBar - 30.0))) + (0.24 * std::cos(radians(2.0 * hBar))) +
-                     (0.32 * std::cos(radians((3.0 * hBar) + 6.0))) - (0.20 * std::cos(radians((4.0 * hBar) - 63.0)));
-    const double dTheta = 30.0 * std::exp(-std::pow((hBar - 275.0) / 25.0, 2.0));
-    const double rc = 2.0 * std::sqrt(std::pow(cBarPrime, 7.0) / (std::pow(cBarPrime, 7.0) + std::pow(25.0, 7.0)));
-    const double sl = 1.0 + (0.015 * (lBar - 50.0) * (lBar - 50.0) / std::sqrt(20.0 + ((lBar - 50.0) * (lBar - 50.0))));
-    const double sc = 1.0 + (0.045 * cBarPrime);
-    const double sh = 1.0 + (0.015 * cBarPrime * t);
-    const double rt = -std::sin(radians(2.0 * dTheta)) * rc;
-    return std::sqrt(std::pow(dL / sl, 2.0) + std::pow(dC / sc, 2.0) + std::pow(dH / sh, 2.0) + (rt * (dC / sc) * (dH / sh)));
-}
-
 // Sharma et al. 2005's published pairs 1, 7, 17 and 25: the formula's hue rotation, near-neutral and large-difference branches.
 PT_CHECK(ciede2000_matches_sharmas_test_data, Fast, Exact) {
     struct Pair {
@@ -473,13 +431,7 @@ PT_CHECK(rgb_spectrum_table_round_trips_measured_reflectances, Fast, Exact) {
         PT_EXPECT(ctx, false, "ColorChecker table unavailable");
         return;
     }
-    glm::dvec3 white(0.0);
-    double whiteY = 0.0;
-    for (int i = 0; i < cie::kSampleCount; ++i) {
-        white += cie::tableRow(i).d65 * cie::tableRow(i).colourMatching;
-        whiteY += cie::tableRow(i).d65 * cie::tableRow(i).colourMatching.y;
-    }
-    white /= whiteY;
+    const glm::dvec3 white = reflectedXyz(cie::kUnitSpectrum, tools::colour::illuminantD65());
     const glm::dmat3 toXyz = glm::inverse(cie::xyzToScene());
     double worst = 0.0;
     std::string worstName;
@@ -790,6 +742,83 @@ PT_CHECK(colorchecker_table_rejects_invalid_input, Fast, Exact) {
                   "reflectance above 1 accepted");
     PT_EXPECT(ctx, !load("engine_colour_cc_ragged.csv", header + rows.substr(0, rows.rfind(",0.6")) + "\n"),
                   "row shorter than the header accepted");
+}
+
+// Each pair is one colour under D65 to rounding, and under CIE A is over 1 CIEDE2000 apart, about a just noticeable difference.
+PT_CHECK(metamer_pairs_match_under_d65_and_split_under_a, Fast, Exact) {
+    const auto chart = pathtracer::config::loadChartCsv(kMetamerTable, "colour_validate");
+    const bool paired = chart && chart->size() % 2 == 0;
+    ctx.plan(1 + (paired ? static_cast<int>(chart->size()) : 0));
+    PT_EXPECT(ctx, paired, "the metamer chart did not load as pairs");
+    if (!paired) {
+        return;
+    }
+    const cie::Spectrum daylight = tools::colour::illuminantD65();
+    const cie::Spectrum incandescent = tools::colour::illuminantA();
+    const glm::dvec3 white = reflectedXyz(cie::kUnitSpectrum, incandescent);
+    char detail[200];
+    for (std::size_t i = 0; i < chart->size(); i += 2) {
+        const ChartPatch& patch = (*chart)[i];
+        const ChartPatch& mate = (*chart)[i + 1];
+        const double mismatch = maxAbs(reflectedXyz(patch.reflectance, daylight) - reflectedXyz(mate.reflectance, daylight));
+        std::snprintf(detail, sizeof(detail), "%s and its mate are %.3e apart in XYZ under D65", patch.name.c_str(), mismatch);
+        PT_EXPECT(ctx, mismatch <= kDoubleRoundoff, detail);
+        const double split = deltaE2000(lab(reflectedXyz(patch.reflectance, incandescent), white), lab(reflectedXyz(mate.reflectance, incandescent), white));
+        std::snprintf(detail, sizeof(detail), "%s and its mate are only %.3f CIEDE2000 apart under A", patch.name.c_str(), split);
+        PT_EXPECT(ctx, split > 1.0, detail);
+    }
+}
+
+// The shipped material's pairs through its BSDF and the sensor: matched under D65, split by A as predicted, and not split as RGB colours.
+PT_CHECK(metamer_material_shades_its_pairs_as_predicted, Fast, Exact) {
+    namespace scene = pathtracer::scene;
+    const auto chart = pathtracer::config::loadChartCsv(kMetamerTable, "colour_validate");
+    const auto material = pathtracer::config::loadMaterialConfig(std::string(ASSET_ROOT_DIR) + "/materials/metamers.json", ASSET_ROOT_DIR);
+    const bool bound = chart && material && material->measuredData->baseColor && material->measuredData->baseColor->spectra.size() == chart->size();
+    ctx.plan(1 + (bound ? 3 * static_cast<int>(chart->size() / 2) : 0));
+    PT_EXPECT(ctx, bound, "metamers.json did not bind every spectrum of its chart");
+    if (!bound) {
+        return;
+    }
+    const scene::MeasuredColour& colour = *material->measuredData->baseColor;
+    const cie::Spectrum incandescent = tools::colour::illuminantA();
+    const scene::EmissionSpectrum daylightLamp(tools::colour::illuminantD65());
+    const scene::EmissionSpectrum incandescentLamp(incandescent);
+    const glm::vec3 up(0.0F, 0.0F, 1.0F);
+    // A cell's scene RGB with the lamp along the normal, scaled so the perfect diffuser reads the lamp; its spectrum, or its RGB alone.
+    const auto shade = [&](std::size_t cell, const scene::EmissionSpectrum& lamp, bool spectral) {
+        scene::OpenPbrInputs<scene::Constant> inputs = *material;
+        const auto columns = static_cast<std::size_t>(colour.columns);
+        const glm::vec2 uv((static_cast<float>(cell % columns) + 0.5F) / static_cast<float>(colour.columns),
+                           (static_cast<float>(cell / columns) + 0.5F) / static_cast<float>(colour.rows));
+        scene::resolveGrids(*material->measuredData, uv, inputs.measured, inputs.baseColor, inputs.specularColor, inputs.transmissionColor);
+        if (!spectral) {
+            inputs.measured = {};
+        }
+        return tools::fixtures::expectedSceneRgb(
+            [&](const scene::SampledWavelengths& lambda) {
+                const scene::BsdfClosure closure = scene::makeBsdfClosure(scene::toSpectral(inputs, lambda), up, lambda.nm);
+                return std::numbers::pi_v<float> * scene::evaluateClosedForm(closure, up).total() * lamp(lambda);
+            },
+            false);
+    };
+    // expectSensorReads' bound on the sensor's estimator at unit luminance, which no reflectance exceeds.
+    constexpr double kSensor = 1e-4;
+    char detail[200];
+    for (std::size_t i = 0; i < chart->size(); i += 2) {
+        const char* name = (*chart)[i].name.c_str();
+        const double mismatch = maxAbs(shade(i, daylightLamp, true) - shade(i + 1, daylightLamp, true));
+        std::snprintf(detail, sizeof(detail), "%s and its mate shade %.3e apart under D65", name, mismatch);
+        PT_EXPECT(ctx, mismatch <= kSensor, detail);
+        const glm::dvec3 predicted = cie::xyzToScene() * (reflectedXyz((*chart)[i].reflectance, incandescent) -
+                                                          reflectedXyz((*chart)[i + 1].reflectance, incandescent));
+        const double error = maxAbs(shade(i, incandescentLamp, true) - shade(i + 1, incandescentLamp, true) - predicted);
+        std::snprintf(detail, sizeof(detail), "%s and its mate split under A %.3e off the tristimulus prediction", name, error);
+        PT_EXPECT(ctx, error <= kSensor, detail);
+        const double rgbSplit = maxAbs(shade(i, incandescentLamp, false) - shade(i + 1, incandescentLamp, false));
+        std::snprintf(detail, sizeof(detail), "%s and its mate split by %.3e under A with their RGB alone", name, rgbSplit);
+        PT_EXPECT(ctx, rgbSplit <= kSensor, detail);
+    }
 }
 
 }  // namespace
