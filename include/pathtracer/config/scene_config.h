@@ -22,6 +22,7 @@ namespace pathtracer::config {
 struct InstanceConfig {
     std::string name;  // unique where the entry places a node: what materialOverrides, textures and casters call the copy
     std::optional<std::string> node;  // the glTF node whose subtree it places; nullopt on a group
+    std::optional<std::string> gltfPath;  // the file node is in, relative to ASSET_ROOT_DIR; nullopt is the scene model's
     glm::vec3 position{0.0F};
     glm::vec3 rotation{0.0F};  // degrees; Rz*Ry*Rx as ModelConfig::rotation, so X applies first
     glm::vec3 scale{1.0F};  // per axis, applied before rotation; negative mirrors, and loadSceneConfig rejects zero

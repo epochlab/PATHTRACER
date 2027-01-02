@@ -3,6 +3,23 @@
 Newest first. The `Phase 0`-`Phase 5` blocks at the end are the original ordered build-out and keep
 their own sequence; every entry above them is standalone, most recent first.
 
+## Subsurface walks and the dragon scene
+
+- feat: `scenes/dragon.json`, the Stanford dragon in wax. The build fetches the scan by checksum and converts it to glTF with every vertex and
+  triangle as published, adding only smooth normals (Thürmer & Wüthrich 1998). `--minimal` skips it.
+- feat: an `instances` entry may name its own `gltfPath`, so one scene places objects from several files. Each file is loaded once.
+- feat: a `walkLength` AOV, the scatterings inside subsurface interiors per path, which Bounce Count leaves out.
+- feat!: `materials/sss.json` is a pale wax, its radii in metres for an object about 20 cm long.
+- perf: one hero wavelength draws every distance of a subsurface walk, where each collision chose a lane anew. The balance heuristic over the
+  whole path keeps it unbiased, and the pixel's stratified wavelengths stay stratified through the walk (Wilkie et al. 2014).
+- fix: open meshes with an interior. A path that left through a hole still counted as inside, which in a white interior never ended.
+  A ray that meets nothing has left every interior, and the side of the face it meets says whether it was inside.
+- note: a lone open surface is no longer a bottomless volume: a ray that enters it and meets nothing is out again, unabsorbed. Water needs
+  a floor or a closed mesh.
+- note: noise falls by 28 to 31% on evenly lit wax and 2% on the dragon, whose small lamps are its main noise. Passes take no longer.
+- note: steering walks to the surface (Křivánek & d'Eon 2014; Meng et al. 2016) was built, measured and removed: it lost on the dragon.
+- note: Beauty is bit-identical to before on cornell, macbeth, utah, cloud and primitives.
+
 ## Filtered random checker
 
 - feat: a `randomChecker` reads its mean over the ray's footprint, so distant cells fade to their average where they sparkled. Its bits are

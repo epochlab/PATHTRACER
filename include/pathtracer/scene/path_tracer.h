@@ -128,6 +128,7 @@ inline constexpr int kReplicateChannels = 3;
 struct PathTraceResult {
     pathtracer::gfx::HdrImage beauty;
     pathtracer::gfx::HdrImage bounceHeatmap;   // mean bounce depth at termination, across samples
+    pathtracer::gfx::HdrImage walkLength;      // mean count of subsurface scatterings per path, across samples
     // Cosine-weighted obscurance (Zhukov 1998; Iones 2003), one bounded ray/sample. 1.0 = unoccluded, the opposite polarity to Shadow.
     pathtracer::gfx::HdrImage ao;
     // Shadow's two means, no AOV of their own: bounce-0 direct luminance the occluders remove, and the same with visibility 1.
@@ -172,7 +173,7 @@ struct PathTraceResult {
     int samples = 0;  // passes averaged in, stamped with generation so image and count publish as one snapshot
 };
 
-// The 14 AOV lanes at their aovChannels counts, the 2 RGB denoise features, the 2 shadow means, replicate means and counts, zeroed.
+// The 15 AOV lanes at their aovChannels counts, the 2 RGB denoise features, the 2 shadow means, replicate means and counts, zeroed.
 [[nodiscard]] PathTraceResult makePathTraceResult(int width, int height, int replicates);
 
 // Whether a primary ray that misses returns environment radiance when nothing overrides it; viewer, driver and headless share it.

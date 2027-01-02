@@ -65,7 +65,7 @@ def renderer() -> Iterator[Renderer]:
 
 
 def test_aov_table_is_populated() -> None:
-    assert len(AOVS) == 33
+    assert len(AOVS) == 34
     names = (
         "beauty",
         "depth",
@@ -75,6 +75,7 @@ def test_aov_table_is_populated() -> None:
         "motionVector",
         "snr",
         "sampleCount",
+        "walkLength",
         "directVolume",
         "indirectVolume",
         "directSubsurface",

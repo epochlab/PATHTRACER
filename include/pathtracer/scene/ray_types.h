@@ -44,6 +44,7 @@ struct Hit {
     float v;  // barycentric weight on v2
     int shape = -1;  // index into the accel's AnalyticShape list on a shape hit, else -1
     int copy = -1;  // TriangleRef::copy
+    bool front = false;  // on a triangle, the ray came from the side geometricNormalOf faces
 
     [[nodiscard]] TriangleRef triangle() const { return {triangleIndex, copy}; }
 };

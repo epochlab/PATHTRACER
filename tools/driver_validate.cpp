@@ -56,6 +56,7 @@ constexpr float kQuadExtent = 50.0F;
 // The camera sits at z = 5 looking down -z; the wall stands inside its field of view, right of centre.
 constexpr float kFloorZ = -3.0F;
 constexpr float kWallX = 1.0F;
+constexpr float kWallDepth = 0.5F;
 constexpr float kWallTopZ = 3.0F;
 
 // A floor and a transmissive wall, kept local because this scene must sit at a permanent address that outlives the driver.
@@ -132,12 +133,19 @@ std::unique_ptr<DriverFixture> makeFixture(int threads) {
              {glm::vec3(kWallX, -kQuadExtent, kFloorZ), glm::vec3(kWallX, -kQuadExtent, kWallTopZ),
               glm::vec3(kWallX, kQuadExtent, kWallTopZ), glm::vec3(kWallX, kQuadExtent, kFloorZ)},
              glm::vec3(-1.0F, 0.0F, 0.0F), 1);
+    // The wall's far face, so a path inside it meets a surface ahead and Walk Length varies.
+    pushQuad(scene,
+             {glm::vec3(kWallX + kWallDepth, -kQuadExtent, kFloorZ), glm::vec3(kWallX + kWallDepth, kQuadExtent, kFloorZ),
+              glm::vec3(kWallX + kWallDepth, kQuadExtent, kWallTopZ), glm::vec3(kWallX + kWallDepth, -kQuadExtent, kWallTopZ)},
+             glm::vec3(1.0F, 0.0F, 0.0F), 1);
     for (int i = 0; i < 2; ++i) {
         scene.instances.push_back(MeshInstance{tools::fixtures::makeMaterial(1.0F), glm::mat4(1.0F), ""});
     }
-    // Indirect lanes need the floor's draws to reflect off the wall: a half-metal floor and half-glass wall fill each every pass.
+    // Indirect lanes need the floor's draws to reflect off the wall: a half-metal floor and a wall of glass and wax fill each every pass.
     scene.instances[0].material.baseMetalness = 0.5F;
     scene.instances[1].material.transmissionWeight = 0.5F;
+    scene.instances[1].material.subsurfaceWeight = 0.5F;
+    scene.instances[1].material.subsurfaceRadius = kWallDepth;
     scene.instanceLightIndex.assign(scene.instances.size(), -1);
     fixture->accel = EmbreeAccel::build(fixture->scene.worldTriangles);
     if (!fixture->accel.has_value()) {
@@ -189,8 +197,9 @@ struct Lane {
     pathtracer::gfx::HdrImage PathTraceResult::*image;
     const char* name;
 };
-constexpr std::array<Lane, 14> kLanes{{{&PathTraceResult::beauty, "beauty"},
+constexpr std::array<Lane, 15> kLanes{{{&PathTraceResult::beauty, "beauty"},
                                       {&PathTraceResult::bounceHeatmap, "bounceHeatmap"},
+                                      {&PathTraceResult::walkLength, "walkLength"},
                                       {&PathTraceResult::ao, "ao"},
                                       {&PathTraceResult::directDiffuse, "directDiffuse"},
                                       {&PathTraceResult::indirectDiffuse, "indirectDiffuse"},
@@ -1217,7 +1226,7 @@ PathTraceResult sequentialAdaptiveFold(DriverFixture& fixture, const PathTraceDr
 // Stopped texels are carried bit-exact through the pool's rotation, so the driver equals the in-place sequential fold everywhere.
 PT_CHECK(adaptive_driver_matches_the_sequential_fold, Slow, Exact) {
     // Chosen on this fixture so texels stop at several checkpoints and some reach the cap; the last assertion holds it to that.
-    constexpr float kThreshold = 1.0F;
+    constexpr float kThreshold = 1.5F;
     // Uniform, then foveated steeply enough that the 8-texel frame's 3.4-degree texels pool off-centre.
     constexpr std::array<float, 2> kMarSlopes{0.0F, 1.0F};
     ctx.plan(static_cast<int>(kMarSlopes.size()) * 4 + 1);

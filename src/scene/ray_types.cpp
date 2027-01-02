@@ -49,7 +49,9 @@ std::optional<Hit> bruteForceIntersect(const std::vector<Triangle>& triangles, c
         float v = 0.0F;
         if (intersectTriangle(localRay, triangles[static_cast<std::size_t>(i)], t, u, v)) {
             localRay.tMax = t;
-            best = Hit{t, i, u, v};
+            const Triangle& tri = triangles[static_cast<std::size_t>(i)];
+            best = Hit{.t = t, .triangleIndex = i, .u = u, .v = v,
+                       .front = glm::dot(ray.dir, glm::cross(tri.v1 - tri.v0, tri.v2 - tri.v0)) < 0.0F};
         }
     }
     return best;

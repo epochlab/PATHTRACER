@@ -337,7 +337,7 @@ add_custom_command(OUTPUT ${PATHTRACER_PRIMITIVES_MESH}.gltf ${PATHTRACER_PRIMIT
                    COMMAND primitives_mesh --out ${PATHTRACER_PRIMITIVES_MESH}.gltf
                    DEPENDS primitives_mesh ${CMAKE_SOURCE_DIR}/assets/config/geometry.json VERBATIM)
 
-option(PATHTRACER_FETCH_ASSETS "Download the geometry the utah and cloud scenes render" ON)
+option(PATHTRACER_FETCH_ASSETS "Download the geometry the utah, cloud and dragon scenes render" ON)
 if(PATHTRACER_FETCH_ASSETS)
     # Third-party geometry, gitignored: fetched on the first build, each file held to the SHA-256 pinned in the script.
     set(PATHTRACER_FETCH_ASSET ${CMAKE_SOURCE_DIR}/tools/fetch_asset.py)
@@ -360,7 +360,21 @@ if(PATHTRACER_FETCH_ASSETS)
     add_custom_command(OUTPUT ${PATHTRACER_UTAH_MESH}.gltf ${PATHTRACER_UTAH_MESH}.bin
                        COMMAND utah_mesh --generator ${PATHTRACER_UTAH_GENERATOR} --out ${PATHTRACER_UTAH_MESH}.gltf
                        DEPENDS utah_mesh ${PATHTRACER_UTAH_GENERATOR} ${CMAKE_SOURCE_DIR}/assets/config/geometry.json VERBATIM)
-    set(PATHTRACER_FETCHED_GEOMETRY ${PATHTRACER_CLOUD} ${PATHTRACER_UTAH_MESH}.gltf)
+    set(PATHTRACER_DRAGON_SCAN ${PATHTRACER_GENERATED_DIR}/dragon_vrip.ply)
+    add_custom_command(OUTPUT ${PATHTRACER_DRAGON_SCAN}
+                       COMMAND ${Python3_EXECUTABLE} ${PATHTRACER_FETCH_ASSET} stanford_dragon --out ${PATHTRACER_DRAGON_SCAN}
+                       DEPENDS ${PATHTRACER_FETCH_ASSET} COMMENT "Fetching the Stanford Dragon" VERBATIM)
+
+    # The Stanford Dragon as glTF: every scanned vertex and triangle, plus the normals the scan lacks.
+    add_executable(dragon_mesh tools/dragon_mesh.cpp)
+    target_include_directories(dragon_mesh PRIVATE tools ${JSON_DIR})
+    pathtracer_target_defaults(dragon_mesh)
+    target_link_libraries(dragon_mesh PRIVATE glm::glm)
+    set(PATHTRACER_DRAGON_MESH ${CMAKE_SOURCE_DIR}/assets/geometry/dragon/dragon)
+    add_custom_command(OUTPUT ${PATHTRACER_DRAGON_MESH}.gltf ${PATHTRACER_DRAGON_MESH}.bin
+                       COMMAND dragon_mesh --scan ${PATHTRACER_DRAGON_SCAN} --out ${PATHTRACER_DRAGON_MESH}.gltf
+                       DEPENDS dragon_mesh ${PATHTRACER_DRAGON_SCAN} VERBATIM)
+    set(PATHTRACER_FETCHED_GEOMETRY ${PATHTRACER_CLOUD} ${PATHTRACER_UTAH_MESH}.gltf ${PATHTRACER_DRAGON_MESH}.gltf)
 endif()
 add_custom_target(generated_assets ALL DEPENDS ${PATHTRACER_MACBETH_TEXTURE} ${PATHTRACER_TANGENT_MESH}.gltf ${PATHTRACER_PRIMITIVES_MESH}.gltf
                                                ${PATHTRACER_FETCHED_GEOMETRY})
@@ -403,6 +417,7 @@ endforeach()
 # integrator_validate and io_validate resolve real assets/ files against named instances -- the materialOverrides path.
 pathtracer_add_check(integrator_validate LINK pathtracer_core ASSETS)
 pathtracer_add_check(io_validate LINK pathtracer_core ASSETS)
+target_compile_definitions(io_validate PRIVATE DRAGON_SCAN="${PATHTRACER_GENERATED_DIR}/dragon_vrip.ply")
 # Traces copies against their triangles, and measures the shapes and the scene primitives_mesh's settings make.
 pathtracer_add_check(instance_validate LINK pathtracer_core ASSETS)
 add_dependencies(instance_validate generated_assets)
@@ -522,7 +537,7 @@ set_tests_properties(image.scene_primitives PROPERTIES LABELS "image;fast;exact"
 
 # The fetched geometry end to end through each scene that ships it.
 if(PATHTRACER_FETCH_ASSETS)
-    foreach(scene utah cloud)
+    foreach(scene utah cloud dragon)
         add_test(NAME image.scene_${scene}
                  COMMAND render_beauty --scene scenes/${scene}.json --width 48 --height 27 --passes 4 --out scene_${scene}.png)
         set_tests_properties(image.scene_${scene} PROPERTIES LABELS "image;fast;exact" TIMEOUT 300)

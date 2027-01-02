@@ -189,7 +189,7 @@ std::optional<EmbreeAccel> EmbreeAccel::build(std::vector<Triangle> triangles, s
         const unsigned int geomID = rtcAttachGeometry(scene, geometry);
         rtcReleaseGeometry(geometry);
         copyOfGeometry.resize(std::max<std::size_t>(copyOfGeometry.size(), geomID + 1));
-        copyOfGeometry[geomID] = {static_cast<int>(i), copies[i].placement.mirrors()};
+        copyOfGeometry[geomID] = {static_cast<int>(i), copies[i].placement.mirrors(), copies[i].placement.normalMatrix};
     }
     // Each instance geometry holds its own reference to the scene it places.
     for (RTCScene instanced : meshScenes) {
@@ -228,15 +228,19 @@ std::optional<Hit> EmbreeAccel::intersect(const Ray& ray) const {
     if (rayHit.hit.geomID == RTC_INVALID_GEOMETRY_ID) {
         return std::nullopt;
     }
+    // Embree's normal follows the authored winding, in the space of the geometry it hit.
+    const glm::vec3 normal(rayHit.hit.Ng_x, rayHit.hit.Ng_y, rayHit.hit.Ng_z);
     // geomID names the geometry inside the instanced scene here, so the instance is read first.
     if (rayHit.hit.instID[0] != RTC_INVALID_GEOMETRY_ID) {
         const CopyHit& copy = copyOfGeometry_[rayHit.hit.instID[0]];
         const float u = copy.mirrors ? rayHit.hit.v : rayHit.hit.u;
         const float v = copy.mirrors ? rayHit.hit.u : rayHit.hit.v;
-        return Hit{rayHit.ray.tfar, static_cast<int>(rayHit.hit.primID), u, v, -1, copy.copy};
+        return Hit{rayHit.ray.tfar, static_cast<int>(rayHit.hit.primID), u, v, -1, copy.copy,
+                   glm::dot(ray.dir, copy.normalMatrix * normal) < 0.0F};
     }
     if (rayHit.hit.geomID == triangleGeometry_) {
-        return Hit{rayHit.ray.tfar, static_cast<int>(rayHit.hit.primID), rayHit.hit.u, rayHit.hit.v};
+        return Hit{rayHit.ray.tfar, static_cast<int>(rayHit.hit.primID), rayHit.hit.u, rayHit.hit.v, -1, -1,
+                   glm::dot(ray.dir, normal) < 0.0F};
     }
     return Hit{rayHit.ray.tfar, -1, 0.0F, 0.0F, shapeOfPrimitive_[rayHit.hit.geomID][rayHit.hit.primID]};
 }

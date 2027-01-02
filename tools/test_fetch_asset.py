@@ -8,6 +8,7 @@ import hashlib
 import io
 import socketserver
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -31,7 +32,24 @@ def _archive() -> bytes:
     return buffer.getvalue()
 
 
-FILES = {"/plain.bin": PAYLOAD, "/set.zip": _archive(), "/rangeless.zip": _archive()}
+def _tarball() -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, content in (("set/other.bin", OTHER), ("set/wanted.bin", PAYLOAD)):
+            entry = tarfile.TarInfo(name)
+            entry.size = len(content)
+            archive.addfile(entry, io.BytesIO(content))
+    return buffer.getvalue()
+
+
+TARBALL = _tarball()
+FILES = {
+    "/plain.bin": PAYLOAD,
+    "/set.zip": _archive(),
+    "/rangeless.zip": _archive(),
+    "/set.tar.gz": TARBALL,
+    "/short.tar.gz": TARBALL[: len(TARBALL) // 2],
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -96,6 +114,16 @@ class FetchTest(unittest.TestCase):
     def test_zip_member(self) -> None:
         fetch(self.asset("/set.zip", "set/wanted.bin"), self.out)
         self.assertEqual(self.out.read_bytes(), PAYLOAD)
+
+    def test_tar_member(self) -> None:
+        fetch(self.asset("/set.tar.gz", "set/wanted.bin"), self.out)
+        self.assertEqual(self.out.read_bytes(), PAYLOAD)
+
+    def test_missing_tar_member_is_refused(self) -> None:
+        self.assert_refused(self.asset("/set.tar.gz", "set/absent.bin"), "absent")
+
+    def test_truncated_tar_is_refused(self) -> None:
+        self.assert_refused(self.asset("/short.tar.gz", "set/wanted.bin"), "short")
 
     def test_verified_file_is_not_fetched_again(self) -> None:
         fetch(self.asset("/plain.bin"), self.out)

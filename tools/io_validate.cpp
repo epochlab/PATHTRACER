@@ -28,6 +28,7 @@
 #include <nlohmann/json.hpp>
 
 #include "check.h"
+#include "dragon_mesh.h"
 #include "fixtures.h"
 #include "gltf_writer.h"
 #include "pathtracer/config/hud_config.h"
@@ -735,6 +736,8 @@ PT_CHECK(scene_config_reads_and_refuses_instances, Fast, Exact) {
         {"a material on a group", one({{"material", clay}, {"children", one(ball)}})},
         {"a material that is a number", with("material", 3)},
         {"a tree past the depth cap", one(deep)},
+        {"a file on a group", one({{"gltfPath", "y.gltf"}, {"children", one(ball)}})},
+        {"a file that is a number", with("gltfPath", 3)},
     };
     ctx.plan(static_cast<int>(cases.size()) + 5);
     nlohmann::json posed = ball;
@@ -742,12 +745,14 @@ PT_CHECK(scene_config_reads_and_refuses_instances, Fast, Exact) {
     posed["rotation"] = {10, 20, 30};
     posed["scale"] = {2, -1, 0.5};
     posed["material"] = clay;
+    posed["gltfPath"] = "y.gltf";
     const std::optional<pathtracer::config::SceneConfig> read = load(one({{"position", {4, 5, 6}}, {"children", one(posed)}}), {{"other", clay}});
     const auto* group = read && read->model.instances && read->model.instances->size() == 1 ? &read->model.instances->front() : nullptr;
     const auto* copy = group != nullptr && group->children.size() == 1 ? &group->children.front() : nullptr;
     PT_EXPECT(ctx, group != nullptr && !group->node && group->position == glm::vec3(4.0F, 5.0F, 6.0F) && group->scale == glm::vec3(1.0F),
               "a group did not read as authored");
-    PT_EXPECT(ctx, copy != nullptr && copy->name == "ball" && copy->node == "sphere" && copy->position == glm::vec3(1.0F, 2.0F, 3.0F) &&
+    PT_EXPECT(ctx, copy != nullptr && copy->name == "ball" && copy->node == "sphere" && copy->gltfPath == "y.gltf" &&
+                       copy->position == glm::vec3(1.0F, 2.0F, 3.0F) &&
                        copy->rotation == glm::vec3(10.0F, 20.0F, 30.0F) && copy->scale == glm::vec3(2.0F, -1.0F, 0.5F),
               "a copy did not read as authored");
     PT_EXPECT(ctx, read && read->materialOverrides.size() == 2 && read->materialOverrides.contains("ball"),
@@ -2272,6 +2277,38 @@ PT_CHECK(gltf_utah_teapot_is_a_closed_solid, Fast, Exact) {
 }
 
 }  // namespace
+
+// The fetched dragon is the published scan: every vertex where the scan has it, every triangle in its order and winding.
+PT_CHECK(gltf_stanford_dragon_is_the_raw_scan, Fast, Exact) {
+    const std::filesystem::path mesh = std::filesystem::path(ASSET_ROOT_DIR) / tools::dragon::kMeshPath;
+    if (!std::filesystem::exists(mesh)) {
+        ctx.skip("built without PATHTRACER_FETCH_ASSETS");
+        return;
+    }
+    ctx.plan(4);
+    const tools::dragon::Scan scan = tools::dragon::readScan(DRAGON_SCAN);
+    // The counts the scan's own header publishes.
+    PT_EXPECT(ctx, scan.positions.size() == 437645 && scan.indices.size() == std::size_t{3} * 871414, "the scan is not the published one");
+    const std::optional<pathtracer::scene::LoadedModel> dragon = pathtracer::scene::loadGltf(mesh.string());
+    PT_EXPECT(ctx, dragon && dragon->instances.size() == 1 && dragon->worldTriangles.size() * 3 == scan.indices.size(),
+              "the dragon did not load as one mesh of every scanned triangle");
+    if (!dragon || dragon->worldTriangles.size() * 3 != scan.indices.size()) {
+        return;
+    }
+    int moved = 0;
+    int badNormals = 0;
+    for (std::size_t i = 0; i < dragon->worldTriangles.size(); ++i) {
+        const pathtracer::scene::Triangle& face = dragon->worldTriangles[i];
+        const auto scanned = [&](std::size_t corner) { return scan.positions[scan.indices[(3 * i) + corner]]; };
+        moved += face.v0 == scanned(0) && face.v1 == scanned(1) && face.v2 == scanned(2) ? 0 : 1;
+        const pathtracer::scene::ShadingTriangle& shading = dragon->triangles.world[i];
+        for (const glm::vec3& normal : {shading.v0.normal, shading.v1.normal, shading.v2.normal}) {
+            badNormals += std::abs(glm::length(normal) - 1.0F) < 1e-5F ? 0 : 1;
+        }
+    }
+    PT_EXPECT(ctx, moved == 0, std::to_string(moved) + " dragon triangles differ from the scan's");
+    PT_EXPECT(ctx, badNormals == 0, std::to_string(badNormals) + " dragon normals are not unit");
+}
 
 // The denoiser block: each quality name maps, anything else and any missing key is refused, and a disabled denoiser takes Denoised along.
 PT_CHECK(profile_config_denoiser, Fast, Exact) {

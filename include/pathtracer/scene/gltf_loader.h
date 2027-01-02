@@ -41,6 +41,9 @@ struct NodeCopy {
 std::optional<LoadedModel> loadGltf(const std::string& path, const glm::mat4& rootTransform = glm::mat4(1.0F),
                                     bool vertexColor = true, const std::optional<std::vector<NodeCopy>>& placed = std::nullopt);
 
+// Adds another file's model to `model`, its instances after those there and every index into them moved to match.
+void appendModel(LoadedModel& model, LoadedModel other);
+
 // Appends each light's emitting surface and one instance to `model`, and its index to `instanceLightIndex`, pre-sized to instances, all -1.
 void appendLightGeometry(LoadedModel& model, const std::vector<AreaLight>& lights, std::vector<int>& instanceLightIndex);
 

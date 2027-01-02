@@ -415,6 +415,30 @@ std::optional<LoadedModel> loadGltf(const std::string& path, const glm::mat4& ro
     return model;
 }
 
+void appendModel(LoadedModel& model, LoadedModel other) {
+    const int firstInstance = static_cast<int>(model.instances.size());
+    const int firstMesh = static_cast<int>(model.triangles.meshes.size());
+    for (ShadingTriangle& triangle : other.triangles.world) {
+        triangle.instanceIndex += firstInstance;
+    }
+    for (MeshCopy& copy : other.triangles.copies) {
+        copy.instanceIndex += firstInstance;
+        copy.mesh += firstMesh;
+    }
+    const auto append = [](auto& to, auto& from) {
+        if (to.empty()) {
+            to = std::move(from);
+            return;
+        }
+        to.insert(to.end(), std::make_move_iterator(from.begin()), std::make_move_iterator(from.end()));
+    };
+    append(model.instances, other.instances);
+    append(model.worldTriangles, other.worldTriangles);
+    append(model.triangles.world, other.triangles.world);
+    append(model.triangles.meshes, other.triangles.meshes);
+    append(model.triangles.copies, other.triangles.copies);
+}
+
 void appendLightGeometry(LoadedModel& model, const std::vector<AreaLight>& lights, std::vector<int>& instanceLightIndex) {
     for (std::size_t i = 0; i < lights.size(); ++i) {
         const int instanceIndex = static_cast<int>(model.instances.size());

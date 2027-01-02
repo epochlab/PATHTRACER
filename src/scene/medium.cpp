@@ -110,10 +110,14 @@ int sampleLane(const SampledSpectrum& odds, float u) {
     return lane;
 }
 
-float sampleCollision(const HomogeneousMedium& medium, const SampledSpectrum& odds, glm::vec2 u) {
-    const int lane = sampleLane(odds, u.x);
+float sampleCollision(const HomogeneousMedium& medium, int lane, float u) {
     const float extinction = medium.absorption[lane] + medium.scattering[lane];
-    return extinction > 0.0F ? -std::log1p(-u.y) / extinction : std::numeric_limits<float>::infinity();
+    return extinction > 0.0F ? -std::log1p(-u) / extinction : std::numeric_limits<float>::infinity();
+}
+
+SampledSpectrum flightDensity(const HomogeneousMedium& medium, const SampledSpectrum& surviving, bool collided) {
+    // An opaque lane's T sigma_t is 0 * inf where its limit is 0.
+    return collided ? select(positive(surviving), surviving * (medium.absorption + medium.scattering), SampledSpectrum(0.0F)) : surviving;
 }
 
 SampledSpectrum collisionWeight(const SampledSpectrum& odds, const SampledSpectrum& surviving, const SampledSpectrum& scattering,

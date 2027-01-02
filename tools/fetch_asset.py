@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetches one pinned third-party asset for the build, whole or as a single member of a remote zip, and verifies its SHA-256."""
+"""Fetches one pinned third-party asset for the build, whole or as one member of its archive, and verifies its SHA-256."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import http.client
 import io
 import shutil
 import sys
+import tarfile
 import urllib.request
 import zipfile
 import zlib
@@ -24,7 +25,7 @@ TIMEOUT_SECONDS = 60
 class Asset:
     url: str
     sha256: str
-    member: str | None = None  # path inside the zip at url; None takes the whole response
+    member: str | None = None  # path inside the .zip or .tar.gz at url; None takes the whole response
 
 
 # Pinned by content: a publisher's change fails the build here rather than altering a render.
@@ -39,6 +40,12 @@ ASSETS = {
         url="https://assets.disneyanimation.com/wdas_cloud.zip",
         sha256="279efd7566f4f8f3d05a1cb4529b7e903d64a6b4e91c2edce5824b9b5c9f722a",
         member="wdas_cloud/wdas_cloud_quarter.vdb",
+    ),
+    # The Stanford Computer Graphics Laboratory's dragon at its full published resolution: research use, credit required.
+    "stanford_dragon": Asset(
+        url="https://graphics.stanford.edu/pub/3Dscanrep/dragon/dragon_recon.tar.gz",
+        sha256="fea87ff48f2aba22fb53e7b67c3ff3f7b8c2a3b3a0653af62c48bba67c6d5744",
+        member="dragon_recon/dragon_vrip.ply",
     ),
 }
 
@@ -105,6 +112,17 @@ def _download(asset: Asset, sink: BinaryIO) -> None:
         with urllib.request.urlopen(asset.url, timeout=TIMEOUT_SECONDS) as response:
             shutil.copyfileobj(response, sink)
         return
+    if asset.url.endswith(".tar.gz"):
+        # A gzip stream has no index to seek by, so the archive is read through to the member.
+        with (
+            urllib.request.urlopen(asset.url, timeout=TIMEOUT_SECONDS) as response,
+            tarfile.open(fileobj=response, mode="r|gz") as archive,
+        ):
+            for entry in archive:
+                if entry.name == asset.member and (member := archive.extractfile(entry)) is not None:
+                    shutil.copyfileobj(member, sink)
+                    return
+        raise FetchError(f"the archive holds no file {asset.member}")
     with (
         closing(RemoteFile(asset.url)) as remote,
         zipfile.ZipFile(io.BufferedReader(remote)) as archive,
@@ -127,7 +145,7 @@ def fetch(asset: Asset, out: Path) -> None:
         if actual != asset.sha256:
             raise FetchError(f"SHA-256 is {actual}, expected {asset.sha256}")
         partial.replace(out)
-    except (OSError, EOFError, KeyError, http.client.HTTPException, zipfile.BadZipFile, zlib.error, FetchError) as error:
+    except (OSError, EOFError, KeyError, http.client.HTTPException, tarfile.TarError, zipfile.BadZipFile, zlib.error, FetchError) as error:
         raise FetchError(f"{asset.url}: {error}") from error
     finally:
         partial.unlink(missing_ok=True)
